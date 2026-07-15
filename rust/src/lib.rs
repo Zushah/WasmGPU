@@ -12,7 +12,9 @@ mod accessors;
 mod anim;
 mod bounds;
 mod cull;
+#[cfg(target_arch = "wasm32")]
 mod frame_arena;
+#[cfg(target_arch = "wasm32")]
 mod heap;
 mod mat4;
 mod mesh;
@@ -22,3 +24,6 @@ mod shared;
 mod transform;
 mod utils;
 mod vec3;
+
+#[cfg(test)]
+mod tests;
