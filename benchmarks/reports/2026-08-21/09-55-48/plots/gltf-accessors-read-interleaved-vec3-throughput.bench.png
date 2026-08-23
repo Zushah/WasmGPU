@@ -1,0 +1,9 @@
+WasmGPU history stub
+
+This file's contents were removed from the Git history of main to reduce the repository's size.
+Benchmark plots are no longer tracked. Regenerate them from this run's JSON logs with:
+python benchmarks/analysis/report.py <run-directory> --plots-only
+
+path: benchmarks/reports/2026-08-21/09-55-48/plots/gltf-accessors-read-interleaved-vec3-throughput.bench.png
+original-blob: d12903e60f750c7d4d9211449f06c163fb6278f0
+original-size: 51330 bytes
