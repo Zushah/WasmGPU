@@ -1,0 +1,9 @@
+WasmGPU history stub
+
+This file's contents were removed from the Git history of main to reduce the repository's size.
+Benchmark plots are no longer tracked. Regenerate them from this run's JSON logs with:
+python benchmarks/analysis/report.py <run-directory> --plots-only
+
+path: benchmarks/reports/2026-08-29/17-16-37/plots/objects-glyphfield-set-cpu-data-upload-throughput.bench.png
+original-blob: c16049c8dd85220cc280a044413fe1bc5fe0d44f
+original-size: 49465 bytes

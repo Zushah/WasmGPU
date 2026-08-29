@@ -1,0 +1,9 @@
+WasmGPU history stub
+
+This file's contents were removed from the Git history of main to reduce the repository's size.
+Benchmark plots are no longer tracked. Regenerate them from this run's JSON logs with:
+python benchmarks/analysis/report.py <run-directory> --plots-only
+
+path: benchmarks/reports/2026-08-29/17-16-37/plots/compute-kernels-scale-remap-f32-throughput.bench.png
+original-blob: 2ac013b73f59ef7890d8854e357e1ad2d89e5b08
+original-size: 41612 bytes
