@@ -1,0 +1,9 @@
+WasmGPU history stub
+
+This file's contents were removed from the Git history of main to reduce the repository's size.
+Benchmark plots are no longer tracked. Regenerate them from this run's JSON logs with:
+python benchmarks/analysis/report.py <run-directory> --plots-only
+
+path: benchmarks/reports/2026-10-17/15-03-07/plots/compute-kernels-lu-solve-c64-batch-throughput.bench.png
+original-blob: f47612eb6760c8d28f70e500b58f15ce2521fe63
+original-size: 40025 bytes
