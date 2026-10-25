@@ -1,0 +1,9 @@
+WasmGPU history stub
+
+This file's contents were removed from the Git history of main to reduce the repository's size.
+Benchmark plots are no longer tracked. Regenerate them from this run's JSON logs with:
+python benchmarks/analysis/report.py <run-directory> --plots-only
+
+path: benchmarks/reports/2026-10-25/06-55-02/plots/math-mat4-mul-throughput.bench.png
+original-blob: 12e7014ea178d34aa7b2c2c1b26f022f9acb5c2f
+original-size: 37269 bytes
