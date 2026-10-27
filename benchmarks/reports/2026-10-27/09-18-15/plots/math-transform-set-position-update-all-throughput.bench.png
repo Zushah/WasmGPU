@@ -1,0 +1,9 @@
+WasmGPU history stub
+
+This file's contents were removed from the Git history of main to reduce the repository's size.
+Benchmark plots are no longer tracked. Regenerate them from this run's JSON logs with:
+python benchmarks/analysis/report.py <run-directory> --plots-only
+
+path: benchmarks/reports/2026-10-27/09-18-15/plots/math-transform-set-position-update-all-throughput.bench.png
+original-blob: 2d5cfa55e5655d6ee26dd37b7317f89fd442fda9
+original-size: 48215 bytes
