@@ -1,0 +1,9 @@
+WasmGPU history stub
+
+This file's contents were removed from the Git history of main to reduce the repository's size.
+Benchmark plots are no longer tracked. Regenerate them from this run's JSON logs with:
+python benchmarks/analysis/report.py <run-directory> --plots-only
+
+path: benchmarks/reports/2026-10-31/11-35-21/plots/scaling-scale-service-percentile-stats-latency.bench.png
+original-blob: 7c0e15afa1712ba4d3bf0ff6022315a111f8a73d
+original-size: 36888 bytes
