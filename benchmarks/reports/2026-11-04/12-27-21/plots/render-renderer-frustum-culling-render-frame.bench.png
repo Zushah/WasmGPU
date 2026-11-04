@@ -1,0 +1,9 @@
+WasmGPU history stub
+
+This file's contents were removed from the Git history of main to reduce the repository's size.
+Benchmark plots are no longer tracked. Regenerate them from this run's JSON logs with:
+python benchmarks/analysis/report.py <run-directory> --plots-only
+
+path: benchmarks/reports/2026-11-04/12-27-21/plots/render-renderer-frustum-culling-render-frame.bench.png
+original-blob: 1fd60e1b9391083f50daa11160150afd0482fe22
+original-size: 37587 bytes
