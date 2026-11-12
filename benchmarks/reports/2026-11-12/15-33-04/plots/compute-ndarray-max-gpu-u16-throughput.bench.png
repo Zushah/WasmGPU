@@ -1,0 +1,9 @@
+WasmGPU history stub
+
+This file's contents were removed from the Git history of main to reduce the repository's size.
+Benchmark plots are no longer tracked. Regenerate them from this run's JSON logs with:
+python benchmarks/analysis/report.py <run-directory> --plots-only
+
+path: benchmarks/reports/2026-11-12/15-33-04/plots/compute-ndarray-max-gpu-u16-throughput.bench.png
+original-blob: 046cc1fd78bd606357bc16c15d6374923e1a33f0
+original-size: 39375 bytes
