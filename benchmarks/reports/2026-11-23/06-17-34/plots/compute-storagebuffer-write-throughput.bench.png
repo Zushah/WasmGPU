@@ -1,0 +1,9 @@
+WasmGPU history stub
+
+This file's contents were removed from the Git history of main to reduce the repository's size.
+Benchmark plots are no longer tracked. Regenerate them from this run's JSON logs with:
+python benchmarks/analysis/report.py <run-directory> --plots-only
+
+path: benchmarks/reports/2026-11-23/06-17-34/plots/compute-storagebuffer-write-throughput.bench.png
+original-blob: db0fe0a368833aaf2ebb2c8c988cc480982cd33a
+original-size: 37495 bytes
