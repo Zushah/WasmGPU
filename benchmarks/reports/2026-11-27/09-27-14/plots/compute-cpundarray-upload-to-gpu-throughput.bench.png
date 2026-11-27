@@ -1,0 +1,9 @@
+WasmGPU history stub
+
+This file's contents were removed from the Git history of main to reduce the repository's size.
+Benchmark plots are no longer tracked. Regenerate them from this run's JSON logs with:
+python benchmarks/analysis/report.py <run-directory> --plots-only
+
+path: benchmarks/reports/2026-11-27/09-27-14/plots/compute-cpundarray-upload-to-gpu-throughput.bench.png
+original-blob: c8d0b227ab56635f0a8f555d0ec4a65dd07cab56
+original-size: 48277 bytes
