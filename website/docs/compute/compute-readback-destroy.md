@@ -1,22 +1,20 @@
 # compute.readback.destroy
 
 ## Summary
-compute.readback.destroy releases all staging buffers owned by a readback ring.
-After destruction, ring read methods should not be used.
-Use this when you manually created additional rings or when tearing down long-lived compute sessions.
-`WasmGPU.compute.destroy()` also destroys the default ring.
+compute.readback.destroy releases the staging buffers owned by a readback ring. Let pending reads finish first. Destroy a caller-created ring when finished with it, and let the compute service tear down its shared ring.
 
 ## Syntax
 ```ts
-WasmGPU.compute.readback.destroy(): void
-wgpu.compute.readback.destroy();
+ReadbackRing.destroy(): void
+readonly ReadbackRing.isDestroyed: boolean
+ring.destroy();
 ```
 
 ## Parameters
 This API does not take parameters.
 
 ## Returns
-`void` - This method does not return a value.
+`void` - The ring is marked destroyed, and `isDestroyed` returns `true`. Repeated destruction has no effect. Future reads fail.
 
 ## Example
 ```js
@@ -30,6 +28,7 @@ wgpu.destroy();
 ```
 
 ## See Also
+- [compute.readback](./compute-readback.md)
 - [compute.createReadbackRing](./compute-createreadbackring.md)
 - [compute.readback.read](./compute-readback-read.md)
 - [compute.readback.readAs](./compute-readback-readas.md)

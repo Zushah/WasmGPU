@@ -17,10 +17,10 @@ wgpu.compute.encodeDispatch(encoder, cmd, validateLimits);
 | --- | --- | --- | --- |
 | `encoder` | `GPUCommandEncoder` | Yes | Encoder that receives the compute pass commands. |
 | `cmd` | `ComputeDispatchCommand` | Yes | Pipeline, bind groups, workgroup counts, and optional label. |
-| `validateLimits` | `boolean` | No | When `true`, validates workgroup counts against device limits before dispatch encoding. |
+| `validateLimits` | `boolean` | No | Defaults to `false`. Set to `true` to check workgroup counts against device limits before encoding. |
 
 ## Returns
-`void` - This method does not return a value.
+`void` - Submit the command buffer yourself after finishing the encoder. A zero workgroup dimension skips the dispatch.
 
 ## Type Details
 ```ts

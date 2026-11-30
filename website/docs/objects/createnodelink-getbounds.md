@@ -1,9 +1,8 @@
 # createNodeLink#getBounds
 
-This page documents the `NodeLink.getBounds` method.
-
 ## Summary
-`createNodeLink#getBounds` returns world-space bounds for the nodelink. It is the public convenience form of `NodeLink.getWorldBounds`.
+
+createNodeLink#getBounds gives the graph's world-space extent for camera framing and scene bounds aggregation. It delegates to [getWorldBounds](./createnodelink-getworldbounds.md).
 
 ## Syntax
 ```ts
@@ -12,11 +11,9 @@ NodeLink.getBounds(): Bounds3
 const bounds = nodeLink.getBounds();
 ```
 
-## Parameters
-This API does not take parameters.
-
 ## Returns
-`Bounds3` - World-space bounds for this nodelink.
+
+`Bounds3` - Bounds in world coordinates. When a graph has nodes but their extents are unknown, the result is empty and partial.
 
 ## See Also
 - [WasmGPU.createNodeLink](./wasmgpu-createnodelink.md)

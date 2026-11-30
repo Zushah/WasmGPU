@@ -14,7 +14,7 @@ const result = wgpu.geometry.rectangle(width, height, plane, doubleSided);
 | --- | --- | --- | --- |
 | `width` | `number` | No | Horizontal extent; default `1`. |
 | `height` | `number` | No | Vertical extent; default `1`. |
-| `plane` | `"xy" \| "xz" \| "yz"` | No | Coordinate plane containing the rectangle; default `"xy"`. |
+| `plane` | <code>&quot;xy&quot; &#124; &quot;xz&quot; &#124; &quot;yz&quot;</code> | No | Coordinate plane containing the rectangle; default `"xy"`. |
 | `doubleSided` | `boolean` | No | Duplicates vertices and reversed-winding indices when `true`; default `false`. |
 
 ## Returns

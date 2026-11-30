@@ -6,6 +6,8 @@ It computes dispatch counts with `workgroups3D` and then runs `dispatch`.
 Use this for volumetric data, voxel processing, and 3D tensor kernels.
 Options control submission and device-limit validation.
 
+The instance helper always checks the calculated counts against the device's per-axis limit. Use `dispatchFolded` for an oversized grid if the shader decodes folded workgroup IDs.
+
 ## Syntax
 ```ts
 WasmGPU.compute.dispatch3D(pipeline: GPUComputePipeline | ComputePipeline, bindGroups: ReadonlyArray<GPUBindGroup | null | undefined>, width: number, height: number, depth: number, workgroupSizeX: number, workgroupSizeY: number, workgroupSizeZ: number, label?: string, opts?: ComputeDispatchOptions): GPUCommandBuffer
@@ -15,8 +17,8 @@ const commandBuffer = wgpu.compute.dispatch3D(pipeline, bindGroups, width, heigh
 ## Parameters
 | Name | Type | Required | Description |
 | --- | --- | --- | --- |
-| `pipeline` | `GPUComputePipeline \| ComputePipeline` | Yes | Compute pipeline used for dispatch. |
-| `bindGroups` | `ReadonlyArray<GPUBindGroup \| null \| undefined>` | Yes | Bind groups in pipeline layout order. |
+| `pipeline` | <code>GPUComputePipeline &#124; ComputePipeline</code> | Yes | Compute pipeline used for dispatch. |
+| `bindGroups` | <code>ReadonlyArray&lt;GPUBindGroup &#124; null &#124; undefined&gt;</code> | Yes | Bind groups in pipeline layout order. |
 | `width` | `number` | Yes | Logical X extent. |
 | `height` | `number` | Yes | Logical Y extent. |
 | `depth` | `number` | Yes | Logical Z extent. |
@@ -24,7 +26,7 @@ const commandBuffer = wgpu.compute.dispatch3D(pipeline, bindGroups, width, heigh
 | `workgroupSizeY` | `number` | Yes | Kernel workgroup Y dimension. |
 | `workgroupSizeZ` | `number` | Yes | Kernel workgroup Z dimension. |
 | `label` | `string` | No | Optional debug label. |
-| `opts` | `ComputeDispatchOptions` | No | Dispatch behavior flags (`submit`, `validateLimits`). |
+| `opts` | `ComputeDispatchOptions` | No | `submit` defaults to `true`. `validateLimits` defaults to `false` and controls the additional dispatch-time check. |
 
 ## Returns
 `GPUCommandBuffer` - Encoded command buffer for the dispatch.

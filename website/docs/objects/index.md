@@ -1,6 +1,6 @@
 # Objects
 
-The objects subsystem covers renderable assets and object-level systems: geometry, materials, textures, animations, point-style data, graph-style data, Gaussian splats, regular cell lattices, and glTF asset import.
+The objects subsystem of WasmGPU provides meshes and scientific primitives for rendering models and data. Use geometry, materials, and textures to build meshes, or load glTF assets with their animation data. Use colormaps and palettes to encode values and categories visually.
 
 ## In This Section
 
@@ -8,7 +8,7 @@ The objects subsystem covers renderable assets and object-level systems: geometr
 - Standard, unlit, data, and custom materials
 - Texture lifecycle, sampler behavior, and texture transforms
 - glTF 2.0 loading, importing, metadata, variants, and animations
-- Colormaps and data-driven visual primitives
+- Continuous colormaps, categorical palettes and sampled curve, surface, and complex plots
 
 ## Overview Video
 
@@ -22,7 +22,7 @@ The objects subsystem covers renderable assets and object-level systems: geometr
 - [WasmGPU.geometry](./wasmgpu-geometry.md)
 - [WasmGPU.material](./wasmgpu-material.md)
 - [WasmGPU.texture](./wasmgpu-texture.md)
-- [WasmGPU.colormap](./wasmgpu-colormap.md)
+- [WasmGPU.color](./wasmgpu-color.md)
 - [WasmGPU.gltf](./wasmgpu-gltf.md)
 - [WasmGPU.animation](./wasmgpu-animation.md)
 - [WasmGPU.createMesh](./wasmgpu-createmesh.md)
@@ -35,6 +35,7 @@ The objects subsystem covers renderable assets and object-level systems: geometr
 - [material.data](./material-data.md)
 - [texture.create2D](./texture-create2d.md)
 - [gltf.loadAndImport](./gltf-loadandimport.md)
-- [colormap.fromStops](./colormap-fromstops.md)
+- [geometry.complexSurface](./geometry-complexsurface.md)
+- [color.palette.builtin](./color-palette-builtin.md)
 
 Use the sidebar to access the full object API catalog.

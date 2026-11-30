@@ -21,7 +21,9 @@ const layer = wgpu.createOverlay.legend(descriptor);
 ### BuiltinColormapName
 
 ```ts
-type BuiltinColormapName = "grayscale" | "turbo" | "viridis" | "magma" | "plasma" | "inferno";
+type BuiltinColormapName =
+    | "grayscale" | "turbo" | "viridis" | "magma" | "plasma" | "inferno"
+    | "cividis" | "coolwarm" | "twilight" | "hsv";
 ```
 
 ### Color4
@@ -36,7 +38,6 @@ type Color4 = [number, number, number, number];
 type OverlayLegendExplicitSource = {
     scaleTransform: ScaleTransformDescriptor | ScaleTransform;
     colormap: Colormap | BuiltinColormapName;
-    colormapStops?: ReadonlyArray<Color4>;
 };
 ```
 
@@ -56,7 +57,7 @@ type OverlayLegendSource = PointCloud | GlyphField | NodeLink | LatticeSpace | O
 ```
 
 Passing a `NodeLink` directly binds the legend to node scalars. Use `OverlayLegendNodeLinkSource` when you want the legend to follow edge scalars instead.
-Passing a `LatticeSpace` follows its scalar scale transform and colormap. GPU-only colormaps cannot be sampled in strict CPU-parity mode.
+Passing a `LatticeSpace` follows its scale transform and colormap. The gradient samples the same map in sRGB for display. A GPU-only map produces a status message instead of a gradient. `strictParity` defaults to `true` and checks CPU sampling before drawing. Setting it to `false` skips that initial check, but drawing still requires a CPU-sampleable map.
 
 ### LegendLayerDescriptor
 
@@ -85,7 +86,8 @@ type LegendLayerDescriptor = {
 const canvas = document.querySelector("canvas");
 const wgpu = await WasmGPU.create(canvas);
 
-const overlay = wgpu.createOverlay.system();
+const camera = wgpu.createCamera.perspective();
+const overlay = wgpu.createOverlay.system({ camera });
 const legend = wgpu.createOverlay.legend({
     title: "Velocity Magnitude",
     source: {

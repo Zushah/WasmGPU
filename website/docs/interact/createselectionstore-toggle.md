@@ -14,7 +14,7 @@ selection.toggle(hit);
 ## Parameters
 | Name | Type | Required | Description |
 | --- | --- | --- | --- |
-| `hit` | `PickHit \| PickHit[] \| null \| undefined` | Yes | Hit or list of hits to toggle in selection state. |
+| `hit` | <code>PickHit &#124; PickHit[] &#124; null &#124; undefined</code> | Yes | Hit or list of hits to toggle in selection state. |
 
 ## Returns
 `this` - Returns the same store.

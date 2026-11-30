@@ -6,6 +6,8 @@ Each axis uses ceiling division against the corresponding workgroup size.
 If any extent is zero, the function returns `[0, 1, 1]`.
 Use this for volume processing, voxel operations, and tensor kernels with explicit 3D indexing.
 
+The instance method rejects counts above `device.limits.maxComputeWorkgroupsPerDimension`. The standalone `workgroups3D` package export performs the same arithmetic without a device-limit check. For a shader that decodes a flattened grid, use `workgroupsFolded` when the ordinary grid would exceed the limit.
+
 ## Syntax
 ```ts
 WasmGPU.compute.workgroups3D(width: number, height: number, depth: number, workgroupSizeX: number, workgroupSizeY: number, workgroupSizeZ: number): WorkgroupCounts

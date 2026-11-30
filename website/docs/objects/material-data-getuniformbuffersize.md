@@ -1,7 +1,8 @@
 # material.data#getUniformBufferSize
 
 ## Summary
-material.data#getUniformBufferSize returns `96`, the byte size of the packed 24-float scale-transform, opacity, and shading block.
+
+material.data#getUniformBufferSize gives the byte count for uploading packed data-material uniforms. The 96-byte block contains the scale transform, opacity and shading settings. The source data and colormap have separate bindings.
 
 ## Syntax
 ```ts

@@ -5,6 +5,8 @@ createControls.navigation#fitScene computes a camera pose/projection that frames
 It animates to the solved pose by default; pass `animate: false` to apply it immediately. Animated fitting advances through `update(dtSeconds)`.
 The returned `Bounds3` is the resolved scene bounds used for the fit.
 
+With an orthographic camera, the fit expands whichever frustum dimension is needed to contain the projected bounds at the chosen viewport aspect. This keeps world units square for both wide and tall subjects.
+
 ## Syntax
 ```ts
 WasmGPU.createControls.navigation().fitScene(scene: Scene, options?: FitToBoundsOptions): Bounds3

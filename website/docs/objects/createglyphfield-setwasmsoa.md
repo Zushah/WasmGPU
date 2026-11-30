@@ -1,7 +1,7 @@
 # createGlyphField#setWasmSoA
 
 ## Summary
-createGlyphField#setWasmSoA replaces the field's data sources with raw pointers into WasmGPU's driver memory. Position, rotation, scale, and optional attribute channels use one packed `vec4<f32>` per instance. The field borrows the pointed-to allocations; the caller must keep them alive through `upload()`.
+createGlyphField#setWasmSoA replaces the field's data sources with raw pointers into WasmGPU's driver memory. Position, rotation, scale, and optional attribute channels use one packed `vec4<f32>` per instance. The field borrows the pointed-to allocations; keep them alive through every upload that reads those pointers. Replace the source or destroy the field before freeing allocations that the renderer might upload again.
 
 ## Syntax
 ```ts
@@ -39,6 +39,7 @@ rotations.write([0, 0, 0, 1]);
 scales.write([1, 1, 1, 0]);
 
 const glyphField = wgpu.createGlyphField({
+    colorMode: "solid",
     scaleTransform: { mode: "linear", domainMin: 0, domainMax: 1 }
 });
 
@@ -50,6 +51,7 @@ try {
     positions.free();
     rotations.free();
     scales.free();
+    wgpu.destroy();
 }
 ```
 

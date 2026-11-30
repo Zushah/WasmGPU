@@ -22,7 +22,9 @@ const result = overlay.setInteractionActive(active);
 const canvas = document.querySelector("canvas");
 const wgpu = await WasmGPU.create(canvas);
 
-const overlay = wgpu.createOverlay.system();
+const camera = wgpu.createCamera.perspective();
+const overlay = wgpu.createOverlay.system({ camera, autoUpdate: false });
+overlay.addLayer(wgpu.createOverlay.axisTriad());
 overlay.setInteractionActive(true);
 overlay.update();
 overlay.setInteractionActive(false);

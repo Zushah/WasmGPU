@@ -5,14 +5,14 @@ createLight.point creates a `PointLight` with local position and range controls.
 
 ## Syntax
 ```ts
-WasmGPU.createLight.point(options?: PointLightOptions): PointLight
+WasmGPU.createLight.point(options?: { position?: [number, number, number]; color?: Color; intensity?: number; range?: number }): PointLight
 const light = wgpu.createLight.point(options);
 ```
 
 ## Parameters
 | Name | Type | Required | Description |
 | --- | --- | --- | --- |
-| `options` | `PointLightOptions` | No | Optional point-source position/color/intensity/range configuration. |
+| `options` | Object | No | Optional point-source position/color/intensity/range configuration. |
 
 ## Returns
 `PointLight` - Point light object ready for `scene.addLight(light)`.

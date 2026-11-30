@@ -6,6 +6,8 @@ It is equivalent to fitting bounds while forcing one inspection view (front/back
 Use this for deterministic camera presets that still scale to arbitrary model extents.
 Like `fitToBounds`, it animates by default; pass `animate: false` for an immediate change and call `update(dtSeconds)` to advance a transition.
 
+With an orthographic camera, the fit expands whichever frustum dimension is needed to contain the projected bounds at the chosen viewport aspect. This keeps world units square for both wide and tall subjects.
+
 ## Syntax
 ```ts
 WasmGPU.createControls.navigation().viewBounds(view: InspectionView, source: BoundsLike | Scene, options?: FitToBoundsOptions): Bounds3
@@ -16,7 +18,7 @@ const bounds = controls.viewBounds(view, source, options);
 | Name | Type | Required | Description |
 | --- | --- | --- | --- |
 | `view` | `InspectionView` | Yes | Requested inspection orientation. |
-| `source` | `BoundsLike \| Scene` | Yes | Bounds source to frame. |
+| `source` | <code>BoundsLike &#124; Scene</code> | Yes | Bounds source to frame. |
 | `options` | `FitToBoundsOptions` | No | Optional fit tuning; `view` in options is ignored in favor of the explicit `view` argument. |
 
 ## Returns
@@ -36,6 +38,7 @@ const scene = wgpu.createScene();
 const camera = wgpu.createCamera.perspective({ fov: 52, aspect: canvas.clientWidth / canvas.clientHeight, near: 0.1, far: 1500 });
 const controls = wgpu.createControls.navigation(camera, canvas, { mode: "orbit" });
 
+/** @type {import("@zushah/wasmgpu").Bounds3} */
 const box = {
     boxMin: [-8, -1, -3],
     boxMax: [8, 7, 5],

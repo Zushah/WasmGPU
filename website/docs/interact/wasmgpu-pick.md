@@ -72,6 +72,8 @@ type PickHit = {
 
 Nodelink hits use the same `PickHit` envelope as meshes, point clouds, and glyph fields. When `includeAttributes` is true, `attributes.component` and `attributes.componentIndex` tell you whether the hit came from a node or an edge. Node hits can expose scalar/color data, and edge hits can expose scalar/color plus edge endpoints and endpoint positions when matching CPU-side nodelink records are still available. Node hits can also decode `ndIndex` from `ndShape`; edge hits return `ndIndex: null`.
 
+Mesh-element picking requires the WebGPU `primitive-index` feature. Check `wgpu.gpu.device.features` when enabling mesh picking on an adapter.
+
 Splatfield hits use the nearest rendered footprint and can return position, rotation, scale, opacity, direct color, and SH data when CPU records were retained. Latticespace hits identify the exact cell, return its spatial index as `ndIndex`, and can expose scalar, four-component vector, and color data. Missing retained records produce `attributes: null` or nullable fields without preventing the geometric hit.
 
 ## Example
@@ -80,9 +82,16 @@ const canvas = document.querySelector("canvas");
 const wgpu = await WasmGPU.create(canvas);
 const scene = wgpu.createScene([0.02, 0.03, 0.05]);
 const camera = wgpu.createCamera.perspective({ fov: 60, aspect: canvas.clientWidth / canvas.clientHeight, near: 0.1, far: 1000 });
+camera.transform.setPosition(0, 0, 3);
+camera.lookAt(0, 0, 0);
 const controls = wgpu.createControls.orbit(camera, canvas, { target: [0, 0, 0], zoomOnCursor: true });
-const mesh = wgpu.createMesh(wgpu.geometry.sphere(0.75, 32, 16), wgpu.material.standard({ baseColor: [0.2, 0.6, 0.95, 1] }));
-scene.add(mesh);
+scene.add(wgpu.createPointCloud({
+    data: new Float32Array([0, 0, 0, 1]),
+    colors: new Float32Array([0.2, 0.6, 0.95, 1]),
+    basePointSize: 12,
+    scaleTransform: {},
+    keepCPUData: true
+}));
 
 wgpu.run((dt) => {
     controls.update(dt);

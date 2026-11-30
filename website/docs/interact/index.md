@@ -1,10 +1,10 @@
 # Interaction
 
-The interaction subsystems contain controls, selection, picking, annotation tools, and data-scaling utilities.
+The interaction subsystem of WasmGPU connects input to a scene. Use controls to navigate the camera, picking and selection to identify objects or data elements, and annotations and scaling to label data and map its values to visual properties.
 
 ## In This Section
 
-- Camera controls
+- Camera controls and aspect-aware bounds fitting
 - Point and region picking
 - Selection state management
 - Annotation toolkit lifecycle
@@ -23,7 +23,7 @@ The interaction subsystems contain controls, selection, picking, annotation tool
 - [WasmGPU.createAnnotation](./wasmgpu-createannotation.md)
 - [WasmGPU.scale](./wasmgpu-scale.md)
 - [createControls.orbit](./createcontrols-orbit.md)
-- [createControls.trackball](./createcontrols-trackball.md)
+- [createControls.navigation#fitToBounds](./createcontrols-navigation-fittobounds.md)
 - [createControls.fly](./createcontrols-fly.md)
 - [WasmGPU.pick](./wasmgpu-pick.md)
 - [WasmGPU.pickRect](./wasmgpu-pickrect.md)

@@ -24,7 +24,7 @@ Disabling a layer sets its wrapper to `display: none` and excludes it from overl
 
 ## Example
 ```js
-const overlay = wgpu.createOverlay.system({ canvas });
+const overlay = wgpu.createOverlay.system();
 const axes = wgpu.createOverlay.axisTriad({ id: "orientation" });
 overlay.addLayer(axes);
 

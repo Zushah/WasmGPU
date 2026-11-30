@@ -31,7 +31,7 @@ const legend = wgpu.createOverlay.legend({
     colormap: "viridis",
   },
 });
-legend.setStyle({ title: { fontWeight: "700" }, container: { backdropFilter: "blur(4px)" } });
+legend.setStyle({ title: { fontWeight: "700" }, container: { backgroundColor: "rgba(0, 0, 0, 0.7)" } });
 ```
 
 ## See Also

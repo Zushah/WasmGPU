@@ -2,21 +2,37 @@
 
 ## Summary
 
-`createLatticeSpace#getCellRecord()` returns retained values and derived presentation data for one linear cell.
+createLatticeSpace#getCellRecord describes one cell by its flat X-fastest index. Use it to turn an index from a pick into local coordinates and inspect retained cell values. GPU-only data remains on the device.
 
 ## Syntax
 
 ```ts
-LatticeSpace.getCellRecord(index: number): LatticeSpaceCellRecord | null
+LatticeSpace.getCellRecord(index: number): {
+    index: LatticeSpaceIndex;
+    center: [number, number, number];
+    values: number[];
+    scalar: number | null;
+    color: Color4 | null;
+    active: boolean;
+} | null
+const record = lattice.getCellRecord(index);
 ```
+
+## Parameters
+
+| Name | Type | Required | Description |
+| --- | --- | --- | --- |
+| `index` | `number` | Yes | Zero-based linear index with X varying fastest. |
 
 ## Returns
 
-`LatticeSpaceCellRecord | null` - Spatial index, center, retained values, derived scalar, optional RGBA color, and activity; or `null` when `index` is not an integer in `[0, cellCount)`.
+`object | null` - Cell coordinates, local-space center, retained values, derived scalar, optional RGBA color, and activity. Returns `null` for an index outside the integer range `[0, cellCount)`.
 
 ## Notes
 
-The spatial index and center are available without retained CPU data. In that case `values` is empty, `scalar` and `color` are `null`, and `active` is `true` unless a retained CPU mask says otherwise. Direct RGBA color is returned only in `"rgba"` mode with four retained components.
+The grid coordinates and center are available without retained CPU data. Without retained values, `values` is empty and `scalar` and `color` are `null`. With retained values, `scalar` is the selected component or magnitude before applying the scale mapping. In `"rgba"` mode, `color` contains the stored components in the configured [color space](./createlatticespace-colorspace.md).
+
+`active` reads the retained CPU mask and defaults to `true` if that mask is unavailable. A GPU-only mask, the index range and scalar range can still exclude a cell from drawing.
 
 ## See Also
 

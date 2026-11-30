@@ -43,6 +43,7 @@ console.log(root.index, child.worldPosition);
 ```
 
 ## See Also
+- [createTransform#worldRotation](./createtransform-worldrotation.md)
 - [createTransform#index](./createtransform-index.md)
 - [createTransform#setPosition](./createtransform-setposition.md)
 - [createTransform#setParent](./createtransform-setparent.md)

@@ -1,7 +1,8 @@
 # compute.CPUndarray#destroyed
 
 ## Summary
-compute.CPUndarray#destroyed reports whether the ndarray's owned WebAssembly allocations have been released.
+
+compute.CPUndarray#destroyed reports whether the array can still be accessed. A borrowed view becomes invalid when either the view itself or its root is destroyed. Check this flag before using an array whose owner may already have released it.
 
 ## Syntax
 ```ts
@@ -9,11 +10,11 @@ CPUndarray.destroyed: boolean
 ```
 
 ## Returns
-`boolean` - `false` until `destroy()` is called and `true` afterward.
+`boolean` - `true` after destruction of the array or its root.
 
 ## Example
 ```js
-const a = wgpu.compute.CPUndarray.zeros("f32", { shape: [4] });
+const a = wgpu.compute.ndarray.zeros("f32", { shape: [4] });
 console.log(a.destroyed); // false
 a.destroy();
 console.log(a.destroyed); // true

@@ -51,6 +51,10 @@ console.log(storage.byteLength, storage.canReadback);
 ```
 
 ## See Also
+- [compute.createStorageBuffer#buffer](./compute-createstoragebuffer-buffer.md)
+- [compute.wrapStorageBuffer](./compute-wrapstoragebuffer.md)
+- [compute.createStorageBuffer#write](./compute-createstoragebuffer-write.md)
+- [compute.createStorageBuffer#destroy](./compute-createstoragebuffer-destroy.md)
 - [compute.createUniformBuffer](./compute-createuniformbuffer.md)
 - [compute.createStorageBuffer#canReadback](./compute-createstoragebuffer-canreadback.md)
 - [compute.createStorageBuffer#read](./compute-createstoragebuffer-read.md)

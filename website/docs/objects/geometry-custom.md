@@ -50,6 +50,8 @@ type GeometryDescriptor = {
     wasmIndexCapacity?: number;
     bounds?: GeometryBoundsDescriptor;
     keepCPUData?: boolean;
+    values?: Float32Array;
+    valueComponents?: number;
     morphTargets?: ReadonlyArray<GeometryMorphTargetDescriptor>;
     authoredNormals?: boolean;
 };
@@ -70,7 +72,10 @@ type GeometryDescriptor = {
 | `morphTargets` | `ReadonlyArray<GeometryMorphTargetDescriptor>` | No | Morph targets; currently incompatible with `wasmPositions`. |
 | `authoredNormals` | `boolean` | No | Marks supplied normals as authored rather than generated. |
 
+Use `values` for CPU-only metadata with `vertexCount * valueComponents` entries. The component count defaults to one and can be one through four. Invalid metadata is dropped with a warning. See [geometry#values](./geometry-values.md).
+
 ## See Also
+- [geometry#positions](./geometry-positions.md)
 - [geometry#setWasmAttributes](./geometry-setwasmattributes.md)
 - [geometry#refreshFromWasm](./geometry-refreshfromwasm.md)
 - [geometry#upload](./geometry-upload.md)

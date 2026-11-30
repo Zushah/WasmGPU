@@ -25,13 +25,20 @@ CPU arrays supplied to the geometry are copied into owned GPU buffers. WebAssemb
 
 After a WebAssembly producer changes active counts, retained CPU data, or bounds-relevant positions, call the appropriate refresh method before `upload()`. Producer writes within an unchanged active range still require a refresh so the channel is marked dirty.
 
+The CPU-only `values` array is retained as metadata. The vertex color attribute, when present, is uploaded separately.
+
 ## Example
 
-```js
-geometry.refreshFromWasm({ vertexCount, indexCount, recomputeBounds: true });
-geometry.upload(wgpu.gpu.device);
+Upload geometry explicitly when you need to access its GPU buffers before rendering.
 
+```js
+const canvas = document.querySelector("canvas");
+const wgpu = await WasmGPU.create(canvas);
+const geometry = wgpu.geometry.box(1, 1, 1);
+geometry.upload(wgpu.gpu.device);
 console.log(geometry.positionBuffer, geometry.indexBuffer);
+geometry.destroy();
+wgpu.destroy();
 ```
 
 ## See Also

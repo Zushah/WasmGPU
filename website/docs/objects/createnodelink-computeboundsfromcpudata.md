@@ -1,9 +1,7 @@
 # createNodeLink#computeBoundsFromCPUData
 
-This page documents the `NodeLink.computeBoundsFromCPUData` method.
-
 ## Summary
-`createNodeLink#computeBoundsFromCPUData` computes a local box around retained node positions and a sphere centered at that box's midpoint. It is a no-op without CPU positions or nodes. Node radii, node size, and edge thickness are not included, and a successful explicit call replaces previously explicit bounds with computed bounds.
+`createNodeLink#computeBoundsFromCPUData` finds the local box of node positions and uses its midpoint and the farthest node to compute a bounding sphere. [getLocalBounds](./createnodelink-getlocalbounds.md) returns that sphere and its enclosing box. It is a no-op without CPU positions or nodes. Node radii, node size, and edge thickness are not included, and a successful explicit call replaces previously explicit bounds with computed bounds.
 
 ## Syntax
 ```ts
@@ -11,9 +9,6 @@ NodeLink.computeBoundsFromCPUData(): void
 
 nodeLink.computeBoundsFromCPUData();
 ```
-
-## Parameters
-This API does not take parameters.
 
 ## Returns
 `void` - No return value. The call recomputes local bounds when CPU node positions are available.

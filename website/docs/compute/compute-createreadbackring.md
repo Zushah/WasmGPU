@@ -41,9 +41,15 @@ const ring = wgpu.compute.createReadbackRing({
 });
 
 console.log(ring);
+ring.destroy();
 ```
 
+## Notes
+The slot count defaults to three and values below one use one slot. When all slots are busy, a read uses temporary staging and still submits its copy immediately. Let active reads finish before destroying the ring.
+
 ## See Also
+- [compute.readback.snapshot](./compute-readback-snapshot.md)
+- [compute.readback.readIntoWasmMemory](./compute-readback-readintowasmmemory.md)
 - [compute.readback.read](./compute-readback-read.md)
 - [compute.readback.readF32](./compute-readback-readf32.md)
 - [compute.readback.readU32](./compute-readback-readu32.md)

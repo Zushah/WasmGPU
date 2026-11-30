@@ -2,7 +2,7 @@
 
 ## Summary
 compute.ndarray#residency identifies where ndarray data currently lives.
-CPUndarray instances report `"cpu-webassembly"` and GPUndarray instances report `"gpu-storagebuffer"`.
+CPUndarray instances report `"cpu"` and GPUndarray instances report `"gpu"`.
 Use this to route operations to CPU APIs or GPU dispatch paths.
 This property is read-only and intrinsic to the concrete ndarray type.
 
@@ -20,7 +20,7 @@ This API does not take parameters.
 
 ## Type Details
 ```ts
-type NdarrayResidency = "cpu-webassembly" | "gpu-storagebuffer";
+type NdarrayResidency = "cpu" | "gpu";
 ```
 
 ## Example
@@ -28,8 +28,8 @@ type NdarrayResidency = "cpu-webassembly" | "gpu-storagebuffer";
 const canvas = document.querySelector("canvas");
 const wgpu = await WasmGPU.create(canvas);
 
-const cpu = wgpu.compute.CPUndarray.empty("f32", { shape: [4, 4] });
-const gpu = cpu.uploadToGPU(wgpu.gpu, { copySrc: true });
+const cpu = wgpu.compute.ndarray.empty("f32", { shape: [4, 4] });
+const gpu = wgpu.compute.ndarray.toGPU(cpu);
 
 console.log(cpu.residency, gpu.residency);
 cpu.destroy();
@@ -37,9 +37,9 @@ gpu.destroy();
 ```
 
 ## See Also
-- [compute.CPUndarray#uploadToGPU](./compute-cpundarray-uploadtogpu.md)
-- [compute.GPUndarray#readbackToCPU](./compute-gpundarray-readbacktocpu.md)
+- [compute.ndarray.toGPU](./compute-ndarray-togpu.md)
+- [compute.ndarray.toCPU](./compute-ndarray-tocpu.md)
 - [compute.ndarray#layout](./compute-ndarray-layout.md)
-- [compute.ndarray#wgslScalarType](./compute-ndarray-wgslscalartype.md)
+- [compute.ndarray#wgslElementType](./compute-ndarray-wgslelementtype.md)
 - [compute.ndarray#ndim](./compute-ndarray-ndim.md)
 - [compute.CPUndarray#destroy](./compute-cpundarray-destroy.md)

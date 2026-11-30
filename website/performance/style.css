@@ -306,17 +306,6 @@ a {
     flex-grow: 1;
 }
 
-.env-mode {
-    padding: 0.25rem 0.75rem;
-    border-radius: 999px;
-    background-color: var(--bg-inset);
-    border: 1px solid var(--border-subtle);
-    font-size: 0.8rem;
-    font-weight: 600;
-    color: var(--accent);
-    font-family: "Consolas", monospace;
-}
-
 .env-grid {
     display: grid;
     grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -429,7 +418,7 @@ a {
     border: 1px solid var(--border-subtle);
     font-size: 0.76rem;
     font-weight: 600;
-    color: var(--accent);
+    color: var(--color-white);
     font-family: "Consolas", monospace;
 }
 
@@ -689,7 +678,7 @@ a {
         overflow-wrap: anywhere;
     }
 
-    .chart-unit-badge, .env-mode {
+    .chart-unit-badge {
         flex-shrink: 0;
         white-space: nowrap;
     }

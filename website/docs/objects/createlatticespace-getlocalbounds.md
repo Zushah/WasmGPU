@@ -2,17 +2,18 @@
 
 ## Summary
 
-`createLatticeSpace#getLocalBounds()` analytically bounds cells in `indexRange` using `origin`, `spacing`, and `cellScale`.
+createLatticeSpace#getLocalBounds computes an analytic box and sphere around the selected cells in lattice-local coordinates. Use it when consuming the grid before applying scene transforms.
 
 ## Syntax
 
 ```ts
 LatticeSpace.getLocalBounds(): Bounds3
+const bounds = lattice.getLocalBounds();
 ```
 
-## Notes
+## Returns
 
-The result does not inspect cell values or the activity mask. A 2D lattice has zero local Z extent at `origin[2]`; a 3D lattice includes half of the scaled cell size beyond the first and last cell centers on every axis.
+`Bounds3` - Local box and enclosing sphere for the index range, regardless of cell values or activity. The box extends half a scaled cell beyond the first and last centers on each spatial axis. A 2D lattice has zero local Z extent at `origin[2]`.
 
 ## See Also
 

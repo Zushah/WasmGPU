@@ -1,7 +1,7 @@
 # createPointCloud#setScaleTransform
 
 ## Summary
-createPointCloud#setScaleTransform replaces the scalar-to-color mapping without rewriting point records. Omitted point-layout fields default to `componentCount: 4`, `componentIndex: 3`, `stride: 4`, and `offset: 0`.
+createPointCloud#setScaleTransform replaces the scalar-to-color mapping without rewriting point records. It marks uniforms dirty and emits a `"scale"` event. Omitted point-layout fields default to `componentCount: 4`, `componentIndex: 3`, `stride: 4`, and `offset: 0`.
 
 ## Syntax
 ```ts
@@ -12,7 +12,7 @@ pointCloud.setScaleTransform(transform);
 ## Parameters
 | Name | Type | Required | Description |
 | --- | --- | --- | --- |
-| `transform` | `ScaleTransformDescriptor \| ScaleTransform` | Yes | Scale transform descriptor/object applied by this call. |
+| `transform` | <code>ScaleTransformDescriptor &#124; ScaleTransform</code> | Yes | Scale transform descriptor/object applied by this call. |
 
 ## Returns
 `void`
@@ -157,14 +157,15 @@ type ScaleValueMode = "component" | "magnitude";
 const canvas = document.querySelector("canvas");
 const wgpu = await WasmGPU.create(canvas);
 
-const pointCloud = wgpu.createPointCloud({ data: new Float32Array([0, 0, 0, 0.1, 1, 0, 0, 0.8]), scaleTransform: { mode: "linear", domainMin: 0, domainMax: 1 } });
-const transform = { mode: "linear", domainMin: 0, domainMax: 1 };
-pointCloud.setScaleTransform(transform);
-console.log(pointCloud.scaleTransform.domainMax); // 1
+const pointCloud = wgpu.createPointCloud({
+    data: new Float32Array([0, 0, 0, 0.1, 1, 0, 0, 0.8]),
+    scaleTransform: {}
+});
+pointCloud.setScaleTransform({ mode: "linear", domainMin: 0, domainMax: 2 });
+console.log(pointCloud.scaleTransform.domainMax); // 2
 ```
 
 ## See Also
 - [createPointCloud#applyScaleStats](./createpointcloud-applyscalestats.md)
 - [createPointCloud#colormap](./createpointcloud-colormap.md)
-- [createPointCloud#colormapStops](./createpointcloud-colormapstops.md)
 - [scale.createTransform](../interact/scale-createtransform.md)

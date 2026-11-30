@@ -18,6 +18,7 @@ const orthographic = wgpu.createCamera.orthographic();
 - [createCamera.perspective#updateAspect](./createcamera-perspective-updateaspect.md) and [createCamera.orthographic#updateFromCanvas](./createcamera-orthographic-updatefromcanvas.md) update projection-specific state.
 
 ## See Also
+- [createCamera#destroy](./createcamera-destroy.md)
 - [WasmGPU.createControls](../interact/wasmgpu-createcontrols.md)
 - [WasmGPU.render](../render/wasmgpu-render.md)
 - [WasmGPU.createScene](./wasmgpu-createscene.md)

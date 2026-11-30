@@ -60,19 +60,19 @@ Creating a new panel destroys and replaces the engine's previous panel.
 ```js
 const canvas = document.querySelector("canvas");
 const wgpu = await WasmGPU.create(canvas);
-const desc = {
+const stats = wgpu.createPerformanceStats({
     label: "WasmGPU Runtime",
     position: "top-right",
     graph: true,
     showGpuTime: true,
     showCulling: true,
     updateIntervalMs: 200
-};
-const stats = wgpu.createPerformanceStats(desc);
+});
 console.log(stats.element);
 ```
 
 ## See Also
+- [createPerformanceStats#element](./createperformancestats-element.md)
 - [WasmGPU.performanceStats](./wasmgpu-performancestats.md)
 - [WasmGPU.destroyPerformanceStats](./wasmgpu-destroyperformancestats.md)
 - [createPerformanceStats#update](./createperformancestats-update.md)

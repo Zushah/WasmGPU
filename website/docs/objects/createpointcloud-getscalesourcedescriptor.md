@@ -1,7 +1,7 @@
 # createPointCloud#getScaleSourceDescriptor
 
 ## Summary
-createPointCloud#getScaleSourceDescriptor describes the active GPU point buffer to scale-statistics workflows. It returns `null` until a point buffer exists or when `pointCount` is zero. The extraction fields come from the normalized scale transform; the optional argument overrides the reported revision token.
+createPointCloud#getScaleSourceDescriptor describes the active GPU point buffer to scale-statistics workflows. It returns `null` until a point buffer exists or when `pointCount` is zero. The extraction fields come from the normalized scale transform; the optional argument overrides the reported revision token. After writing the point buffer directly, use a fresh nonnegative integer revision so a statistics request reads the updated data.
 
 ## Syntax
 ```ts
@@ -72,21 +72,15 @@ const canvas = document.querySelector("canvas");
 const wgpu = await WasmGPU.create(canvas);
 
 const pointCloud = wgpu.createPointCloud({ data: new Float32Array([0, 0, 0, 0.1, 1, 0, 0, 0.8]), scaleTransform: { mode: "linear", domainMin: 0, domainMax: 1 } });
-const revision = 0;
-const descriptor = pointCloud.getScaleSourceDescriptor(revision);
-console.log(descriptor?.count); // 2 after upload
+pointCloud.upload(wgpu.gpu.device, wgpu.gpu.queue);
+const descriptor = pointCloud.getScaleSourceDescriptor();
+console.log(descriptor?.count); // 2
+pointCloud.destroy();
+wgpu.destroy();
 ```
 
 ## See Also
 - [createPointCloud#applyScaleStats](./createpointcloud-applyscalestats.md)
-- [createPointCloud#basePointSize](./createpointcloud-basepointsize.md)
-- [createPointCloud#colormap](./createpointcloud-colormap.md)
-- [createPointCloud#colormapStops](./createpointcloud-colormapstops.md)
-- [createPointCloud#computeBoundsFromCPUData](./createpointcloud-computeboundsfromcpudata.md)
-- [createPointCloud#destroy](./createpointcloud-destroy.md)
-- [createPointCloud#dirtyUniforms](./createpointcloud-dirtyuniforms.md)
-- [createPointCloud#dropCPUData](./createpointcloud-dropcpudata.md)
-- [createPointCloud#getBounds](./createpointcloud-getbounds.md)
-- [createPointCloud#getColormapForBinding](./createpointcloud-getcolormapforbinding.md)
-- [createPointCloud#getColormapKey](./createpointcloud-getcolormapkey.md)
-- [createPointCloud#getLocalBounds](./createpointcloud-getlocalbounds.md)
+- [createPointCloud#upload](./createpointcloud-upload.md)
+- [createPointCloud#setScaleTransform](./createpointcloud-setscaletransform.md)
+- [scale.requestStats](../interact/scale-requeststats.md)

@@ -19,3 +19,4 @@ Direct color uses packed RGBA and cannot coexist with an SH source. Decoding fol
 
 - [createSplatField#colorSpace](./createsplatfield-colorspace.md)
 - [createSplatField#setWasmSphericalHarmonics](./createsplatfield-setwasmsphericalharmonics.md)
+- [createSplatField#setWasmPackedData](./createsplatfield-setwasmpackeddata.md)

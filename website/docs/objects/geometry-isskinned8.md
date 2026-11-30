@@ -13,6 +13,7 @@ const value = geometry.isSkinned8;
 `true` when both uploaded joint/weight buffer pairs exist; otherwise `false`.
 
 ## See Also
+- [geometry#hasSkinAttributes](./geometry-hasskinattributes.md)
 - [geometry#isSkinned](./geometry-isskinned.md)
 - [geometry#joints1Buffer](./geometry-joints1buffer.md)
 - [geometry#jointsBuffer](./geometry-jointsbuffer.md)

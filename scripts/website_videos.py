@@ -824,8 +824,8 @@ class WasmGPUVideo(WasmGPUVideoScene):
         self.chapter(1, "Three languages")
         tiles = VGroup(
             language_tile("TypeScript", "WebGPU engine", ["Public API", "Renderer, compute", "Interaction tools"], "./typescript/", API),
-            language_tile("Rust", "WebAssembly driver", ["Heap, frame arena", "Transforms, math", "Culling, decoding"], "./rust/src/", DRIVER),
-            language_tile("WGSL", "GPU shaders", ["Render passes", "Compute kernels", "Bundled as text"], "./wgsl/", BROWSER)
+            language_tile("Rust", "WebAssembly driver", ["Heap, frame arena", "Transforms, math", "Culling, decoding"], "./rust/", DRIVER),
+            language_tile("WGSL", "Shaders & kernels", ["Render passes", "Compute routines", "Bundled as text"], "./wgsl/", BROWSER)
         ).arrange(RIGHT, buff=0.2).move_to(CONTENT_CENTER)
         self.say("WasmGPU is written in three languages, each with a distinct job.", LaggedStart(*[FadeIn(VGroup(tile[0:3], tile[4]), shift=0.2 * UP) for tile in tiles], lag_ratio=0.25), max_run=2.0)
         roles = [
@@ -842,14 +842,15 @@ class WasmGPUVideo(WasmGPUVideoScene):
         self.say("The architecture is organized into five layers.", LaggedStart(*[FadeIn(row[0:3], shift=0.15 * RIGHT) for row in rows], lag_ratio=0.15), max_run=2.0)
         narration = [
             "The public API is the WasmGPU class and its factory surface.",
-            "The WebGPU engine runs the frame loop, the renderer, and the interaction tools, beside the compute subsystem.",
+            "The WebGPU engine runs the frame loop, the renderer, and the interaction tools.",
             "The object and data model holds scenes, transforms, objects, glTF assets, and interop.",
             "The WebAssembly driver provides heap and frame-arena memory, and Rust routines for transforms, math, bounds, and culling.",
             "Browser resources are the GPU device and queue, caches, buffers, textures, and passes."
         ]
         for row, line in zip(rows, narration):
             if len(row[3]) == 2:
-                self.say(line, FadeIn(row[3][0], shift=0.15 * RIGHT), FadeIn(row[3][1], shift=0.15 * RIGHT), Indicate(row[3][1], color=COMPUTE, scale_factor=1.06))
+                self.say(line, FadeIn(row[3][0], shift=0.15 * RIGHT))
+                self.say("Compute runs alongside them.", FadeIn(row[3][1], shift=0.15 * RIGHT))
             else:
                 self.say(line, AnimationGroup(FadeIn(row[3], shift=0.15 * RIGHT), row[0].animate.set_fill(opacity=0.22)), row[0].animate.set_fill(opacity=0.1))
         examples = []
@@ -966,8 +967,8 @@ wgpu.run((dt, time) => {
         interop[0].move_to([3.4, -1.68, 0])
         interop[1:].arrange(RIGHT, buff=0.25).move_to([3.4, -2.38, 0])
         self.say("For rendering, meshes combine geometry and materials, and five scientific primitives cover points, glyphs, graphs, Gaussian splats, and regular cells.", AnimationGroup(FadeIn(render_title), Create(divider), FadeIn(tiles[0], shift=0.2 * UP)), *[FadeIn(tile, shift=0.2 * UP) for tile in tiles[1:]])
-        self.say("For computing, you write WGSL pipelines or call built-in kernels, with CPU and GPU ndarrays and asynchronous readback.", FadeIn(compute_title), *[FadeIn(item, shift=0.15 * RIGHT) for item in compute_items])
-        self.say("Interop connects the engine to Python through Pyodide, to foreign WebAssembly modules, and to declarative WebGPU layouts.", FadeIn(interop_title), FadeIn(interop[0], shift=0.15 * UP), FadeIn(interop[1], shift=0.15 * UP), FadeIn(interop[2], shift=0.15 * UP))
+        self.say("For computing, you can run your own WGSL or apply built-in kernels to GPU arrays. The same ndarray namespace creates CPU and GPU arrays and gives you views and transfers.", FadeIn(compute_title), *[FadeIn(item, shift=0.15 * RIGHT) for item in compute_items])
+        self.say("Interop moves NumPy data in both directions through Pyodide, borrows views of foreign WebAssembly memory, and describes WebGPU bindings.", FadeIn(interop_title), FadeIn(interop[0], shift=0.15 * UP), FadeIn(interop[1], shift=0.15 * UP), FadeIn(interop[2], shift=0.15 * UP))
 
     def documentation(self) -> None:
         self.chapter(6, "The documentation")
@@ -990,8 +991,12 @@ wgpu.run((dt, time) => {
 
     def getting_started(self) -> None:
         self.chapter(7, "Getting started")
-        install = code_panel("npm install @zushah/wasmgpu@0.10.0", "bash")
-        script = code_panel('<script src="https://cdn.jsdelivr.net/gh/Zushah/WasmGPU@0.10.0/\nrelease/WasmGPU.iife.min.js"></script>', "html")
+        install = code_panel(f"npm install @zushah/wasmgpu@{VERSION}", "bash")
+        script = code_panel(
+            f'<script\n    src="https://cdn.jsdelivr.net/gh/Zushah/WasmGPU@{VERSION}/release/WasmGPU.iife.min.js">\n</script>',
+            "html",
+            size=18
+        )
         VGroup(install, script).arrange(DOWN, buff=0.35, aligned_edge=LEFT).move_to(UP * 0.6)
         example = code_panel("""
 const wgpu = await WasmGPU.create(canvas, { antialias: true });
@@ -1015,16 +1020,16 @@ wgpu.run(() => wgpu.render(scene, camera));
 # ./typescript/core/resources.ts, ./typescript/core/transform.ts, ./rust/src/transform.rs,
 # ./typescript/wasm/driver.ts, ./rust/src/frame_arena.rs, ./typescript/compute/ndarray.ts,
 # ./typescript/world/pointcloud.ts, ./typescript/scaling/service.ts, ./typescript/gltf/loader.ts,
-# ./typescript/gltf/import.ts, ./typescript/python/index.ts, ./esbuild.config.js, and ./wgsl/.
+# ./typescript/gltf/import.ts, ./typescript/python/index.ts, ./python/interop.py, and ./wgsl/.
 
 DIAGRAM = [
     ("Public API", API, ["User Application", f"WasmGPU v{VERSION}", "Factory surface"]),
-    ("WebGPU Engine", ENGINE, ["Frame loop", "Renderer", "Effects facade", "Scaling service", "Overlay framework", "Annotation toolkit", "Picking utility", "Compute subsystem", "Buffer resource manager", "Pipeline controller", "Dispatch workgroup planner", "Kernels library", "N-dimensional array model for CPU & GPU memory", "Asynchronous readback ring", "Scratch buffer pool"]),
-    ("Object & Data Model", DATA, ["Scene", "Transform store in SoA memory", "Mesh with geometry, material, texture, morphing, & skinning", "Pointcloud, glyphfield, nodelink, splatfield, & latticespace", "Colormapping", "Skinning instance data", "Annotation store", "Loader for glTF 2.0 asset data", "Accessor decoding & data conversion", "Importer from asset data to scene resources", "Imported nodes, metadata, variants, cameras, & lights", "WebGPU interop", "WebAssembly interop", "Python interop"]),
-    ("WebAssembly Driver", DRIVER, ["Heap allocation for persistent typed memory", "Frame arena for transient typed memory", "Transform propagation", "Matrix, vector, & quaternion mathematics", "N-dimensional array indexing & stride-offsetting", "Mesh normal generation", "glTF accessor decoding, sparse patching, & numeric conversion", "Animation sampling & joint matrix generation", "Bounds computation", "Frustum culling"]),
+    ("WebGPU Engine", ENGINE, ["Frame loop", "Renderer", "Effects facade", "Scaling service", "Overlay framework", "Annotation toolkit", "Picking utility", "Compute subsystem", "Buffer resource manager", "Pipeline controller", "Dispatch workgroup planner", "Kernels library", "N-dimensional array model, views, & transformations for CPU & GPU memory", "Asynchronous readback ring", "Scratch allocator"]),
+    ("Object & Data Model", DATA, ["Scene", "Transform store in SoA memory", "Mesh with geometry, material, texture, morphing, & skinning", "Pointcloud, glyphfield, nodelink, splatfield, & latticespace", "Color maps, palettes, & conversions", "Skinning instance data", "Annotation store", "Loader for glTF 2.0 asset data", "Accessor decoding & data conversion", "Importer from asset data to scene resources", "Imported nodes, metadata, variants, cameras, & lights", "WebGPU interop", "WebAssembly interop", "Python interop"]),
+    ("WebAssembly Driver", DRIVER, ["Heap allocation for persistent typed memory", "Frame arena for transient typed memory", "Transform propagation", "Matrix, vector, & quaternion mathematics", "N-dimensional array indexing & CPU operations", "Mesh normal generation", "glTF accessor decoding, sparse patching, & numeric conversion", "Animation sampling & joint matrix generation", "Bounds computation", "Frustum culling"]),
     ("Browser Resources", BROWSER, ["Graphics device & queue", "Pipeline cache & bindgroup cache", "Buffers, textures, & samplers", "Render passes for opaques, transparents, transmissions, effects, post-processing, & interaction", "Compute passes for kernels"])
 ]
-FACTORY_SURFACE = "scene, camera, controls, light, effects, geometry, material, texture, mesh, pointcloud, glyphfield, nodelink, splatfield, latticespace, asset import, animation, overlay, annotation, interop"
+FACTORY_SURFACE = "scene, camera, controls, light, effects, geometry, material, color, texture, mesh, pointcloud, glyphfield, nodelink, splatfield, latticespace, asset import, animation, overlay, annotation, interop"
 
 def diagram_map() -> VGroup:
     columns = VGroup()
@@ -1140,7 +1145,7 @@ class ArchitectureVideo(WasmGPUVideoScene):
 
     def runtime(self) -> None:
         self.chapter(2, "Runtime creation")
-        steps = [("WasmGPU.create()", API, ""), ("initWebAssembly()", DRIVER, "driver module and 8 MiB frame arena"), ("Renderer.create()", ENGINE, "adapter, device, queue, and context"), ("new Compute()", COMPUTE, "binds PythonInterop and ScaleService")]
+        steps = [("WasmGPU.create()", API, ""), ("initWebAssembly()", DRIVER, "driver module and frame memory"), ("Renderer.create()", ENGINE, "adapter, device, queue, and context"), ("new Compute()", COMPUTE, "binds PythonInterop and ScaleService")]
         boxes = VGroup(*[box([label], color, 3.9, 0.66, SMALL_SIZE, MEDIUM, font=MONO) for label, color, _ in steps])
         for index, node in enumerate(boxes):
             node.move_to([-4.45, 1.85 - index * 1.38, 0])
@@ -1212,7 +1217,7 @@ class ArchitectureVideo(WasmGPUVideoScene):
         )
         bar = Rectangle(width=11.0, height=0.7, stroke_color=DRIVER, stroke_width=3, fill_color=DRIVER, fill_opacity=0.06).move_to(UP * 0.95)
         bar_label = txt("frame arena", LABEL_SIZE, DRIVER, SEMIBOLD).next_to(bar, UP, buff=0.2).align_to(bar, LEFT)
-        capacity = mono("8 MiB", SMALL_SIZE, MUTED).next_to(bar, UP, buff=0.22).align_to(bar, RIGHT)
+        capacity = mono("temporary storage", SMALL_SIZE, MUTED).next_to(bar, UP, buff=0.22).align_to(bar, RIGHT)
         epoch = mono("epoch 7", SMALL_SIZE, TEXT).next_to(capacity, LEFT, buff=0.6)
         widths = [1.2, 1.9, 1.4, 0.9]
         allocations = VGroup(*[Rectangle(width=width, height=0.56, stroke_width=0, fill_color=color, fill_opacity=0.7) for width, color in zip(widths, [API, ENGINE, DATA, COMPUTE])]).arrange(RIGHT, buff=0.05)
@@ -1226,7 +1231,7 @@ class ArchitectureVideo(WasmGPUVideoScene):
         stale.move_to(slice_chip, aligned_edge=LEFT)
         new_epoch = mono("epoch 8", SMALL_SIZE, ACCENT).move_to(epoch)
         self.say(
-            "The frame arena is an eight mebibyte bump allocator. Each reset rewinds it and advances its epoch, so stale slices are rejected.",
+            "The frame arena holds temporary data. A reset reclaims its space and advances the epoch, so older slices become invalid.",
             AnimationGroup(FadeOut(rows), FadeOut(index_label), FadeIn(VGroup(bar, bar_label, capacity, epoch, head))),
             AnimationGroup(LaggedStart(*[FadeIn(block) for block in allocations], lag_ratio=0.3), head.animate.set_x(head_end), FadeIn(slice_chip), Create(slice_link)),
             AnimationGroup(FadeOut(allocations), head.animate.set_x(bar.get_left()[0]), Transform(epoch, new_epoch)),
@@ -1245,11 +1250,11 @@ class ArchitectureVideo(WasmGPUVideoScene):
             AnimationGroup(FadeIn(heap_note), LaggedStart(*[Create(cross) for cross in crosses], lag_ratio=0.2))
         )
         borrowed = ownership_panel("Default: borrowed", False)
-        owned = ownership_panel("ownBuffers: true", True)
+        owned = ownership_panel("Ownership transferred", True)
         VGroup(borrowed, owned).arrange(RIGHT, buff=0.4).move_to(UP * 0.45)
         ndarray_note = VGroup(mono("GPUndarray", SMALL_SIZE, COMPUTE), txt("destroys only the buffers it owns, never wrapped ones", SMALL_SIZE, TEXT)).arrange(RIGHT, buff=0.25).move_to(DOWN * 1.95)
         self.say(
-            "Scientific primitives borrow caller-supplied GPU buffers unless created with ownBuffers set to true, and a GPUndarray destroys only buffers it owns.",
+            "Scientific primitives borrow caller-supplied GPU buffers by default. You can transfer ownership explicitly, and a GPUndarray destroys only buffers it owns.",
             AnimationGroup(FadeOut(VGroup(bar, bar_label, capacity, epoch, head, heap, heap_label, heap_blocks, heap_note, crosses)), FadeIn(borrowed)),
             FadeIn(owned),
             FadeIn(ndarray_note)
@@ -1274,7 +1279,7 @@ class ArchitectureVideo(WasmGPUVideoScene):
 
     def compute_and_scaling(self) -> None:
         self.chapter(5, "Compute and scaling")
-        parts = VGroup(*[chip(label, COMPUTE, 3.0, wrap_at=14, height=0.88) for label in ["Storage buffers", "Uniform buffers", "Pipelines and bind groups", "Dispatch and workgroups", "Kernels library", "CPU and GPU ndarrays", "Scratch buffer pool", "Readback ring"]])
+        parts = VGroup(*[chip(label, COMPUTE, 3.0, wrap_at=14, height=0.88) for label in ["Storage buffers", "Uniform buffers", "Pipelines and bind groups", "Dispatch and workgroups", "Kernels library", "CPU and GPU ndarrays", "Shared array views", "Readback ring"]])
         parts.arrange_in_grid(rows=4, cols=2, buff=(0.25, 0.22)).move_to([-3.35, -0.25, 0])
         chain = VGroup(*[box([label], DATA if index < 4 else COMPUTE, 5.0, 0.56, SMALL_SIZE, MEDIUM) for index, label in enumerate(["Extract finite f32 values", "Compact", "Minimum and maximum", "Histogram for percentiles", "Asynchronous readback"])])
         chain.arrange(DOWN, buff=0.24).move_to([3.4, -0.1, 0])
@@ -1282,7 +1287,7 @@ class ArchitectureVideo(WasmGPUVideoScene):
         cache = txt("cached by source, revision, settings", SMALL_SIZE, MUTED).next_to(chain, DOWN, buff=0.3)
         title = mono("wgpu.scale", LABEL_SIZE, DATA).next_to(chain, UP, buff=0.25)
         self.say(
-            "The compute subsystem wraps buffers, pipelines, dispatch, kernels, ndarrays, scratch pools, and readback rings.",
+            "Compute connects buffers and pipelines to the shared device. Ndarray views borrow storage, and GPU kernels read and write arrays on that device.",
             LaggedStart(*[FadeIn(part, shift=0.1 * UP) for part in parts[:4]], lag_ratio=0.2),
             LaggedStart(*[FadeIn(part, shift=0.1 * UP) for part in parts[4:]], lag_ratio=0.2)
         )
@@ -1318,14 +1323,14 @@ class ArchitectureVideo(WasmGPUVideoScene):
             AnimationGroup(GrowArrow(rollback), FadeIn(rollback_label), LaggedStart(*[FadeOut(entry) for entry in reversed(ledger)], lag_ratio=0.3))
         )
         tiles = VGroup()
-        for name, color, items in [("Python", DATA, ["Pyodide buffers", "Canonical ndarrays", "Released once"]), ("WebAssembly", DRIVER, ["Foreign instances", "Validated views", "Always borrowed"]), ("WebGPU", BROWSER, ["Declarative layouts", "Binding resources", "Schedules no work"])]:
+        for name, color, items in [("Python", DATA, ["Pyodide buffers", "CPU & GPU arrays", "Copies both ways"]), ("WebAssembly", DRIVER, ["Foreign instances", "Validated views", "Always borrowed"]), ("WebGPU", BROWSER, ["Declarative layouts", "Binding resources", "Schedules no work"])]:
             frame = RoundedRectangle(corner_radius=0.16, width=4.3, height=3.3, stroke_color=color, stroke_width=3, fill_color=color, fill_opacity=0.08)
             title = txt(name, 30, color, SEMIBOLD).move_to(frame.get_top() + DOWN * 0.5)
             entries = bullet_list(items, SMALL_SIZE, TEXT, color, pitch=0.55).next_to(title, DOWN, buff=0.45).align_to(frame, LEFT).shift(RIGHT * 0.45)
             tiles.add(VGroup(frame, title, entries))
         tiles.arrange(RIGHT, buff=0.15).move_to(CONTENT_CENTER)
         self.say(
-            "Interop copies Pyodide buffers into canonical ndarrays, validates views over foreign WebAssembly memory, and describes WebGPU layouts without scheduling work.",
+            "Interop copies values between NumPy and engine arrays in both directions, validates borrowed views of foreign WebAssembly memory, and prepares resource bindings for WebGPU.",
             AnimationGroup(FadeOut(VGroup(flow, flow_arrows, ledger_label, error, rollback, rollback_label)), FadeIn(tiles[0])),
             FadeIn(tiles[1]),
             FadeIn(tiles[2])
@@ -1356,17 +1361,8 @@ class ArchitectureVideo(WasmGPUVideoScene):
 # Sources: ./typescript/compute/index.ts, ./typescript/compute/buffer.ts, ./typescript/compute/pipeline.ts,
 # ./typescript/compute/dispatch.ts, ./typescript/compute/workgroups.ts, ./typescript/compute/ndarray.ts,
 # ./typescript/compute/kernels.ts, ./typescript/compute/readback.ts, ./typescript/compute/blit.ts,
-# ./wgsl/compute/reduce-sum-f32.wgsl, ./wgsl/compute/matmul-f32.wgsl, ./wgsl/compute/sort-radix-flags-u32.wgsl,
+# ./wgsl/compute/ndarray-reduce.wgsl, ./tests/kernels.test.js, ./tests/readback.test.js,
 # ./website/docs/compute/*.md (examples for createPipeline and dispatch1D), and ./ARCHITECTURE.md §1.13.
-
-KERNEL_FAMILIES = [
-    ("Element-wise", ["addF32", "subF32", "mulF32", "sclF32", "axpyF32", "dotF32"]),
-    ("Linear algebra", ["gemmF32", "luFactorF32Batched", "luSolveF32Batched"]),
-    ("Reductions", ["sumF32", "minF32", "maxF32", "reduceF32", "argReduceF32"]),
-    ("Primitives", ["scanExclusiveU32", "compactF32", "histogramF32"]),
-    ("Sorting", ["radixSortKeysU32", "radixSortPairsU32"]),
-    ("Scaling, copy", ["extractScaleValuesF32", "remapScaleF32", "copyF32"])
-]
 
 def buffer_card(title: str, call: str, flags: Sequence[str], note: str, color: str) -> VGroup:
     frame = RoundedRectangle(corner_radius=0.16, width=6.3, height=3.3, stroke_color=color, stroke_width=3, fill_color=color, fill_opacity=0.08)
@@ -1377,7 +1373,7 @@ def buffer_card(title: str, call: str, flags: Sequence[str], note: str, color: s
     return VGroup(frame, name, method, chips, remark)
 
 class ComputeVideo(WasmGPUVideoScene):
-    CHAPTERS = ["Buffers", "Pipelines and dispatch", "ndarrays", "The kernels library", "Readback", "Precision and lifetimes"]
+    CHAPTERS = ["Buffers", "Pipelines and dispatch", "Ndarrays", "The kernels library", "Readback", "Precision and lifetimes"]
 
     def construct(self) -> None:
         self.open("The compute subsystem runs general-purpose GPU work, from buffers and WGSL pipelines to ndarrays, kernels, and readback.")
@@ -1388,14 +1384,14 @@ class ComputeVideo(WasmGPUVideoScene):
         self.readback()
         self.lifetimes()
         self.finish(
-            ["Storage and uniform buffers", "WGSL pipelines and workgroup dispatch", "CPU and GPU ndarrays with byte strides", "Kernels: reduce, scan, sort, GEMM, LU", "Ring-buffered asynchronous readback"],
+            ["Storage and uniform buffers", "WGSL pipelines and workgroup dispatch", "CPU and GPU ndarrays with byte strides", "Numerical kernels on GPU arrays", "Ring-buffered asynchronous readback"],
             "To recap: buffers, pipelines and dispatch, ndarrays with byte strides, a kernels library, and ring-buffered readback.",
             "The full reference is in the Compute section of the documentation."
         )
 
     def buffers(self) -> None:
         self.chapter(1, "Buffers")
-        storage = buffer_card("StorageBuffer", "compute.createStorageBuffer()", ["STORAGE", "COPY_DST", "COPY_SRC"], "COPY_SRC only with copySrc: true", COMPUTE)
+        storage = buffer_card("StorageBuffer", "compute.createStorageBuffer()", ["STORAGE", "COPY_DST", "COPY_SRC"], "Enable COPY_SRC for readback", COMPUTE)
         uniform = buffer_card("UniformBuffer", "compute.createUniformBuffer()", ["UNIFORM", "COPY_DST"], "Both flags, always", DATA)
         VGroup(storage, uniform).arrange(RIGHT, buff=0.3).move_to(UP * 0.7)
         readback = mono("canReadback → true", SMALL_SIZE, ENGINE).next_to(storage[4], DOWN, buff=0.2).align_to(storage[4], LEFT)
@@ -1405,13 +1401,13 @@ const params = wgpu.compute.createUniformBuffer({ byteLength: 16 });
 const result = await input.readAs(Float32Array);
 """, size=20).move_to(DOWN * 2.0)
         self.say("Storage buffers hold the data that shaders read and write, and uniform buffers hold small blocks of parameters.", FadeIn(storage, shift=0.15 * UP), FadeIn(uniform, shift=0.15 * UP))
-        self.say("Storage buffers accept writes by default; reading one back needs the copy-source flag, reported by canReadback.", Indicate(storage[3][2], color=ENGINE, scale_factor=1.08), FadeIn(readback), FadeIn(code))
+        self.say("Allocated storage accepts writes by default. Reading back requires copy-source usage, which canReadback reports.", Indicate(storage[3][2], color=ENGINE, scale_factor=1.08), FadeIn(readback), FadeIn(code))
         written = memory_cells(12, COMPUTE, 0.55, filled=range(10))
         padding = VGroup(*[Line(cell.get_corner(DOWN + LEFT), cell.get_corner(UP + RIGHT), color=MUTED, stroke_width=2) for cell in written[10:]])
         strip = VGroup(written, padding).move_to(DOWN * 1.75)
         brace_words = VGroup(txt("10 bytes written", SMALL_SIZE, COMPUTE).next_to(written[:10], DOWN, buff=0.2), txt("padding", SMALL_SIZE, MUTED).next_to(written[10:], DOWN, buff=0.2))
         groups = VGroup(*[SurroundingRectangle(written[index:index + 4], color=TEXT, buff=0.0, stroke_width=2, corner_radius=0) for index in range(0, 12, 4)])
-        self.say("Writes are padded to four-byte alignment, so a ten-byte write fills twelve bytes.", AnimationGroup(FadeOut(code), FadeIn(written[:10]), FadeIn(brace_words[0])), AnimationGroup(FadeIn(written[10:]), Create(padding), FadeIn(brace_words[1]), Create(groups)))
+        self.say("A ten-byte write occupies twelve bytes after alignment. A wrapped buffer range must have room for those aligned bytes.", AnimationGroup(FadeOut(code), FadeIn(written[:10]), FadeIn(brace_words[0])), AnimationGroup(FadeIn(written[10:]), Create(padding), FadeIn(brace_words[1]), Create(groups)))
 
     def pipelines(self) -> None:
         self.chapter(2, "Pipelines and dispatch")
@@ -1437,9 +1433,9 @@ wgpu.compute.dispatch1D(pipeline, [bindGroup], count, 128);
         labels = VGroup(*[mono(f"workgroup {index}", SMALL_SIZE - 2, [API, ENGINE, DATA, DRIVER, BROWSER][index]).next_to(cells[index * size:(index + 1) * size], DOWN, buff=0.2) for index in range(5)])
         formula = equation(r"\left\lceil \frac{37}{8} \right\rceil = 5", 52).move_to(DOWN * 1.15 + LEFT * 3.2)
         call = mono("compute.workgroups1D(37, 8)  →  [5, 1, 1]", SMALL_SIZE, TEXT).move_to(DOWN * 1.15 + RIGHT * 2.6)
-        idle_note = txt("3 idle invocations in the last workgroup", SMALL_SIZE, BROWSER).move_to(DOWN * 2.3)
+        idle_note = txt("Guard 3 extra invocations in the shader", SMALL_SIZE, BROWSER).move_to(DOWN * 2.3)
         self.say(
-            "The one-, two-, and three-dimensional helpers divide the problem size by the workgroup size and round up, so every element is covered.",
+            "The dimensional helpers round up to cover every element. In your shader, guard invocations whose indices fall outside the data.",
             AnimationGroup(FadeOut(VGroup(code, bind_box, dispatch_box)), LaggedStart(*[FadeIn(cells[index * size:min(count, (index + 1) * size)]) for index in range(5)], lag_ratio=0.2), FadeIn(labels)),
             AnimationGroup(Write(formula), FadeIn(call)),
             AnimationGroup(Create(idle), FadeIn(idle_note)),
@@ -1459,7 +1455,7 @@ wgpu.compute.dispatch1D(pipeline, [bindGroup], count, 128);
         )
 
     def ndarrays(self) -> None:
-        self.chapter(3, "ndarrays")
+        self.chapter(3, "Ndarrays")
         grid_cells = VGroup()
         for row in range(3):
             for column in range(4):
@@ -1485,133 +1481,75 @@ wgpu.compute.dispatch1D(pipeline, [bindGroup], count, 128);
         )
         cpu = VGroup(RoundedRectangle(corner_radius=0.16, width=5.1, height=3.0, stroke_color=DRIVER, stroke_width=3, fill_color=DRIVER, fill_opacity=0.08))
         cpu.add(mono("CPUndarray", LABEL_SIZE, DRIVER).move_to(cpu[0].get_top() + DOWN * 0.42))
-        cpu.add(mono('"cpu-webassembly"', SMALL_SIZE, MUTED).next_to(cpu[1], DOWN, buff=0.15))
+        cpu.add(mono('"cpu"', SMALL_SIZE, MUTED).next_to(cpu[1], DOWN, buff=0.15))
         cpu.add(VGroup(*[chip(label, DRIVER, 1.5) for label in ["data", "shape", "strides"]]).arrange(RIGHT, buff=0.15).next_to(cpu[2], DOWN, buff=0.35))
         gpu = VGroup(RoundedRectangle(corner_radius=0.16, width=5.1, height=3.0, stroke_color=BROWSER, stroke_width=3, fill_color=BROWSER, fill_opacity=0.08))
         gpu.add(mono("GPUndarray", LABEL_SIZE, BROWSER).move_to(gpu[0].get_top() + DOWN * 0.42))
-        gpu.add(mono('"gpu-storagebuffer"', SMALL_SIZE, MUTED).next_to(gpu[1], DOWN, buff=0.15))
+        gpu.add(mono('"gpu"', SMALL_SIZE, MUTED).next_to(gpu[1], DOWN, buff=0.15))
         gpu.add(VGroup(chip("empty(): owned buffer", BROWSER, 4.5), chip("wrap(): borrowed buffer", MUTED, 4.5)).arrange(DOWN, buff=0.12).next_to(gpu[2], DOWN, buff=0.28))
         VGroup(cpu, gpu).arrange(RIGHT, buff=2.6).move_to(UP * 0.55)
         upload = solid_arrow(cpu.get_right() + UP * 0.45, gpu.get_left() + UP * 0.45, TEXT)
         download = solid_arrow(gpu.get_left() + DOWN * 0.45, cpu.get_right() + DOWN * 0.45, TEXT)
-        upload_label = mono("uploadToGPU", 21, TEXT).next_to(upload, UP, buff=0.08)
-        download_label = mono("readbackToCPU", 21, TEXT).next_to(download, DOWN, buff=0.08)
-        destroy_note = txt("destroy() frees all three", SMALL_SIZE, MUTED).next_to(cpu, DOWN, buff=0.25)
+        upload_label = mono("toGPU", 21, TEXT).next_to(upload, UP, buff=0.08)
+        download_label = mono("toCPU", 21, TEXT).next_to(download, DOWN, buff=0.08)
+        destroy_note = txt("destroy() frees owned memory", SMALL_SIZE, MUTED).next_to(cpu, DOWN, buff=0.25)
         self.say(
-            "A CPUndarray lives in WebAssembly memory, and destroy frees its data, shape, and stride allocations.",
+            "A CPU ndarray lives in WebAssembly memory. Views can change shape and strides while still sharing the original array's data.",
             AnimationGroup(FadeOut(VGroup(grid_cells, layout, formula, example, strip, target, byte_label)), FadeIn(cpu[0:3])),
             LaggedStart(*[FadeIn(item) for item in cpu[3]], lag_ratio=0.25),
             FadeIn(destroy_note)
         )
-        self.say("A GPUndarray lives in a storage buffer: empty allocates one it owns, and wrap borrows an existing one.", FadeIn(gpu[0:3]), FadeIn(gpu[3][0]), FadeIn(gpu[3][1]))
+        self.say("A GPU ndarray lives in a storage buffer. The ndarray namespace can allocate storage or wrap an existing buffer.", FadeIn(gpu[0:3]), FadeIn(gpu[3][0]), FadeIn(gpu[3][1]))
         dtypes = VGroup(*[VGroup(mono(dtype, SMALL_SIZE, TEXT), mono("→", SMALL_SIZE, MUTED), mono(scalar, SMALL_SIZE, ENGINE if scalar != "null" else MUTED)).arrange(RIGHT, buff=0.2) for dtype, scalar in [("f32", "f32"), ("u32", "u32"), ("i32", "i32"), ("f64", "null")]]).arrange(RIGHT, buff=0.7).move_to(DOWN * 2.35)
         self.say(
-            "Upload and readback move arrays between the two residences, and the f32, u32, and i32 dtypes map directly to WGSL scalars.",
+            "The same namespace uploads and reads back array copies. Common element types also map directly to WGSL types for custom shaders.",
             AnimationGroup(GrowArrow(upload), FadeIn(upload_label)),
             AnimationGroup(GrowArrow(download), FadeIn(download_label)),
             AnimationGroup(FadeOut(destroy_note), LaggedStart(*[FadeIn(item) for item in dtypes], lag_ratio=0.2))
         )
+        transpose = mono("transpose: [3, 4] → [4, 3] · same storage", SMALL_SIZE, TEXT).move_to(dtypes)
+        self.say(
+            "Transposing a matrix swaps its shape and strides without copying data. Keep the source storage alive for the view.",
+            AnimationGroup(FadeOut(dtypes), FadeIn(transpose))
+        )
 
     def kernels(self) -> None:
         self.chapter(4, "The kernels library")
-        rows = VGroup()
-        for index, (family, names) in enumerate(KERNEL_FAMILIES):
-            label = txt(family, LABEL_SIZE, COMPUTE, SEMIBOLD)
-            calls = mono("  ".join(names), 21, TEXT)
-            label.move_to([SAFE_LEFT + 0.2, 2.0 - index * 0.84, 0], aligned_edge=LEFT)
-            calls.move_to([-2.6, 2.0 - index * 0.84, 0], aligned_edge=LEFT)
-            rows.add(VGroup(label, calls))
-        rules = VGroup(*[Line([SAFE_LEFT + 0.2, 2.0 - index * 0.84 - 0.42, 0], [SAFE_RIGHT - 0.2, 2.0 - index * 0.84 - 0.42, 0], color=HAIRLINE, stroke_width=1.5) for index in range(5)])
+        flow = VGroup(
+            box(["GPU input", "f32 vector"], COMPUTE, 3.4, 1.15, SMALL_SIZE, MEDIUM),
+            box(["Sum", "GPU scalar"], DATA, 3.4, 1.15, SMALL_SIZE, MEDIUM),
+            box(["Readback", "CPU scalar"], DRIVER, 3.4, 1.15, SMALL_SIZE, MEDIUM)
+        ).arrange(RIGHT, buff=0.7).move_to(UP * 1.55)
+        arrows = VGroup(connect(flow[0], flow[1]), connect(flow[1], flow[2]))
+        code = code_panel("""
+const { ndarray: nd, kernels } = wgpu.compute;
+const x = nd.fromArray("f32", [3], [2, 4, 6], { residency: "gpu" });
+const total = kernels.sum(x);
+const cpu = await nd.toCPU(total);
+console.log(cpu.get()); // 12
+cpu.destroy();
+total.destroy();
+x.destroy();
+""", size=20).move_to(DOWN * 0.83)
         self.say(
-            "The kernels library provides parallel building blocks: element-wise math, dot products, and GEMM over f32, u32, and c64, plus reductions, scans, sorts, and solvers.",
-            AnimationGroup(FadeIn(rows[0], shift=0.1 * RIGHT), Create(rules)),
-            FadeIn(rows[1], shift=0.1 * RIGHT),
-            FadeIn(rows[2], shift=0.1 * RIGHT),
-            AnimationGroup(*[FadeIn(row, shift=0.1 * RIGHT) for row in rows[3:]])
+            "Built-in kernels work directly with GPU ndarrays. Here we create a vector with three values, sum it, and read back the scalar when JavaScript needs it.",
+            AnimationGroup(FadeIn(code), FadeIn(flow[0])),
+            AnimationGroup(GrowArrow(arrows[0]), FadeIn(flow[1])),
+            AnimationGroup(GrowArrow(arrows[1]), FadeIn(flow[2]))
         )
-        values = [3, 1, 4, 1, 5, 9, 2, 6]
-        levels = [values, [8, 10, 6, 7], [14, 17], [31]]
-        tree = VGroup(*[value_cells(level, COMPUTE if depth < 3 else DATA, 0.62) for depth, level in enumerate(levels)])
-        for depth, level in enumerate(tree):
-            level.move_to([-2.48, 1.35 - depth * 1.05, 0], aligned_edge=LEFT)
-        tree_links = VGroup()
-        for depth in range(3):
-            half = len(levels[depth]) // 2
-            for index in range(half):
-                for source in (index, index + half):
-                    tree_links.add(Line(tree[depth][source].get_bottom(), tree[depth + 1][index].get_top(), color=MUTED, stroke_width=1.5))
-        tree_title = txt("Workgroup tree: add element i and i + stride, halve the stride", SMALL_SIZE, MUTED).move_to([0, 2.15, 0])
+        self.say("The sum is also a GPU array, so you can keep it on the device for the next operation. Destroy each owned result when you are finished.", Indicate(code.code_lines[2], color=DATA, scale_factor=1.02), Indicate(code.code_lines[5:8], color=ENGINE, scale_factor=1.02))
+        families = VGroup(
+            box(["Array arithmetic", "add, mul, matmul"], COMPUTE, 4.0, 1.35, 21, MEDIUM),
+            box(["Selection", "min, argmax, compact"], DATA, 4.0, 1.35, 21, MEDIUM),
+            box(["Ordering", "scanExclusive, sortPairs"], DRIVER, 4.0, 1.35, 21, MEDIUM)
+        ).arrange(RIGHT, buff=0.35).move_to(UP * 0.65)
+        shape = txt("argmax returns a scalar index in logical array order", SMALL_SIZE, MUTED).move_to(DOWN * 0.75)
         self.say(
-            "Reductions combine values in a tree inside each workgroup, and arg-reductions also return the winning index.",
-            AnimationGroup(FadeOut(VGroup(rows, rules)), FadeIn(tree[0]), FadeIn(tree_title)),
-            AnimationGroup(Create(tree_links[0:8]), FadeIn(tree[1])),
-            AnimationGroup(Create(tree_links[8:12]), FadeIn(tree[2])),
-            AnimationGroup(Create(tree_links[12:14]), FadeIn(tree[3]))
+            "Other kernels combine arrays, select extrema, and reorder data. If you only want the location of the largest value, argmax gives you its index in logical array order.",
+            AnimationGroup(FadeOut(VGroup(flow, arrows, code)), LaggedStart(*[FadeIn(group) for group in families], lag_ratio=0.2)),
+            FadeIn(shape)
         )
-        scan_in = value_cells(values, COMPUTE)
-        scan_out = value_cells([0, 3, 4, 8, 9, 14, 23, 25], DATA)
-        flags = value_cells([1, 0, 1, 1, 0, 1, 0, 1], MUTED)
-        packed = value_cells([3, 4, 1, 9, 6], ENGINE)
-        labels = ["input", "exclusive scan", "keep flags", "compacted"]
-        stack = VGroup(scan_in, scan_out, flags, packed)
-        for index, row in enumerate(stack):
-            row.move_to([-0.2, 1.65 - index * 1.15, 0], aligned_edge=LEFT)
-        row_labels = VGroup(*[txt(label, SMALL_SIZE, MUTED).next_to(stack[index], LEFT, buff=0.4) for index, label in enumerate(labels)])
-        row_labels.align_to([-0.6, 0, 0], RIGHT)
-        self.say(
-            "An exclusive scan gives each element the sum of everything before it, and compaction uses a scan of keep flags to pack the kept values.",
-            AnimationGroup(FadeOut(VGroup(tree, tree_links, tree_title)), FadeIn(scan_in), FadeIn(row_labels[0])),
-            AnimationGroup(LaggedStart(*[FadeIn(cell, shift=0.15 * DOWN) for cell in scan_out], lag_ratio=0.12), FadeIn(row_labels[1])),
-            AnimationGroup(FadeIn(flags), FadeIn(row_labels[2])),
-            AnimationGroup(LaggedStart(*[FadeIn(cell, shift=0.15 * DOWN) for cell in packed], lag_ratio=0.15), FadeIn(row_labels[3])),
-            max_run=1.8
-        )
-        keys = [5, 2, 7, 4, 1, 6]
-        before = VGroup(*[VGroup(value_cells([key], COMPUTE, 0.7)[0], mono(format(key, "03b"), SMALL_SIZE, MUTED)) for key in keys])
-        for item in before:
-            item[1].next_to(item[0], DOWN, buff=0.15)
-        before.arrange(RIGHT, buff=0.35).move_to(UP * 1.0)
-        for item, key in zip(before, keys):
-            item[1].set_color(ENGINE if key % 2 == 0 else BROWSER)
-        order = [1, 3, 5, 0, 2, 4]
-        after = VGroup(*[before[index].copy() for index in order]).arrange(RIGHT, buff=0.35).move_to(DOWN * 1.35)
-        pass_label = txt("one pass for bit 0: zeros first, order kept", SMALL_SIZE, MUTED).move_to(UP * 2.15)
-        self.say(
-            "Radix sorts order u32 keys, or key-value pairs, stably, using one pass per bit.",
-            AnimationGroup(FadeOut(VGroup(stack, row_labels)), FadeIn(before)),
-            FadeIn(pass_label),
-            AnimationGroup(*[ReplacementTransform(before[index].copy(), after[position]) for position, index in enumerate(order)])
-        )
-        def matrix(rows_: int, columns: int, color: str, cell: float = 0.26) -> VGroup:
-            return VGroup(*[Square(side_length=cell, stroke_color=color, stroke_width=1, fill_color=color, fill_opacity=0.08) for _ in range(rows_ * columns)]).arrange_in_grid(rows=rows_, cols=columns, buff=0)
-        a, b, c = matrix(8, 6, API), matrix(6, 8, ENGINE), matrix(8, 8, DATA)
-        VGroup(a, b, c).arrange(RIGHT, buff=1.1).move_to(DOWN * 0.55)
-        times = mono("×", LABEL_SIZE, TEXT).move_to((a.get_right() + b.get_left()) / 2)
-        arrow = mono("→", LABEL_SIZE, TEXT).move_to((b.get_right() + c.get_left()) / 2)
-        band_a = VGroup(*[a[row * 6 + column] for row in range(2, 4) for column in range(6)])
-        band_b = VGroup(*[b[row * 8 + column] for row in range(6) for column in range(4, 6)])
-        tile_c = VGroup(*[c[row * 8 + column] for row in range(2, 4) for column in range(4, 6)])
-        gemm = equation(r"C \leftarrow \alpha\, A B + \beta\, C", 52).move_to(UP * 1.85)
-        tile_note = txt("16 × 16 tiles staged in workgroup memory", SMALL_SIZE, MUTED).next_to(VGroup(a, b, c), DOWN, buff=0.35)
-        self.say(
-            "GEMM computes alpha times A times B, plus beta times the output, staging sixteen-by-sixteen tiles in workgroup memory.",
-            AnimationGroup(FadeOut(VGroup(before, after, pass_label)), Write(gemm)),
-            AnimationGroup(FadeIn(VGroup(a, b, c, times, arrow))),
-            AnimationGroup(band_a.animate.set_fill(API, opacity=0.7), band_b.animate.set_fill(ENGINE, opacity=0.7), tile_c.animate.set_fill(DATA, opacity=0.8), FadeIn(tile_note))
-        )
-        batch = VGroup(*[matrix(4, 4, DRIVER, 0.28) for _ in range(4)])
-        for index, item in enumerate(batch):
-            item.move_to([-4.4 + index * 0.22, 0.2 - index * 0.22, 0])
-        lu = equation(r"P A = L U", 56).move_to([0.9, 0.55, 0])
-        solve = equation(r"A x = b", 56).move_to([0.9, -0.75, 0])
-        calls = VGroup(mono("luFactorF32Batched", SMALL_SIZE, DRIVER), mono("luSolveF32Batched", SMALL_SIZE, DRIVER)).arrange(DOWN, buff=1.05, aligned_edge=LEFT).move_to([4.3, -0.1, 0])
-        pivots = txt("partial pivoting, pivot rows in ipiv", SMALL_SIZE, MUTED).move_to(DOWN * 2.05)
-        self.say(
-            "Batched LU factorization with partial pivoting, and the matching solve, handle many small linear systems at once.",
-            AnimationGroup(FadeOut(VGroup(a, b, c, times, arrow, gemm, tile_note)), LaggedStart(*[FadeIn(item) for item in batch], lag_ratio=0.2)),
-            AnimationGroup(Write(lu), FadeIn(calls[0]), FadeIn(pivots)),
-            AnimationGroup(Write(solve), FadeIn(calls[1]))
-        )
+        self.say("Kernels reduce across the whole array. For per-row or per-column statistics, use the ndarray namespace and choose the axes to reduce.", Indicate(families[1], color=DATA, scale_factor=1.04))
 
     def readback(self) -> None:
         self.chapter(5, "Readback")
@@ -1624,18 +1562,18 @@ wgpu.compute.dispatch1D(pipeline, [bindGroup], count, 128);
         copy = dashed_arrow(source.get_right(), slots[0].get_left() + LEFT * 0.45, BROWSER)
         result = box(["Float32Array"], API, 3.0, 0.7, SMALL_SIZE, MEDIUM, font=MONO).move_to([4.6, 0.6, 0])
         mapped = dashed_arrow(slots[0].get_right(), result.get_left(), API)
-        map_label = mono("mapAsync", SMALL_SIZE - 2, MUTED).next_to(mapped, UP, buff=0.1)
-        methods = mono("read · readAs · readF32 · readU32 · readScalarF32 · readScalarU32", 22, TEXT).move_to(DOWN * 1.35)
+        map_label = mono("map when ready", SMALL_SIZE - 2, MUTED).next_to(mapped, UP, buff=0.1)
+        methods = mono("readAs · snapshot · readIntoWasmMemory", 22, TEXT).move_to(DOWN * 1.35)
+        busy = txt("Busy slots can use temporary staging", SMALL_SIZE, MUTED).move_to(DOWN * 0.95)
         self.say(
-            "Results return to JavaScript through a readback ring, which keeps three staging buffers by default and reuses them in turn.",
+            "Readback stages a copy as soon as you call it. Even when all ring slots are busy, a temporary buffer lets the copy go ahead.",
             FadeIn(source),
             AnimationGroup(FadeIn(slots), FadeIn(ring_label), FadeIn(cursor)),
-            cursor.animate.next_to(slots[1], LEFT, buff=0.15),
-            cursor.animate.next_to(slots[2], LEFT, buff=0.15)
+            FadeIn(busy)
         )
         self.say(
-            "Each read copies a range into the next slot, maps it asynchronously, and resolves a typed array or a single scalar.",
-            AnimationGroup(cursor.animate.next_to(slots[0], LEFT, buff=0.15), Create(copy)),
+            "Once the GPU copy is ready, mapping makes the bytes available. You can read a typed array, a single scalar, or copy into WebAssembly memory.",
+            AnimationGroup(FadeOut(busy), Create(copy)),
             AnimationGroup(Create(mapped), FadeIn(map_label), FadeIn(result)),
             FadeIn(methods)
         )
@@ -1649,7 +1587,7 @@ wgpu.compute.dispatch1D(pipeline, [bindGroup], count, 128);
         self.chapter(6, "Precision and lifetimes")
         header = VGroup(txt("f64 data", LABEL_SIZE, MUTED, SEMIBOLD))
         rows = VGroup()
-        for row_index, (label, ok) in enumerate([("Stored in a GPU buffer", True), ("Copied and read back without loss", True), ("Computed on in WGSL", False)]):
+        for row_index, (label, ok) in enumerate([("Stored in a GPU buffer", True), ("Copied and read back without loss", True), ("Native f64 shader arithmetic", False)]):
             mark = check_mark(ENGINE, 0.36) if ok else cross_mark(ERROR, 0.36)
             text = txt(label, BODY_SIZE, TEXT)
             row = VGroup(mark, text).arrange(RIGHT, buff=0.45)
@@ -1658,7 +1596,7 @@ wgpu.compute.dispatch1D(pipeline, [bindGroup], count, 128);
         note = txt("shader arithmetic uses f32", SMALL_SIZE, ERROR).next_to(rows[2], RIGHT, buff=0.5)
         header.move_to([-5.6, 2.3, 0], aligned_edge=LEFT)
         self.say(
-            "An f64 array can be stored, copied, and read back without loss, but WGSL has no runtime f64 type, so shaders compute in f32.",
+            "An f64 array can be stored, copied, and read back without loss. Choose CPU ndarrays when you need double precision arithmetic.",
             AnimationGroup(FadeIn(header), FadeIn(rows[0], shift=0.1 * RIGHT)),
             FadeIn(rows[1], shift=0.1 * RIGHT),
             AnimationGroup(FadeIn(rows[2], shift=0.1 * RIGHT), FadeIn(note))
@@ -1945,7 +1883,8 @@ type PickHit = {
 
 # ============================== Video: interop ==============================
 # Sources: ./typescript/wasm/driver.ts, ./typescript/wasm/interop.ts, ./rust/src/frame_arena.rs,
-# ./typescript/core/engine.ts (run, createHeapArena), ./typescript/world/pointcloud.ts (wasmData, refreshFromWasm),
+# ./typescript/core/engine.ts (run, createHeapArena), ./typescript/world/pointcloud.ts (wasmData, refreshFromWasm, upload),
+# ./typescript/graphics/geometry.ts, ./typescript/core/drawlists.ts, ./typescript/core/objects.ts,
 # ./typescript/python/index.ts, ./python/interop.py, ./typescript/wgsl/interop.ts,
 # ./website/docs/interop/*.md, ./website/docs/index.md (platform requirements), and ./ARCHITECTURE.md §1.18-§1.19.
 
@@ -2078,13 +2017,14 @@ class InteropVideo(WasmGPUVideoScene):
         )
         flow = VGroup(*[box([label], color, 3.7, 0.7, 22, MEDIUM, font=MONO) for label, color in [("WasmMemoryView", BROWSER), ("PointCloud wasmData", DATA), ("object GPU buffer", COMPUTE)]]).arrange(RIGHT, buff=0.75).move_to(DOWN * 0.4)
         flow_arrows = VGroup(dashed_arrow(flow[0].get_right(), flow[1].get_left(), DATA), dashed_arrow(flow[1].get_right(), flow[2].get_left(), COMPUTE))
-        refresh = mono("refreshFromWasm()", 22, COMPUTE).move_to([flow_arrows[1].get_center()[0], flow.get_top()[1] + 0.35, 0])
+        refresh = mono("refreshFromWasm()", 22, DATA).move_to([flow[1].get_center()[0], flow.get_top()[1] + 0.35, 0])
+        upload = mono("upload()", 22, COMPUTE).move_to([flow_arrows[1].get_center()[0], flow.get_top()[1] + 0.35, 0])
         borrowed = txt("borrowed: foreign memory is never freed", SMALL_SIZE, MUTED).next_to(flow, DOWN, buff=0.45)
         self.say(
-            "Geometry and the scientific objects accept these views as borrowed sources, copy them into their own GPU buffers on refresh, and never free foreign memory.",
+            "Geometry and scientific objects borrow these views. After the data changes, refresh the object. The next upload copies the bytes into its GPU buffers.",
             AnimationGroup(FadeOut(VGroup(module, foreign_memory, foreign_label, window, view_call, sources)), FadeIn(flow[0])),
-            AnimationGroup(Create(flow_arrows[0]), FadeIn(flow[1])),
-            AnimationGroup(Create(flow_arrows[1]), FadeIn(refresh), FadeIn(flow[2])),
+            AnimationGroup(Create(flow_arrows[0]), FadeIn(flow[1]), FadeIn(refresh)),
+            AnimationGroup(Create(flow_arrows[1]), FadeIn(upload), FadeIn(flow[2])),
             FadeIn(borrowed)
         )
 
@@ -2100,24 +2040,26 @@ class InteropVideo(WasmGPUVideoScene):
             AnimationGroup(GrowArrow(links[0]), FadeIn(labels[0]), FadeIn(targets[0])),
             AnimationGroup(GrowArrow(links[1]), FadeIn(labels[1]), FadeIn(targets[1]))
         )
-        dtypes = VGroup(*[pill(dtype, DATA, 22, MONO) for dtype in ["i8", "u8", "i16", "u16", "i32", "u32", "f32", "f64"]]).arrange(RIGHT, buff=0.15).move_to(DOWN * 1.5)
-        rules = VGroup(txt("C-contiguous only", SMALL_SIZE, TEXT), mono("copyInto(dst, src): same dtype and shape", 22, TEXT)).arrange(RIGHT, buff=0.8).move_to(DOWN * 2.35)
-        self.say("Inputs must be C-contiguous, in one of eight dtypes, and copyInto requires an exact dtype and shape match.", LaggedStart(*[FadeIn(dtype) for dtype in dtypes], lag_ratio=0.1), FadeIn(rules[0]), FadeIn(rules[1]))
+        rules = VGroup(txt("Sliced, transposed, and broadcast views", SMALL_SIZE, TEXT), txt("Real and complex dtypes", SMALL_SIZE, MUTED)).arrange(DOWN, buff=0.32).move_to(DOWN * 1.65)
+        self.say("Strided NumPy views can be copied in either direction. Choose a packed order for the destination, or preserve the source layout and its byte extent.", FadeIn(rules[0]), FadeIn(rules[1]))
         release = VGroup(VGroup(mono("getBuffer()", SMALL_SIZE, TEXT), txt("acquired here, released exactly once", SMALL_SIZE, ENGINE)).arrange(RIGHT, buff=0.4), VGroup(mono("PyBufferLike", SMALL_SIZE, TEXT), txt("passed in, borrowed, never released", SMALL_SIZE, MUTED)).arrange(RIGHT, buff=0.4)).arrange(DOWN, buff=0.35, aligned_edge=LEFT).move_to(DOWN * 1.9)
         self.say(
             "A buffer the interop acquires is released exactly once, even on failure, while a buffer you pass directly stays borrowed.",
-            AnimationGroup(FadeOut(VGroup(dtypes, rules)), FadeIn(release[0])),
+            AnimationGroup(FadeOut(rules), FadeIn(release[0])),
             FadeIn(release[1])
         )
         code = code_panel("""
+import numpy as np
+
 interop = WasmGPUInterop(wgpu)
-gpu = interop.to_gpu(points, dtype="f32", copy="if_needed")
-cpu = interop.to_cpu(values)
+values = np.arange(6, dtype=np.float32).reshape(2, 3)
+gpu = interop.to_gpu(values[:, ::-1])
 result = await interop.from_gpu(gpu)
+gpu.destroy()
 """, "python", 22).move_to(DOWN * 0.2)
         policies = mono('copy = "never" | "if_needed" | "always"', SMALL_SIZE, MUTED).next_to(code, DOWN, buff=0.35)
         self.say(
-            "On the Python side, a helper class normalizes NumPy arrays with never, if-needed, or always copy policies.",
+            "Here the Python helper imports a reversed view, then exports a NumPy copy of the GPU array. The export takes its snapshot when you call it.",
             AnimationGroup(FadeOut(VGroup(source, targets, links, labels, release)), FadeIn(code)),
             FadeIn(policies)
         )
@@ -2352,11 +2294,11 @@ wasm.freeF32(m, 16);
         self.say("See the Render and World sections for how those systems use the results.", FadeIn(pointers[0]), FadeIn(pointers[1]))
 
 # ============================== Video: objects ==============================
-# Sources: ./typescript/world/mesh.ts, ./typescript/core/engine.ts (geometry, material, texture, colormap factories),
+# Sources: ./typescript/world/mesh.ts, ./typescript/core/engine.ts (geometry, material, texture, color factories),
 # ./typescript/graphics/geometry.ts, ./typescript/graphics/material.ts, ./typescript/graphics/texture.ts,
 # ./typescript/graphics/color.ts (built-in tables), ./typescript/world/{pointcloud,glyphfield,nodelink,splatfield,latticespace}.ts,
 # ./typescript/gltf/ (loader.ts, accessors.ts, import.ts), ./rust/src/accessors.rs, ./typescript/graphics/animation.ts,
-# ./rust/src/anim.rs, ./wgsl/graphics/ (skinned, skinned8), ./website/docs/objects/*.md, and ./ARCHITECTURE.md §1.5-§1.8, §1.16-§1.17.
+# ./rust/src/anim.rs, ./examples/graphing.html, ./wgsl/graphics/ (skinned, skinned8), ./website/docs/objects/*.md, and ./ARCHITECTURE.md §1.5-§1.8, §1.16-§1.17.
 
 def primitive_glyph(kind: str, color: str = DATA, size: float = 0.9) -> VMobject:
     h = size / 2
@@ -2395,7 +2337,7 @@ def primitive_glyph(kind: str, color: str = DATA, size: float = 0.9) -> VMobject
 
 def surface_wireframe(width: float = 4.4, depth: float = 2.2, rows: int = 9, columns: int = 15, color: str = DATA) -> VGroup:
     def project(u: float, v: float) -> np.ndarray:
-        z = 0.45 * math.sin(2.2 * u) * math.cos(2.6 * v)
+        z = 0.55 * (u * u + v * v)
         return np.array([u * width / 2 + v * 0.9, v * depth / 2 * 0.55 + z, 0])
     group = VGroup()
     for row in range(rows):
@@ -2403,7 +2345,7 @@ def surface_wireframe(width: float = 4.4, depth: float = 2.2, rows: int = 9, col
         group.add(VMobject(stroke_color=color, stroke_width=1.6).set_points_smoothly([project(-1 + 2 * k / 30, v) for k in range(31)]))
     for column in range(columns):
         u = -1 + 2 * column / (columns - 1)
-        group.add(VMobject(stroke_color=colormap_color(column / (columns - 1)), stroke_width=1.6).set_points_smoothly([project(u, -1 + 2 * k / 20) for k in range(21)]))
+        group.add(VMobject(stroke_color=color, stroke_width=1.6).set_points_smoothly([project(u, -1 + 2 * k / 20) for k in range(21)]))
     return group
 
 class ObjectsVideo(WasmGPUVideoScene):
@@ -2432,7 +2374,8 @@ class ObjectsVideo(WasmGPUVideoScene):
         call = mono("wgpu.createMesh(geometry, material)", SMALL_SIZE, TEXT).move_to(UP * 2.1)
         self.say("A mesh pairs one geometry with one material, and gets its own transform.", AnimationGroup(FadeIn(call), FadeIn(geometry), FadeIn(material)), AnimationGroup(FadeIn(mesh), *[GrowArrow(link) for link in links]))
         clone = box(["clone", "shares both"], API, 2.8, 1.1, SMALL_SIZE, MEDIUM).move_to([3.9, -0.05, 0])
-        clone_links = VGroup(connect(mesh, clone, TEXT), mono("mesh.clone()", 22, MUTED).move_to([1.85, 0.4, 0]))
+        clone_label = mono("mesh.clone()", 22, MUTED).move_to([1.85, 0.85, 0])
+        clone_links = VGroup(connect(mesh, clone, TEXT), clone_label)
         refs = [box(["Geometry", "refs: 2"], DATA, 3.0, 1.1, SMALL_SIZE, MEDIUM).move_to(geometry), box(["Material", "refs: 2"], ACCENT, 3.0, 1.1, SMALL_SIZE, MEDIUM).move_to(material)]
         rule = txt("createMesh takes one reference; destroy() releases it", SMALL_SIZE, MUTED).move_to(DOWN * 2.35)
         self.say(
@@ -2470,18 +2413,25 @@ class ObjectsVideo(WasmGPUVideoScene):
             LaggedStart(*[FadeIn(tile, shift=0.1 * UP) for tile in bottom], lag_ratio=0.15),
             max_run=2.2
         )
-        surface = surface_wireframe().move_to([-3.0, -0.35, 0])
-        formula = equation(r"\mathbf{r}(u, v) = \big(x(u, v),\ y(u, v),\ z(u, v)\big)", 44).move_to([3.0, 0.7, 0])
-        factories = VGroup(*[mono(call, 22, TEXT) for call in ["cartesianCurve · cartesianSurface", "parametricCurve · parametricSurface"]]).arrange(DOWN, buff=0.25, aligned_edge=LEFT).move_to([3.0, -0.6, 0])
-        defaults = txt("surfaces: 128 × 128 cells, normals, UVs", SMALL_SIZE, MUTED).next_to(factories, DOWN, buff=0.3)
+        surface = surface_wireframe().move_to([-3.35, -0.35, 0])
+        plot = code_panel("""
+const surface =
+    wgpu.geometry.complexSurface({
+        f: (re, im) => [
+            re * re - im * im,
+            2 * re * im
+        ],
+        height: "modulus",
+        coloring: "domain"
+    });
+""", size=20).move_to([3.1, 0.45, 0])
         self.say(
-            "Cartesian and parametric curves and surfaces sample your functions; surfaces get triangles, normals, and texture coordinates.",
-            AnimationGroup(FadeOut(VGroup(top, bottom)), Write(formula)),
-            AnimationGroup(Create(surface), FadeIn(factories)),
-            FadeIn(defaults)
+            "Sample a function to build curves and surfaces. This plot squares a complex input, uses the result's magnitude for height, and colors by phase and magnitude.",
+            AnimationGroup(FadeOut(VGroup(top, bottom)), Create(surface)),
+            FadeIn(plot)
         )
         custom = VGroup(mono("geometry.custom({ positions, normals, uvs, indices })", 22, TEXT), mono("WasmMemoryView attribute sources: borrowed", 22, DRIVER)).arrange(DOWN, buff=0.25, aligned_edge=LEFT).move_to(DOWN * 2.35)
-        self.say("Custom geometry takes your own vertex and index arrays, and can borrow WebAssembly memory views for its attributes.", AnimationGroup(FadeOut(defaults), FadeIn(custom[0])), FadeIn(custom[1]))
+        self.say("Custom geometry takes your own vertex and index arrays, and can borrow WebAssembly memory views for its attributes.", FadeIn(custom[0]), FadeIn(custom[1]))
 
     def materials(self) -> None:
         self.chapter(3, "Materials and textures")
@@ -2506,20 +2456,18 @@ class ObjectsVideo(WasmGPUVideoScene):
             AnimationGroup(FadeOut(VGroup(cards, groups)), LaggedStart(*[FadeIn(level) for level in texture], lag_ratio=0.2), FadeIn(mip_label)),
             FadeIn(texture_notes)
         )
-        bars = VGroup()
-        for name in ["viridis", "plasma", "magma", "inferno", "turbo", "grayscale"]:
-            bar = gradient_bar(COLORMAPS[name], 3.4, 0.36, 36)
-            bars.add(VGroup(mono(name, 22, TEXT), bar).arrange(RIGHT, buff=0.3))
-        for bar in bars:
-            bar[1].move_to(bar[0].get_right() + RIGHT * (1.65 - bar[0].width + 0.3) + RIGHT * 1.7)
-        left, right = VGroup(*bars[:3]).arrange(DOWN, buff=0.18, aligned_edge=LEFT), VGroup(*bars[3:]).arrange(DOWN, buff=0.18, aligned_edge=LEFT)
-        VGroup(left, right).arrange(RIGHT, buff=0.7).move_to(DOWN * 1.75)
-        custom_maps = mono("colormap.fromStops(stops) · colormap.fromPalette(colors)", 22, MUTED).move_to(DOWN * 2.7)
+        continuous = gradient_bar(COLORMAPS["viridis"], 4.8, 0.48, 48)
+        swatches = VGroup(*[
+            Square(side_length=0.5, stroke_width=1, stroke_color=HAIRLINE, fill_color=hex_color, fill_opacity=1)
+            for hex_color in ["#000000", "#e69f00", "#56b4e9", "#009e73", "#f0e442", "#0072b2", "#d55e00", "#cc79a7"]
+        ]).arrange(RIGHT, buff=0.1)
+        ramp = VGroup(mono("color.map.viridis()", 22, TEXT), continuous, txt("Continuous scalar values", SMALL_SIZE, MUTED)).arrange(DOWN, buff=0.18)
+        palette = VGroup(mono("color.palette.okabeito()", 22, TEXT), swatches, txt("Discrete category colors", SMALL_SIZE, MUTED)).arrange(DOWN, buff=0.18)
+        VGroup(ramp, palette).arrange(RIGHT, buff=1.0).move_to(DOWN * 1.45)
         self.say(
-            "Colormaps come built in, viridis, plasma, magma, inferno, turbo, and grayscale, or from your own stops and palettes.",
-            LaggedStart(*[FadeIn(bar, shift=0.1 * RIGHT) for bar in left], lag_ratio=0.2),
-            LaggedStart(*[FadeIn(bar, shift=0.1 * RIGHT) for bar in right], lag_ratio=0.2),
-            FadeIn(custom_maps)
+            "Continuous colormaps turn scalar values into a gradient. Categorical palettes keep colors distinct, so each category has a color of its own.",
+            FadeIn(ramp),
+            FadeIn(palette)
         )
 
     def primitives(self) -> None:
@@ -2529,6 +2477,9 @@ class ObjectsVideo(WasmGPUVideoScene):
         for kind, name, note in names:
             frame = RoundedRectangle(corner_radius=0.16, width=2.5, height=3.6, stroke_color=DATA, stroke_width=2, fill_color=DATA, fill_opacity=0.05)
             glyph = object_glyph(kind, 1.25).move_to(frame.get_center() + UP * 0.85)
+            if kind == "splatfield":
+                for index, splat in enumerate(glyph):
+                    splat.set_fill(colormap_color(index / (len(glyph) - 1)))
             title = mono(name, 22, DATA).move_to(frame.get_center() + DOWN * 0.15)
             body = lines(note, 22, MUTED, align="center").next_to(title, DOWN, buff=0.15)
             panels.add(VGroup(frame, glyph, title, body))
@@ -2545,11 +2496,11 @@ class ObjectsVideo(WasmGPUVideoScene):
         self.say("LatticeSpace draws regular 2D or 3D cells, stored with x varying fastest.", FadeIn(panels[4], shift=0.1 * UP), Write(index))
         ownership = VGroup(mono("ownBuffers: false", 22, ENGINE), txt("default: caller GPU buffers are borrowed", SMALL_SIZE, TEXT), mono("ownBuffers: true", 22, DATA), txt("destroy() also destroys them", SMALL_SIZE, TEXT))
         rows = VGroup(VGroup(ownership[0], ownership[1]).arrange(RIGHT, buff=0.4), VGroup(ownership[2], ownership[3]).arrange(RIGHT, buff=0.4)).arrange(DOWN, buff=0.25, aligned_edge=LEFT).move_to(DOWN * 2.05)
-        self.say("All five borrow caller-supplied GPU buffers by default, and destroy them only with ownBuffers set to true.", AnimationGroup(FadeOut(index), FadeIn(rows[0])), FadeIn(rows[1]))
+        self.say("All five borrow caller-supplied GPU buffers by default. Set ownBuffers when creating the object to transfer ownership.", AnimationGroup(FadeOut(index), FadeIn(rows[0])), FadeIn(rows[1]))
 
     def gltf(self) -> None:
         self.chapter(5, "glTF 2.0")
-        steps = VGroup(*[box(label, DATA, 3.6, 1.15, SMALL_SIZE, MEDIUM) for label in [["gltf.load", ".gltf or .glb + buffers"], ["gltf.import", "scene resources"], ["GltfImportResult", "meshes, clips, metadata"]]]).arrange(RIGHT, buff=0.75).move_to(UP * 1.35)
+        steps = VGroup(*[box(label, DATA, 3.6, 1.15, SMALL_SIZE, MEDIUM) for label in [["gltf.load", "glTF data + buffers"], ["gltf.import", "scene resources"], ["GltfImportResult", "objects + metadata"]]]).arrange(RIGHT, buff=0.75).move_to(UP * 1.35)
         arrows = VGroup(connect(steps[0], steps[1]), connect(steps[1], steps[2]))
         both = mono("gltf.loadAndImport(source)  =  load + import", 22, MUTED).next_to(steps, DOWN, buff=0.35)
         self.say(
@@ -2558,12 +2509,11 @@ class ObjectsVideo(WasmGPUVideoScene):
             AnimationGroup(GrowArrow(arrows[0]), FadeIn(steps[1]), GrowArrow(arrows[1]), FadeIn(steps[2])),
             FadeIn(both)
         )
-        coverage = VGroup(*[pill(label, color, 22) for label, color in [("accessors in Rust", DRIVER), ("sparse patching", DRIVER), ("numeric conversion", DRIVER), ("material extensions", ACCENT), ("skins", API), ("animations", API), ("cameras", ENGINE), ("lights", ENGINE), ("Gaussian splats", BROWSER)]])
-        VGroup(*[VGroup(*coverage[start:start + 3]).arrange(RIGHT, buff=0.18) for start in (0, 3, 6)]).arrange(DOWN, buff=0.2).move_to(DOWN * 1.05)
+        coverage = VGroup(*[pill(label, color, 22) for label, color in [("geometry and materials", ACCENT), ("skins and animations", API), ("cameras and lights", ENGINE), ("Gaussian splats", BROWSER)]])
+        VGroup(*[VGroup(*coverage[start:start + 2]).arrange(RIGHT, buff=0.18) for start in (0, 2)]).arrange(DOWN, buff=0.2).move_to(DOWN * 1.05)
         self.say(
-            "Accessor decoding, sparse patching, and numeric conversion run in Rust, and import covers material extensions, skins, animations, cameras, lights, and Gaussian splats.",
-            LaggedStart(*[FadeIn(item) for item in coverage[:3]], lag_ratio=0.2),
-            LaggedStart(*[FadeIn(item) for item in coverage[3:]], lag_ratio=0.15)
+            "Import assembles geometry and materials into renderable objects and translates the asset's animations, cameras, and lights for the scene.",
+            LaggedStart(*[FadeIn(item) for item in coverage], lag_ratio=0.2)
         )
         outcomes = VGroup(*[pill(f'"{label}"', color, SMALL_SIZE, MONO) for label, color in [("supported", ENGINE), ("partial", DATA), ("deferred", COMPUTE), ("unsupported", ERROR)]]).arrange(RIGHT, buff=0.3).move_to(DOWN * 1.2)
         outcome_label = mono("metadata.extensions.support", SMALL_SIZE, MUTED).next_to(outcomes, UP, buff=0.25)
@@ -2578,9 +2528,9 @@ class ObjectsVideo(WasmGPUVideoScene):
     def animation(self) -> None:
         self.chapter(6, "Animation")
         channels = VGroup(*[box([name], color, 2.4, 0.7, SMALL_SIZE, MEDIUM) for name, color in [("translation", DRIVER), ("rotation", DRIVER), ("scale", DRIVER), ("weights", API), ("pointers", API)]]).arrange(RIGHT, buff=0.15).move_to(UP * 1.4)
-        domains = VGroup(txt("sampled in Rust", SMALL_SIZE, DRIVER).next_to(channels[0:3], DOWN, buff=0.25), txt("sampled in TypeScript", SMALL_SIZE, API).next_to(channels[3:], DOWN, buff=0.25))
+        domains = VGroup(txt("Transform channels", SMALL_SIZE, DRIVER).next_to(channels[0:3], DOWN, buff=0.25), txt("Morph and property channels", SMALL_SIZE, API).next_to(channels[3:], DOWN, buff=0.25))
         self.say(
-            "Animation clips sample translation, rotation, and scale channels in Rust, while morph weights and animation pointers are sampled in TypeScript.",
+            "Animation clips can move objects, change morph weights, and animate properties such as material colors through glTF animation pointers.",
             AnimationGroup(LaggedStart(*[FadeIn(channel) for channel in channels[:3]], lag_ratio=0.2), FadeIn(domains[0])),
             AnimationGroup(LaggedStart(*[FadeIn(channel) for channel in channels[3:]], lag_ratio=0.2), FadeIn(domains[1]))
         )

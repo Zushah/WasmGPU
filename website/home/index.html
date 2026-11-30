@@ -112,19 +112,19 @@
                 <div class="release-header-block">
                     <h2 id="release-title" class="section-title">Latest Release</h2>
                     <div class="release-badge-pill">
-                        <span class="release-version">v0.10.0</span>
-                        <span class="release-date">Monday, August 31, 2026</span>
+                        <span class="release-version">v0.11.0</span>
+                        <span class="release-date">Monday, November 30, 2026</span>
                     </div>
                 </div>
                 <div class="release-grid">
                     <div class="highlights-block">
                         <ul class="highlights-list">
-                            <li>Added 64-bit WebAssembly math, typed vector and matrix kernels, and richer Python and WebGPU interop.</li>
-                            <li>Added configurable directional shadow mapping for standard materials.</li>
-                            <li>Fixed glTF loading, transactional import, geometry decoding, and runtime semantics.</li>
-                            <li>Added configurable axis triads, annotated grids, and adaptive legends.</li>
-                            <li>Changed compute and renderer hot paths for greater runtime performance.</li>
-                            <li>Fixed Rust ABI math safety, vector and quaternion formatting, and orbit controls at camera poles.</li>
+                            <li>Added ndarray views, transformations, resampling, reductions, and complex data types.</li>
+                            <li>Changed compute kernels to data-type-generic ndarray operations with broadcasting.</li>
+                            <li>Changed Python interop to support arbitrary NumPy strides, views, and data types.</li>
+                            <li>Added color palettes, sRGB-correct color maps, and complex-valued function plotting.</li>
+                            <li>Fixed very large compute dispatches and kernels sharing a command encoder.</li>
+                            <li>Changed WebAssembly and WebGPU hot paths for greater runtime performance.</li>
                         </ul>
                     </div>
                     <div class="actions-list">
@@ -135,25 +135,25 @@
                                 <span class="action-desc">Download WasmGPU.min.js</span>
                             </div>
                         </a>
-                        <a class="action-row" href="https://raw.githubusercontent.com/Zushah/WasmGPU/v0.10.0/release/WasmGPU.js" target="_blank">
+                        <a class="action-row" href="https://raw.githubusercontent.com/Zushah/WasmGPU/v0.11.0/release/WasmGPU.js" target="_blank">
                             <span class="material-symbols-outlined action-icon">code</span>
                             <div class="action-details">
                                 <span class="action-title">JavaScript bundle</span>
-                                <span class="action-desc">34.14k lines of code packaged into 1.259mb</span>
+                                <span class="action-desc">36.95k lines of code packaged into 1.404mb</span>
                             </div>
                         </a>
-                        <a class="action-row" href="https://github.com/Zushah/WasmGPU/releases/tag/v0.10.0" target="_blank" rel="noreferrer">
+                        <a class="action-row" href="https://github.com/Zushah/WasmGPU/releases/tag/v0.11.0" target="_blank" rel="noreferrer">
                             <span class="material-symbols-outlined action-icon">article</span>
                             <div class="action-details">
                                 <span class="action-title">Release notes</span>
                                 <span class="action-desc">Full details of the recent updates</span>
                             </div>
                         </a>
-                        <a class="action-row" href="https://github.com/Zushah/WasmGPU/compare/v0.9.0...v0.10.0" target="_blank" rel="noreferrer">
+                        <a class="action-row" href="https://github.com/Zushah/WasmGPU/compare/v0.10.0...v0.11.0" target="_blank" rel="noreferrer">
                             <span class="material-symbols-outlined action-icon">show_chart</span>
                             <div class="action-details">
                                 <span class="action-title">Compare changes</span>
-                                <span class="action-desc">148.5k additions and 112.5k deletions across 2874 files</span>
+                                <span class="action-desc">297.1k additions and 98.92k deletions across 4986 files</span>
                             </div>
                         </a>
                         <a class="action-row" href="https://github.com/Zushah/WasmGPU/issues" target="_blank" rel="noreferrer">
@@ -169,7 +169,7 @@
                             <span class="material-symbols-outlined package-icon">terminal</span>
                             <span class="package-title">npm package</span>
                         </div>
-                        <pre class="code-block"><code id="npm-cmd">npm install @zushah/wasmgpu@0.10.0</code></pre>
+                        <pre class="code-block"><code id="npm-cmd">npm install @zushah/wasmgpu@0.11.0</code></pre>
                         <button class="action-btn copy-btn" data-copy-target="npm-cmd" type="button"><span class="material-symbols-outlined">content_copy</span>Copy command</button>
                     </div>
                     <div class="package-card" aria-label="CDN script tag installation">
@@ -177,7 +177,7 @@
                             <span class="material-symbols-outlined package-icon">cloud</span>
                             <span class="package-title">CDN bundle</span>
                         </div>
-                        <pre class="code-block"><code id="cdn-url">https://cdn.jsdelivr.net/gh/Zushah/WasmGPU@0.10.0/release/WasmGPU.iife.min.js</code></pre>
+                        <pre class="code-block"><code id="cdn-url">https://cdn.jsdelivr.net/gh/Zushah/WasmGPU@0.11.0/release/WasmGPU.iife.min.js</code></pre>
                         <button class="action-btn copy-btn" data-copy-target="cdn-url" type="button"><span class="material-symbols-outlined">link</span>Copy link</button>
                     </div>
                 </div>
@@ -190,7 +190,7 @@
                         <a class="floating-label label-1" href="./docs/objects/texture-create2d/">Textures</a>
                         <a class="floating-label label-4" href="./docs/objects/createmesh-castshadow/">Shadows</a>
                         <a class="floating-label label-2" href="./docs/objects/wasmgpu-createglyphfield/">Glyphfields</a>
-                        <a class="floating-label label-5" href="./docs/objects/colormap-fromstops/">Colormaps</a>
+                        <a class="floating-label label-5" href="./docs/objects/color-map-fromstops/">Colormaps</a>
                         <a class="floating-label label-3" href="./docs/objects/animation-createskin/">Skinning</a>
                         <a class="floating-label label-4" href="./docs/objects/wasmgpu-createnodelink/">Nodelinks</a>
                         <a class="floating-label label-2" href="./docs/objects/material-data/">Data Materials</a>
@@ -203,7 +203,7 @@
                         <a class="floating-label label-5" href="./docs/objects/gltf-import/">glTF Assets</a>
                     </div>
                     <div class="feature-copy">
-                        <p>WasmGPU renders conventional meshes alongside pointclouds, glyphfields, nodelinks, splatfields, and latticespaces, as well as mathematical primitives for cartesian and parametric curves and surfaces. Its material system includes unlit, standard, custom, and data materials, supported by textures, mipmaps, colormaps, scaling, lighting, and shadowing. The renderer handles opaque, transmissive, and transparent passes, GPU depth sorting, instanced draw reuse, SMAA antialiasing, and ID-buffer picking. glTF 2.0 assets can be imported with support for over a dozen extensions. Texture loading includes browser decoding, cancellation, fallbacks, and generated mip chains.</p>
+                        <p>WasmGPU renders meshes alongside pointclouds, glyphfields, nodelinks, splatfields, and latticespaces, plus cartesian and parametric curves and surfaces and complex-valued surfaces for mathematics. Its material system includes unlit, standard, custom, and data materials, supported by textures, mipmaps, color maps and palettes, scaling, lighting, and shadowing. The renderer handles opaque, transmissive, and transparent passes, GPU depth sorting, instanced draw reuse, SMAA antialiasing, and ID-buffer picking. glTF 2.0 assets can be imported with support for over a dozen extensions. Texture loading includes browser decoding, cancellation, and generated mip chains.</p>
                     </div>
                 </div>
             </section>
@@ -211,24 +211,24 @@
                 <h2 id="scientific-computing-title" class="section-title">Scientific Computing</h2>
                 <div class="feature-content">
                     <div class="feature-terms">
-                        <a class="floating-label label-2" href="./docs/compute/compute-kernels-gemmf32/">Matrix Multiply</a>
-                        <a class="floating-label label-5" href="./docs/compute/compute-kernels-reducef32/">Reductions</a>
-                        <a class="floating-label label-1" href="./docs/compute/compute-kernels-radixsortkeysu32/">Radix Sort</a>
-                        <a class="floating-label label-4" href="./docs/compute/compute-kernels-scanexclusiveu32/">Prefix Scans</a>
-                        <a class="floating-label label-3" href="./docs/compute/compute-kernels-histogramf32/">Histograms</a>
-                        <a class="floating-label label-2" href="./docs/compute/compute-kernels-compactf32/">Compaction</a>
-                        <a class="floating-label label-5" href="./docs/compute/compute-kernels-sumf32/">Kernels Library</a>
-                        <a class="floating-label label-1" href="./docs/compute/compute-kernels-lufactorf32batched/">LU Factoring</a>
-                        <a class="floating-label label-4" href="./docs/compute/compute-kernels-axpyc64/">64-bit Complex</a>
-                        <a class="floating-label label-3" href="./docs/compute/compute-ndarray-ndim/">Ndarrays</a>
+                        <a class="floating-label label-2" href="./docs/compute/compute-kernels-matmul/">Matrix Multiply</a>
+                        <a class="floating-label label-5" href="./docs/compute/compute-ndarray-sum/">Reductions</a>
+                        <a class="floating-label label-1" href="./docs/compute/compute-kernels-sort/">Radix Sort</a>
+                        <a class="floating-label label-4" href="./docs/compute/compute-kernels-scanexclusive/">Prefix Scans</a>
+                        <a class="floating-label label-3" href="./docs/compute/compute-kernels-histogram/">Histograms</a>
+                        <a class="floating-label label-2" href="./docs/compute/compute-kernels-compact/">Compaction</a>
+                        <a class="floating-label label-5" href="./docs/compute/compute-kernels-sum/">Kernels Library</a>
+                        <a class="floating-label label-1" href="./docs/compute/compute-kernels-lufactor/">LU Factoring</a>
+                        <a class="floating-label label-4" href="./docs/compute/compute-kernels-axpy/">64-bit Complex</a>
+                        <a class="floating-label label-3" href="./docs/compute/compute-ndarray/">Ndarrays</a>
                         <a class="floating-label label-2" href="./docs/compute/compute-cpundarray-stridesptr/">Strided Views</a>
                         <a class="floating-label label-5" href="./docs/compute/compute-dispatchbatch/">Batch Dispatch</a>
-                        <a class="floating-label label-1" href="./docs/compute/compute-gpundarray-readbacktocpu/">Async Readback</a>
-                        <a class="floating-label label-4" href="./docs/compute/compute-kernels-remapscalef32/">Data Scaling</a>
+                        <a class="floating-label label-1" href="./docs/compute/compute-ndarray-tocpu/">Async Readback</a>
+                        <a class="floating-label label-4" href="./docs/compute/compute-kernels-scaleremap/">Data Scaling</a>
                         <a class="floating-label label-3" href="./docs/compute/compute-blitrgba8buffertocanvas/">Canvas Blitting</a>
                     </div>
                     <div class="feature-copy">
-                        <p>WasmGPU exposes storage and uniform buffers, arbitrary WGSL compute pipelines, validated one-, two-, and three-dimensional workgroup dispatch, and multi-kernel command batches. Its built-in kernels library covers vector arithmetic, copying, reductions, argument reductions, prefix scans, histograms, compaction, radix sorting, matrix multiplication, LU factoring and solving, and data-scaling operations. CPU and GPU ndarrays retain shape, stride, offset, layout, and numeric-type metadata, while pooled scratch buffers, reusable asynchronous readback slots, upload paths, and an RGBA canvas blitter support complete browser-side compute workflows.</p>
+                        <p>WasmGPU exposes storage and uniform buffers, arbitrary WGSL compute pipelines, validated and folded workgroup dispatch, and multi-kernel command batches. Its built-in kernels library covers broadcasting arithmetic, dot products, matrix multiplication, reductions, prefix scans, histograms, compaction, radix sorting, LU factoring and solving, and data-scaling operations over real and complex data types. CPU and GPU ndarrays provide zero-copy views, casting, padding, normalization, resampling, and axis reductions, while a scratch allocator, asynchronous readback rings, and an RGBA canvas blitter support complete browser-side compute workflows.</p>
                     </div>
                 </div>
             </section>
@@ -248,12 +248,12 @@
                         <a class="floating-label label-3" href="./docs/compute/compute-createpipeline/">Pipeline Caches</a>
                         <a class="floating-label label-4" href="./docs/render/wasmgpu-render/">Draw Batching</a>
                         <a class="floating-label label-2" href="./docs/objects/animation-createskin-createinstance/">Instance Reuse</a>
-                        <a class="floating-label label-5" href="./docs/compute/compute-cpundarray-empty/">Scratch Pools</a>
+                        <a class="floating-label label-5" href="./docs/compute/cpundarray-empty/">Scratch Pools</a>
                         <a class="floating-label label-1" href="./docs/compute/compute-createreadbackring/">Readback Rings</a>
                         <a class="floating-label label-3" href="./docs/render/wasmgpu-destroy/">Lifetimes</a>
                     </div>
                     <div class="feature-copy">
-                        <p>WasmGPU divides orchestration between a TypeScript WebGPU engine and a Rust WebAssembly driver. Transforms live in structure-of-arrays blocks in linear memory, where dirty hierarchy updates, matrix composition, bounds evaluation, normal generation, animation matrices, and frustum culling run in batches with SIMD acceleration where available. A resettable frame arena supplies transient staging data, while reclaimable heap arenas support longer-lived allocations. On the browser side, growable buffers, scratch pools, readback rings, pipeline caches, packed uniform records, instanced draw batches, explicit borrowed-buffer ownership, and deterministic destruction keep hot paths predictable.</p>
+                        <p>WasmGPU divides orchestration between a TypeScript WebGPU engine and a Rust WebAssembly driver. Transforms live in structure-of-arrays blocks in linear memory, and dirty hierarchy updates, matrix composition, bounds evaluation, normal generation, animation matrices, frustum culling, and ndarray math run in batches with SIMD acceleration where available. A resettable frame arena supplies transient staging data, while reclaimable heap arenas support long-lived allocations. On the browser side, growable buffers, a scratch allocator, readback rings, pipeline caches, packed uniforms, instanced draw batches, borrowed-buffer ownership, and deterministic destruction keep hot paths predictable.</p>
                     </div>
                 </div>
             </section>
@@ -270,7 +270,7 @@
                         <a class="floating-label label-3" href="./docs/interop/webassembly-frominstance/">WebAssembly</a>
                         <a class="floating-label label-1" href="./docs/interop/wasmgpu-webgpu/">WebGPU</a>
                         <a class="floating-label label-4" href="./docs/interop/webgpu-bindgrouplayout/">Pipelines</a>
-                        <a class="floating-label label-2" href="./docs/compute/compute-cpundarray-fromarray/">Typed Arrays</a>
+                        <a class="floating-label label-2" href="./docs/compute/cpundarray-fromarray/">Typed Arrays</a>
                         <a class="floating-label label-5" href="./docs/interop/webassembly-frommemory/">Memory Views</a>
                         <a class="floating-label label-3" href="./docs/objects/createpointcloud-setpointsbuffer/">External Buffers</a>
                         <a class="floating-label label-1" href="./docs/objects/material-custom-getshadercode/">Custom Shaders</a>
@@ -278,13 +278,13 @@
                         <a class="floating-label label-2" href="./docs/render/wasmgpu-create/">CDN Bundles</a>
                     </div>
                     <div class="feature-copy">
-                        <p>WasmGPU ships both an npm package and a CDN bundle for easy integration with modern JavaScript projects. Its WebAssembly interop layer resolves exported functions, globals, pointers, lengths, UTF-8 data, typed memory views, and changing memory buffers without taking ownership of external modules. Python interop accepts Pyodide proxies and NumPy-compatible arrays, validates shapes, strides, contiguity, and numeric types, and transfers data through CPU or GPU ndarrays. WebGPU helpers normalize layouts and binding resources, while external buffers, borrowed memory sources, custom WGSL materials, and compute pipelines provide lower-level integration paths.</p>
+                        <p>WasmGPU ships both an npm package and a CDN bundle for easy integration with modern JavaScript projects. Its WebAssembly interop layer resolves exported functions, globals, pointers, lengths, UTF-8 data, typed memory views, and changing memory buffers without taking ownership of external modules. Python interop accepts Pyodide proxies and NumPy arrays with arbitrary strides, views, and numeric types, moving them through CPU or GPU ndarrays under copy and casting policies. WebGPU helpers normalize layouts and binding resources, while wrapped storage buffers, borrowed memories, custom WGSL materials, and compute pipelines provide lower-level integration.</p>
                     </div>
                 </div>
             </section>
         </main>
         <footer class="site-footer container">
-            <p>WasmGPU <a href="#latest-release" class="footer-link">v0.10.0</a>. Copyright &copy; <span id="year">2026</span> <a href="https://github.com/Zushah" class="footer-link" target="_blank" rel="noreferrer">Zushah</a>. Available under the <a href="https://www.mozilla.org/MPL/2.0/" class="footer-link" target="_blank" rel="noreferrer">MPL-2.0</a>.</p>
+            <p>WasmGPU <a href="#latest-release" class="footer-link">v0.11.0</a>. Copyright &copy; <span id="year">2026</span> <a href="https://github.com/Zushah" class="footer-link" target="_blank" rel="noreferrer">Zushah</a>. Available under the <a href="https://www.mozilla.org/MPL/2.0/" class="footer-link" target="_blank" rel="noreferrer">MPL-2.0</a>.</p>
         </footer>
         <script src="./script.js"></script>
     </body>

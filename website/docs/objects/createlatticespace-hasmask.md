@@ -2,7 +2,7 @@
 
 ## Summary
 
-`createLatticeSpace#hasMask` reports whether an optional cell-activity mask is available.
+createLatticeSpace#hasMask reports whether a cell-activity mask exists as a CPU array, Wasm view or GPU buffer. A zero mask value makes a cell inactive, and any nonzero value makes it eligible to draw.
 
 ## Syntax
 
@@ -12,7 +12,7 @@ readonly LatticeSpace.hasMask: boolean
 
 ## Notes
 
-A zero mask value makes the corresponding cell inactive.
+This can be true before GPU upload. Clear the active mask with [setMaskBuffer(null)](./createlatticespace-setmaskbuffer.md) to make all cells eligible for further visibility checks.
 
 ## See Also
 

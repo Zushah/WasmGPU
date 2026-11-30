@@ -6,6 +6,8 @@ It is a typed convenience wrapper over `read`.
 Use this when the source holds homogeneous scalar elements and you want typed output directly.
 Byte length must be divisible by `ctor.BYTES_PER_ELEMENT`.
 
+The staging copy is submitted at invocation. Submit pending source writes before reading. The source range is relative to the wrapper when using `StorageBuffer`. See `read` for alignment and usage requirements.
+
 ## Syntax
 ```ts
 WasmGPU.compute.readback.readAs<T extends ArrayBufferView<ArrayBuffer>>(ctor: TypedArrayConstructor<T>, src: ReadbackSource, srcOffsetBytes?: number, sizeBytes?: number, opts?: { label?: string }): Promise<T>

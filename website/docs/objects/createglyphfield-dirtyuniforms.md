@@ -1,7 +1,7 @@
 # createGlyphField#dirtyUniforms
 
 ## Summary
-createGlyphField#dirtyUniforms reports whether scale/color/lighting uniform data must be rewritten. `markUniformsDirty()` sets it and `markUniformsClean()` clears it; data-channel dirtiness is tracked separately.
+createGlyphField#dirtyUniforms reports whether scale/color/lighting uniform data must be rewritten. It starts at `true`. `markUniformsDirty()` sets it and `markUniformsClean()` clears it; data-channel dirtiness is tracked separately.
 
 ## Syntax
 ```ts

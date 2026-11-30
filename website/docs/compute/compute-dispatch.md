@@ -16,10 +16,10 @@ const commandBuffer = wgpu.compute.dispatch(cmd, opts);
 | Name | Type | Required | Description |
 | --- | --- | --- | --- |
 | `cmd` | `ComputeDispatchCommand` | Yes | Dispatch command including pipeline, bind groups, and workgroup counts. |
-| `opts` | `ComputeDispatchOptions` | No | Flags for auto-submit and limit validation behavior. |
+| `opts` | `ComputeDispatchOptions` | No | `submit` defaults to `true`. `validateLimits` defaults to `false`. |
 
 ## Returns
-`GPUCommandBuffer` - Encoded command buffer containing the dispatch.
+`GPUCommandBuffer` - Encoded command buffer. A zero workgroup dimension skips the dispatch.
 
 ## Type Details
 ```ts

@@ -19,3 +19,4 @@ Records contain quaternion `[x, y, z, w]`. Core center/opacity, rotation, and sc
 
 - [createSplatField#rotationBuffer](./createsplatfield-rotationbuffer.md)
 - [createSplatField#refreshFromWasm](./createsplatfield-refreshfromwasm.md)
+- [createSplatField#setWasmPackedData](./createsplatfield-setwasmpackeddata.md)

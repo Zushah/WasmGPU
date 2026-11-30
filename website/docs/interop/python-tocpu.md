@@ -1,37 +1,46 @@
 # python.toCPU
 
 ## Summary
-python.toCPU copies a validated Python buffer into a new owning `CPUndarray`.
-The returned ndarray has the source dtype and shape and remains valid after the Python buffer proxy is released.
+python.toCPU copies a Python buffer into a CPU ndarray backed by WasmGPU's WebAssembly memory. Choose an output order to pack the values or preserve the addressed source bytes and layout.
 
 ## Syntax
 ```ts
-WasmGPU.python.toCPU(src: PythonArraySource): CPUndarray
-const array = wgpu.python.toCPU(src);
+toCPU(src: PythonArraySource, options?: PythonTransferOptions): CPUndarray
+const a = wgpu.python.toCPU(source, { order: "F" });
 ```
 
 ## Parameters
 | Name | Type | Required | Description |
 | --- | --- | --- | --- |
-| `src` | `PythonArraySource` | Yes | C-contiguous Python buffer or proxy exposing `getBuffer()`. |
+| `src` | `PythonArraySource` | Yes | A Pyodide proxy or a borrowed [buffer descriptor](./wasmgpu-python.md). |
+| `options` | `PythonTransferOptions` | No | Output layout, materialization policy and optional dtype. |
 
 ## Returns
-`CPUndarray` - New owning CPU ndarray containing a copy of the source data.
+`CPUndarray` - An owning array with the source shape. Destroy it when finished. Mutating it leaves the Python source unchanged.
 
 ## Type Details
 ```ts
-type PythonArraySource = PyProxyLike | PyBufferLike;
+type PythonLayoutOrder = "K" | "C" | "F" | "A" | "preserve";
+type PythonCopyPolicy = "never" | "if_needed" | "always";
+type PythonTransferOptions = { order?: PythonLayoutOrder; copy?: PythonCopyPolicy; dtype?: DType };
 ```
 
-The source must be C-contiguous and use `i8`, `u8`, `i16`, `u16`, `i32`, `u32`, `f32`, or `f64`. Shape, strides, offset, item size, and byte range are validated before allocation. A buffer acquired through `getBuffer()` is released even when validation or copying fails.
+- `"K"` is the default. It packs positive strides in the source's memory order as closely as possible. Reversed or repeated values are materialized when packing requires it.
+- `"C"` packs in row-major order, `"F"` in column-major order and `"A"` uses column-major for a source that is Fortran-contiguous only and row-major otherwise.
+- `"preserve"` copies the entire addressed byte extent, including gaps, and preserves signed or zero strides. The offset is relative to the copied extent. This order requires the original dtype.
+
+`dtype` defaults to the source dtype. Conversion follows the [ndarray cast rules](../compute/compute-ndarray-cast.md) for supported representations. To convert a complex source to a real dtype, select a component first. `copy` defaults to `"if_needed"`. Use `"never"` when the requested result can be created by directly copying the original layout and dtype. `"always"` allows the same materialization as `"if_needed"`. Every result owns its storage, including with `"never"`.
 
 ## Example
 ```js
-const array = wgpu.python.toCPU(pythonArray);
-console.log(array.dtype, array.shape, array.data());
+const wgpu = await WasmGPU.create(document.querySelector("canvas"));
+const source = { data: new Uint16Array([4, 8, 12]), shape: [3], strides: [-1], offset: 2 };
+const a = wgpu.python.toCPU(source, { order: "preserve", copy: "never" });
+console.log(a.stridesBytes, a.get(0)); // [-2], 12
+a.destroy();
 ```
 
 ## See Also
 - [WasmGPU.python](./wasmgpu-python.md)
 - [python.toGPU](./python-togpu.md)
-- [python.copyInto](./python-copyinto.md)
+- [python.copyOut](./python-copyout.md)

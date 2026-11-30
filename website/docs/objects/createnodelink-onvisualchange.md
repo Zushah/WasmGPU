@@ -1,15 +1,7 @@
 # createNodeLink#onVisualChange
 
-This page documents the `NodeLink.onVisualChange` method.
-
 ## Summary
-`createNodeLink#onVisualChange` subscribes to high-level visual changes on the nodelink. The listener receives one of three event kinds:
-
-- `scale`
-- `colormap`
-- `visual`
-
-The returned function unsubscribes that listener.
+createNodeLink#onVisualChange subscribes to graph appearance changes. Scale updates emit `"scale"`, colormap assignments emit `"colormap"`, and changes such as geometry mode or opacity emit `"visual"`. Call the returned function to unsubscribe.
 
 ## Syntax
 ```ts
@@ -23,23 +15,25 @@ const unsubscribe = nodeLink.onVisualChange((kind) => {
 ## Parameters
 | Name | Type | Required | Description |
 | --- | --- | --- | --- |
-| `listener` | `(kind: "scale" \| "colormap" \| "visual") => void` | Yes | Callback invoked when the nodelink changes scale, colormap, or other visual state. |
+| `listener` | <code>(kind: &quot;scale&quot; &#124; &quot;colormap&quot; &#124; &quot;visual&quot;) =&gt; void</code> | Yes | Callback invoked when the nodelink changes scale, colormap, or other visual state. |
 
 ## Returns
 `() => void` - Unsubscribe function that removes the listener.
 
 ## Example
 ```js
+const nodeLink = wgpu.createNodeLink({});
 const unsubscribe = nodeLink.onVisualChange((kind) => {
     if (kind === "scale") console.log("scale changed");
 });
 
 nodeLink.setNodeScaleTransform({ mode: "linear", domainMin: 0, domainMax: 1 });
 unsubscribe();
+nodeLink.destroy();
 ```
 
 ## See Also
 - [WasmGPU.createNodeLink](./wasmgpu-createnodelink.md)
 - [createNodeLink#setScaleTransform](./createnodelink-setscaletransform.md)
 - [createNodeLink#applyScaleStats](./createnodelink-applyscalestats.md)
-- [createNodeLink#colormap](./createnodelink-colormap.md)
+- [createNodeLink#nodeColormap](./createnodelink-nodecolormap.md)

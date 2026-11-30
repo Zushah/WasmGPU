@@ -1,7 +1,7 @@
 # createGlyphField#markUniformsClean
 
 ## Summary
-createGlyphField#markUniformsClean clears only the uniform dirty state after a custom integration has consumed the current uniform values. It does not affect instance-data or WebAssembly-channel dirtiness.
+createGlyphField#markUniformsClean clears the uniform dirty flag. The renderer clears it after writing [getUniformData](./createglyphfield-getuniformdata.md) to the GPU. In a custom pass, clear it after writing the current snapshot so pending changes reach the GPU.
 
 ## Syntax
 ```ts

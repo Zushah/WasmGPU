@@ -5,14 +5,14 @@ createLight.directional creates a `DirectionalLight` for distant, parallel light
 
 ## Syntax
 ```ts
-WasmGPU.createLight.directional(options?: DirectionalLightOptions): DirectionalLight
+WasmGPU.createLight.directional(options?: { direction?: [number, number, number]; color?: Color; intensity?: number }): DirectionalLight
 const light = wgpu.createLight.directional(options);
 ```
 
 ## Parameters
 | Name | Type | Required | Description |
 | --- | --- | --- | --- |
-| `options` | `DirectionalLightOptions` | No | Optional direction/color/intensity values for the light. |
+| `options` | Object | No | Optional direction/color/intensity values for the light. |
 
 ## Returns
 `DirectionalLight` - Directional light object for scene lighting.

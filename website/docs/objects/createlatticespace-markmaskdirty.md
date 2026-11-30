@@ -2,7 +2,7 @@
 
 ## Summary
 
-`createLatticeSpace#markMaskDirty()` announces that an externally managed `maskBuffer` changed by advancing the mask revision.
+createLatticeSpace#markMaskDirty tells the renderer that the current GPU mask's contents changed. Call it after writing an external mask in place so cached occlusion work can see the new active cells.
 
 ## Syntax
 

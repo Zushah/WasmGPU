@@ -1,7 +1,8 @@
 # material.standard#alphaCutoff
 
 ## Summary
-material.standard#alphaCutoff gets or sets the finite fragment alpha-discard threshold in `[0, 1]`. Assignment marks uniforms dirty and the default is `0`.
+
+material.standard#alphaCutoff discards fragments whose combined material, texture and vertex alpha is below a positive threshold. Use it for cutout textures such as foliage masks. The default `0` disables the test.
 
 ## Syntax
 ```ts
@@ -11,7 +12,7 @@ const value = material.alphaCutoff;
 ```
 
 ## Returns
-`number` - Current alpha-discard threshold.
+`number` - The stored alpha-discard threshold. Assigning it marks uniforms dirty.
 
 ## See Also
 - [material.standard#baseColorTexture](./material-standard-basecolortexture.md)

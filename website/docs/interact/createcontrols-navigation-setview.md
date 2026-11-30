@@ -44,7 +44,10 @@ const scene = wgpu.createScene();
 const camera = wgpu.createCamera.perspective({ fov: 55, aspect: canvas.clientWidth / canvas.clientHeight, near: 0.1, far: 1000 });
 const controls = wgpu.createControls.navigation(camera, canvas, { mode: "orbit", target: [0, 0, 0] });
 
-document.getElementById("view-top").addEventListener("click", () => {
+const button = document.createElement("button");
+button.textContent = "Top view";
+canvas.after(button);
+button.addEventListener("click", () => {
     controls.setView("top", { animate: true, duration: 0.4, distance: 12, up: [0, 0, -1] });
 });
 

@@ -6,7 +6,7 @@ This is useful for multi-step compute workflows where one encoder should contain
 It validates all workgroup tuples before beginning the pass and can additionally check them against device limits. Commands with a zero dimension are skipped.
 Use this when you want fewer pass transitions and fewer queue submissions.
 
-Kernel helpers that require native encoder operations such as `clearBuffer()` may impose additional external-encoder restrictions; consult the specific kernel page.
+Within the pass, omitted or nullish bind group entries leave those slots unchanged. Supply each group needed by the current pipeline if the existing bindings are incompatible.
 
 ## Syntax
 ```ts
@@ -20,10 +20,10 @@ wgpu.compute.encodeDispatchBatch(encoder, commands, label, validateLimits);
 | `encoder` | `GPUCommandEncoder` | Yes | Encoder that receives batched compute commands. |
 | `commands` | `ReadonlyArray<ComputeDispatchCommand>` | Yes | Ordered dispatch commands encoded into one compute pass. |
 | `label` | `string` | No | Optional label applied to the compute pass. |
-| `validateLimits` | `boolean` | No | When `true`, validates each command's workgroups against device limits. |
+| `validateLimits` | `boolean` | No | Defaults to `false`. Set to `true` to check each command's workgroup counts against device limits. |
 
 ## Returns
-`void` - This method does not return a value.
+`void` - Submit the command buffer yourself after finishing the encoder.
 
 ## Type Details
 ```ts

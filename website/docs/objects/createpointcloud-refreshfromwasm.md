@@ -13,6 +13,8 @@ pointCloud.refreshFromWasm({ pointCount: 1024, keepCPUData: true, recomputeBound
 
 ## Notes
 
+Omit `pointCount` to derive the active count from the number of complete point records in the attached point view. With only a color view attached, this method uses the current count. Omit `keepCPUData` to preserve the current retention setting, initially `false`.
+
 Refresh validates active ranges and marks the attached channels for transfer. It does not upload; `upload()` performs the GPU copy. If no corresponding WebAssembly source is attached, that channel is ignored.
 
 ## See Also

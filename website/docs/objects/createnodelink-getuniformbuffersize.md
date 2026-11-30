@@ -3,7 +3,8 @@
 This page documents the `NodeLink.getUniformBufferSize` method.
 
 ## Summary
-`createNodeLink#getUniformBufferSize` returns the fixed nodelink uniform buffer size: `512` bytes (`128` `f32` values).
+
+createNodeLink#getUniformBufferSize gives the allocation size for the packed node and edge render settings. Use the returned 256 bytes when uploading the 64-float block from [getUniformData](./createnodelink-getuniformdata.md) to a custom pass.
 
 ## Syntax
 ```ts

@@ -5,6 +5,8 @@ compute.readback.readF32 reads `f32` elements from a GPU source and returns a `F
 Offsets and counts are specified in elements, not bytes.
 Use this for common float-result readback after compute dispatches.
 
+The staging copy is submitted at invocation. Submit pending source writes before reading. The source range is relative to the wrapper when using `StorageBuffer`. See `read` for alignment and usage requirements.
+
 ## Syntax
 ```ts
 WasmGPU.compute.readback.readF32(src: ReadbackSource, elemOffset?: number, elemCount?: number, opts?: { label?: string }): Promise<Float32Array>

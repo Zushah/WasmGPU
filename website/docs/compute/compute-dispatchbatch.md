@@ -7,6 +7,8 @@ A single batch can reduce queue-submit overhead and improve trace readability.
 Every workgroup tuple is validated before the compute pass begins, so an invalid later command does not leave a partially encoded batch. Validation mode additionally checks device limits.
 Commands with a zero workgroup dimension are skipped.
 
+Within the pass, omitted or nullish bind group entries leave those slots unchanged. Supply each group needed by the current pipeline if the existing bindings are incompatible.
+
 ## Syntax
 ```ts
 WasmGPU.compute.dispatchBatch(commands: ReadonlyArray<ComputeDispatchCommand>, label?: string, opts?: ComputeDispatchOptions): GPUCommandBuffer
@@ -18,7 +20,7 @@ const commandBuffer = wgpu.compute.dispatchBatch(commands, label, opts);
 | --- | --- | --- | --- |
 | `commands` | `ReadonlyArray<ComputeDispatchCommand>` | Yes | Dispatch commands encoded in the provided order. |
 | `label` | `string` | No | Optional label for the compute pass. |
-| `opts` | `ComputeDispatchOptions` | No | Flags controlling submit behavior and workgroup validation. |
+| `opts` | `ComputeDispatchOptions` | No | `submit` defaults to `true`. `validateLimits` defaults to `false`. |
 
 ## Returns
 `GPUCommandBuffer` - Encoded command buffer for all commands in the batch.

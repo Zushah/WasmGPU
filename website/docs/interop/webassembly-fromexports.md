@@ -54,7 +54,10 @@ When you later create views or reads from the returned `WasmModule`, pointer and
 
 ## Example
 ```js
-const moduleRef = WasmGPU.webassembly.fromExports(instance.exports, {
+const memory = new WebAssembly.Memory({ initial: 1 });
+new Float32Array(memory.buffer, 16, 2).set([2, 4]);
+const exportsObject = { memory, values_ptr: () => 16, values_len: () => 2 };
+const moduleRef = WasmGPU.webassembly.fromExports(exportsObject, {
     memory: "memory",
     name: "example-exports"
 });
@@ -66,8 +69,10 @@ const values = moduleRef.view({
     name: "values"
 }).array();
 
-console.log(values[0]);
+console.log(values[0]); // 2
 ```
+
+Typed views use `RealDType` values. View complex memory as interleaved `f32` or `f64` components, or as raw bytes.
 
 ## See Also
 - [WasmGPU.webassembly](./wasmgpu-webassembly.md)

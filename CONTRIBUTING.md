@@ -4,11 +4,11 @@ Thank you for considering to contribute to WasmGPU! This document provides guide
 
 ## How to Ask Questions
 
-If you have a question about how to use WasmGPU, please first check the [`README.md`](https://www.github.com/Zushah/WasmGPU/blob/main/README.md) file, or the [`./examples/`](https://www.github.com/Zushah/WasmGPU/tree/main/examples) folder, or above all, the [website](https://zushah.github.io/WasmGPU). If you still need help, feel free to open an [issue](https://www.github.com/Zushah/WasmGPU/issues) with the `question` label.
+If you have a question about how to use WasmGPU, please first check the [`README.md`](https://github.com/Zushah/WasmGPU/blob/main/README.md) file, or the [`./examples/`](https://github.com/Zushah/WasmGPU/tree/main/examples) folder, or above all, the [website](https://zushah.github.io/WasmGPU). If you still need help, feel free to open an [issue](https://github.com/Zushah/WasmGPU/issues) with the `question` label.
 
 ## How to Report Bugs
 
-If you find a bug in the source code, please open an [issue](https://www.github.com/Zushah/WasmGPU/issues). 
+If you find a bug in the source code, please open an [issue](https://github.com/Zushah/WasmGPU/issues).
 - Tag the issue as `bug`
 - Give it a descriptive title
 - Explain the steps to reproduce the behavior
@@ -17,7 +17,7 @@ If you find a bug in the source code, please open an [issue](https://www.github.
 
 ## How to Suggest Features
 
-If you have an idea for a new feature or an improvement to an existing one, please submit an [issue](https://www.github.com/Zushah/WasmGPU/issues).
+If you have an idea for a new feature or an improvement to an existing one, please submit an [issue](https://github.com/Zushah/WasmGPU/issues).
 - Tag the issue as `feature`
 - Explain why this feature would be beneficial
 - Provide at least one example of how the new feature would be used
@@ -32,9 +32,9 @@ If you have an idea for a new feature or an improvement to an existing one, plea
 6. Running the automated examples tests with `npm run test:ex` will verify startup, browser and WebGPU diagnostics, completed GPU work, and selected interactions for every file under `./examples/`. So make sure to visually inspect or manually exercise examples affected by your contribution, because automated checks do not replace exploratory interaction and rendering review. Update current examples or add new examples if applicable.
 7. Particularly for performance-sensitive changes, run the benchmarking suite with `npm run bench`. See [`./benchmarks/README.md`](./benchmarks/README.md) for more info.
 8. Use `npm run restore` to restore the built JavaScript bundles of the latest release, since new bundles are only committed for new releases.
-9. Submit a [pull request](https://www.github.com/Zushah/WasmGPU/pulls) against the `main` branch of the `Zushah/WasmGPU` repository. In the pull request's description, thoroughly explain your contribution and, if applicable, link it to relevant open [issues](https://www.github.com/Zushah/WasmGPU/issues).
+9. Submit a [pull request](https://github.com/Zushah/WasmGPU/pulls) against the `main` branch of the `Zushah/WasmGPU` repository. In the pull request's description, thoroughly explain your contribution and, if applicable, link it to relevant open [issues](https://github.com/Zushah/WasmGPU/issues).
 10. Thanks!
 
 ## License
 
-By contributing to WasmGPU, you agree that your contributions will be licensed under the [Mozilla Public License 2.0](https://www.github.com/Zushah/WasmGPU/blob/main/LICENSE.md).
+By contributing to WasmGPU, you agree that your contributions will be licensed under the [Mozilla Public License 2.0](https://github.com/Zushah/WasmGPU/blob/main/LICENSE.md).

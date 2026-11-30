@@ -2,7 +2,7 @@
 
 ## Summary
 
-`createSplatField#colorSpace` reports the construction-time interpretation of direct RGB/RGBA or spherical-harmonic color. CPU direct RGB is converted to linear during packing; external/WebAssembly direct color and spherical-harmonic output are decoded from sRGB during rendering. The property is read-only and defaults to `"linear"`.
+`createSplatField#colorSpace` reports the construction-time interpretation of direct RGB/RGBA or spherical-harmonic color. With `"srgb"`, packing decodes CPU-supplied direct RGB to linear. The shader decodes sRGB for direct RGB in GPU or WebAssembly sources and for RGB evaluated from spherical harmonics. Alpha stays linear. The property is read-only and defaults to `"linear"`.
 
 ## Syntax
 

@@ -1,6 +1,6 @@
 /*!
- * WasmGPU v0.10.0
- * Released on Monday, August 31, 2026
+ * WasmGPU v0.11.0
+ * Released on Monday, November 30, 2026
  * WebGPU × WebAssembly rendering and computing engine for scientific workloads in the browser
  * Copyright (c) Zushah and contributors
  * SPDX-License-Identifier: MPL-2.0
@@ -10,7 +10,7 @@
 
 // typescript/utils/index.ts
 var assert = (cond, msg) => {
-  if (!cond) throw new Error(msg);
+  if (!cond) throw new Error(typeof msg === "function" ? msg() : msg);
 };
 var alignTo = (n, alignment) => Math.ceil(n / alignment) * alignment;
 var clamp = (x, lo, hi) => x < lo ? lo : x > hi ? hi : x;
@@ -53,32 +53,6 @@ var linearIndexToNdIndex = (shape, index) => {
     remaining = Math.floor(remaining / dim);
   }
   return remaining === 0 ? out : null;
-};
-var normalizeColorStops = (stops, fallback = [[0, 0, 0, 1], [1, 1, 1, 1]], maxStops = 8) => {
-  const source = !stops || stops.length === 0 ? fallback : stops;
-  const limit = Math.max(0, maxStops | 0);
-  const count = Math.min(limit, Math.max(2, source.length));
-  const out = [];
-  for (let i = 0; i < count; i++) {
-    const c = source[Math.min(i, source.length - 1)] ?? fallback[Math.min(i, fallback.length - 1)] ?? [0, 0, 0, 1];
-    out.push([c[0], c[1], c[2], c[3]]);
-  }
-  return out;
-};
-var sampleColorStops = (tIn, stopsIn, maxStops = 8) => {
-  const count = Math.min(Math.max(2, maxStops | 0), Math.max(2, stopsIn.length));
-  const stops = normalizeColorStops(stopsIn, [[0, 0, 0, 1], [1, 1, 1, 1]], count);
-  const x = clamp01(tIn) * (count - 1);
-  const i0 = Math.floor(x);
-  const i1 = Math.min(count - 1, i0 + 1);
-  const f = x - i0;
-  if (i0 >= count - 1) return stops[count - 1];
-  return [
-    lerp(stops[i0][0], stops[i1][0], f),
-    lerp(stops[i0][1], stops[i1][1], f),
-    lerp(stops[i0][2], stops[i1][2], f),
-    lerp(stops[i0][3], stops[i1][3], f)
-  ];
 };
 var createBuffer = (device, data, usage, label) => {
   const buffer = device.createBuffer({ label, size: alignTo(data.byteLength, 4), usage, mappedAtCreation: true });
@@ -459,11 +433,346 @@ var defaultBaseURL = () => {
   const base = IIFE_SCRIPT_URL ?? location.href;
   return new URL(".", base).toString();
 };
+var bridgeWebAssembly = (raw) => {
+  const memory = raw.memory;
+  const f32view = (ptr, len) => new Float32Array(memory.buffer, ptr, len);
+  const f64view = (ptr, len) => new Float64Array(memory.buffer, ptr, len);
+  const u32view = (ptr, len) => new Uint32Array(memory.buffer, ptr, len);
+  const i32view = (ptr, len) => new Int32Array(memory.buffer, ptr, len);
+  const u8view = (ptr, len) => new Uint8Array(memory.buffer, ptr, len);
+  const [M0, M1, M2, Q0, Q1, Q2, V0, V1, V2, V40, V42] = [16, 16, 16, 4, 4, 4, 3, 3, 3, 4, 4].map((len) => raw.wasmgpu_alloc_f32(len));
+  const write = (ptr, len, arr) => {
+    const v = f32view(ptr, len);
+    for (let i = 0; i < len; i++) v[i] = arr && i < arr.length ? arr[i] : 0;
+  };
+  const read = (ptr, len) => Array.from(f32view(ptr, len));
+  const unary = (len, a, out) => (fn, x) => {
+    write(a, len, x);
+    fn(out, a);
+    return read(out, len);
+  };
+  const binary = (len, a, b, out) => (fn, x, y) => {
+    write(a, len, x);
+    write(b, len, y);
+    fn(out, a, b);
+    return read(out, len);
+  };
+  const [mat4Unary, quatUnary, vec3Unary] = [unary(16, M0, M2), unary(4, Q0, Q2), unary(3, V0, V2)];
+  const [mat4Binary, quatBinary, vec3Binary] = [binary(16, M0, M1, M2), binary(4, Q0, Q1, Q2), binary(3, V0, V1, V2)];
+  return {
+    ...raw,
+    f32view,
+    f64view,
+    u32view,
+    i32view,
+    u8view,
+    mat4abs: (m) => mat4Unary(raw.mat4f_abs, m),
+    mat4add: (m1, m2) => mat4Binary(raw.mat4f_add, m1, m2),
+    mat4copy: (m) => mat4Unary(raw.mat4f_copy, m),
+    mat4det: (m) => {
+      write(M0, 16, m);
+      return raw.mat4f_det(M0);
+    },
+    mat4identity: () => {
+      raw.mat4f_identity(M2);
+      return read(M2, 16);
+    },
+    mat4init: (...m) => {
+      const mm = new Array(16);
+      for (let i = 0; i < 16; i++) mm[i] = i < m.length ? m[i] : 0;
+      raw.mat4f_init(M2, mm[0], mm[1], mm[2], mm[3], mm[4], mm[5], mm[6], mm[7], mm[8], mm[9], mm[10], mm[11], mm[12], mm[13], mm[14], mm[15]);
+      return read(M2, 16);
+    },
+    mat4invert: (m) => mat4Unary(raw.mat4f_invert, m),
+    mat4isEqual: (m1, m2) => {
+      write(M0, 16, m1);
+      write(M1, 16, m2);
+      return !!raw.mat4f_isEqual(M0, M1);
+    },
+    mat4isIdentity: (m) => {
+      write(M0, 16, m);
+      return !!raw.mat4f_isIdentity(M0);
+    },
+    mat4isInverse: (m1, m2) => {
+      write(M0, 16, m1);
+      write(M1, 16, m2);
+      return !!raw.mat4f_isInverse(M0, M1);
+    },
+    mat4isZero: (m) => {
+      write(M0, 16, m);
+      return !!raw.mat4f_isZero(M0);
+    },
+    mat4lookAt: (eye, center, up) => {
+      write(V0, 3, eye);
+      write(V1, 3, center);
+      write(V2, 3, up);
+      raw.mat4f_lookAt(M2, V0, V1, V2);
+      return read(M2, 16);
+    },
+    mat4mul: (m1, m2) => {
+      write(M0, 16, m1);
+      if (m2 && m2.length === 4) {
+        write(V40, 4, m2);
+        raw.mat4f_mul_vec4(V42, M0, V40);
+        return read(V42, 4);
+      }
+      write(M1, 16, m2);
+      raw.mat4f_mul(M2, M0, M1);
+      return read(M2, 16);
+    },
+    mat4neg: (m) => mat4Unary(raw.mat4f_neg, m),
+    mat4norm: (m) => {
+      write(M0, 16, m);
+      return raw.mat4f_norm(M0);
+    },
+    mat4normalize: (m) => mat4Unary(raw.mat4f_normalize, m),
+    mat4normsq: (m) => {
+      write(M0, 16, m);
+      return raw.mat4f_normsq(M0);
+    },
+    mat4perspective: (fovY, aspect, near, far) => {
+      raw.mat4f_perspective(M2, fovY, aspect, near, far);
+      return read(M2, 16);
+    },
+    mat4print: (m) => {
+      console.log(`[ ${m[0]} ${m[1]} ${m[2]} ${m[3]} ]
+[ ${m[4]} ${m[5]} ${m[6]} ${m[7]} ]
+[ ${m[8]} ${m[9]} ${m[10]} ${m[11]} ]
+[ ${m[12]} ${m[13]} ${m[14]} ${m[15]} ]`);
+    },
+    mat4random: (a, b) => {
+      raw.mat4f_random_range(M2, a, b);
+      return read(M2, 16);
+    },
+    mat4rotateX: (m, angle) => {
+      write(M0, 16, m);
+      raw.mat4f_rotateX(M2, M0, angle);
+      return read(M2, 16);
+    },
+    mat4rotateY: (m, angle) => {
+      write(M0, 16, m);
+      raw.mat4f_rotateY(M2, M0, angle);
+      return read(M2, 16);
+    },
+    mat4rotateZ: (m, angle) => {
+      write(M0, 16, m);
+      raw.mat4f_rotateZ(M2, M0, angle);
+      return read(M2, 16);
+    },
+    mat4round: (m) => mat4Unary(raw.mat4f_round, m),
+    mat4scl: (m, n) => {
+      write(M0, 16, m);
+      raw.mat4f_scl(M2, M0, n);
+      return read(M2, 16);
+    },
+    mat4sub: (m1, m2) => mat4Binary(raw.mat4f_sub, m1, m2),
+    mat4trace: (m) => {
+      write(M0, 16, m);
+      return raw.mat4f_trace(M0);
+    },
+    mat4translate: (m, v) => {
+      write(M0, 16, m);
+      write(V0, 3, v);
+      raw.mat4f_translate(M2, M0, V0);
+      return read(M2, 16);
+    },
+    mat4transpose: (m) => mat4Unary(raw.mat4f_transpose, m),
+    quatabs: (q) => quatUnary(raw.quatf_abs, q),
+    quatadd: (q1, q2) => quatBinary(raw.quatf_add, q1, q2),
+    quatcopy: (q) => quatUnary(raw.quatf_copy, q),
+    quatdist: (q1, q2) => {
+      write(Q0, 4, q1);
+      write(Q1, 4, q2);
+      return raw.quatf_dist(Q0, Q1);
+    },
+    quatdistsq: (q1, q2) => {
+      write(Q0, 4, q1);
+      write(Q1, 4, q2);
+      return raw.quatf_distsq(Q0, Q1);
+    },
+    quatfromAxisAngle: (axis, angle) => {
+      write(V0, 3, axis);
+      raw.quatf_fromAxisAngle(Q2, V0, angle);
+      return read(Q2, 4);
+    },
+    quatinit: (x = 0, y = 0, z = 0, w = 0) => {
+      raw.quatf_init(Q2, x, y, z, w);
+      return read(Q2, 4);
+    },
+    quatinvert: (q) => quatUnary(raw.quatf_invert, q),
+    quatisEqual: (q1, q2) => {
+      write(Q0, 4, q1);
+      write(Q1, 4, q2);
+      return !!raw.quatf_isEqual(Q0, Q1);
+    },
+    quatisNormalized: (q) => {
+      write(Q0, 4, q);
+      return !!raw.quatf_isNormalized(Q0);
+    },
+    quatisZero: (q) => {
+      write(Q0, 4, q);
+      return !!raw.quatf_isZero(Q0);
+    },
+    quatmul: (q1, q2) => quatBinary(raw.quatf_mul, q1, q2),
+    quatneg: (q) => quatUnary(raw.quatf_neg, q),
+    quatnorm: (q) => {
+      write(Q0, 4, q);
+      return raw.quatf_norm(Q0);
+    },
+    quatnormalize: (q) => quatUnary(raw.quatf_normalize, q),
+    quatnormscl: (q, scalar) => {
+      write(Q0, 4, q);
+      raw.quatf_normscl(Q2, Q0, scalar);
+      return read(Q2, 4);
+    },
+    quatnormsq: (q) => {
+      write(Q0, 4, q);
+      return raw.quatf_normsq(Q0);
+    },
+    quatprint: (q) => {
+      console.log(`${q[0]} ${q[1] < 0 ? "-" : "+"} ${Math.abs(q[1])}i ${q[2] < 0 ? "-" : "+"} ${Math.abs(q[2])}j ${q[3] < 0 ? "-" : "+"} ${Math.abs(q[3])}k`);
+    },
+    quatrandom: (a, b) => {
+      raw.quatf_random_range(Q2, a, b);
+      return read(Q2, 4);
+    },
+    quatround: (q) => quatUnary(raw.quatf_round, q),
+    quatscl: (q, scalar) => {
+      write(Q0, 4, q);
+      raw.quatf_scl(Q2, Q0, scalar);
+      return read(Q2, 4);
+    },
+    quatslerp: (q1, q2, t) => {
+      write(Q0, 4, q1);
+      write(Q1, 4, q2);
+      raw.quatf_slerp(Q2, Q0, Q1, t);
+      return read(Q2, 4);
+    },
+    quatsub: (q1, q2) => quatBinary(raw.quatf_sub, q1, q2),
+    quattoRotation: (q, v) => {
+      write(Q0, 4, q);
+      write(V0, 3, v);
+      raw.quatf_toRotation(V2, Q0, V0);
+      return read(V2, 3);
+    },
+    vec3abs: (v) => vec3Unary(raw.vec3f_abs, v),
+    vec3add: (v1, v2) => vec3Binary(raw.vec3f_add, v1, v2),
+    vec3ang: (v) => {
+      write(V0, 3, v);
+      raw.vec3f_ang(V2, V0);
+      return read(V2, 3);
+    },
+    vec3angBetween: (v1, v2) => {
+      write(V0, 3, v1);
+      write(V1, 3, v2);
+      return raw.vec3f_angBetween(V0, V1);
+    },
+    vec3copy: (v) => vec3Unary(raw.vec3f_copy, v),
+    vec3cross: (v1, v2) => vec3Binary(raw.vec3f_cross, v1, v2),
+    vec3dist: (v1, v2) => {
+      write(V0, 3, v1);
+      write(V1, 3, v2);
+      return raw.vec3f_dist(V0, V1);
+    },
+    vec3distsq: (v1, v2) => {
+      write(V0, 3, v1);
+      write(V1, 3, v2);
+      return raw.vec3f_distsq(V0, V1);
+    },
+    vec3dot: (v1, v2) => {
+      write(V0, 3, v1);
+      write(V1, 3, v2);
+      return raw.vec3f_dot(V0, V1);
+    },
+    vec3init: (x = 0, y = 0, z = 0) => {
+      raw.vec3f_init(V2, x, y, z);
+      return read(V2, 3);
+    },
+    vec3interp: (v, a, b, c) => {
+      write(V0, 3, v);
+      raw.vec3f_interp(V2, V0, a, b, c);
+      return read(V2, 3);
+    },
+    vec3isEqual: (v1, v2) => {
+      write(V0, 3, v1);
+      write(V1, 3, v2);
+      return !!raw.vec3f_isEqual(V0, V1);
+    },
+    vec3isNormalized: (v) => {
+      write(V0, 3, v);
+      return !!raw.vec3f_isNormalized(V0);
+    },
+    vec3isOrthogonal: (v1, v2) => {
+      write(V0, 3, v1);
+      write(V1, 3, v2);
+      return !!raw.vec3f_isOrthogonal(V0, V1);
+    },
+    vec3isParallel: (v1, v2) => {
+      write(V0, 3, v1);
+      write(V1, 3, v2);
+      return !!raw.vec3f_isParallel(V0, V1);
+    },
+    vec3isZero: (v) => {
+      write(V0, 3, v);
+      return !!raw.vec3f_isZero(V0);
+    },
+    vec3neg: (v) => vec3Unary(raw.vec3f_neg, v),
+    vec3norm: (v) => {
+      write(V0, 3, v);
+      return raw.vec3f_norm(V0);
+    },
+    vec3normalize: (v) => vec3Unary(raw.vec3f_normalize, v),
+    vec3normscl: (v, scalar) => {
+      write(V0, 3, v);
+      raw.vec3f_normscl(V2, V0, scalar);
+      return read(V2, 3);
+    },
+    vec3normsq: (v) => {
+      write(V0, 3, v);
+      return raw.vec3f_normsq(V0);
+    },
+    vec3oproj: (v1, v2) => vec3Binary(raw.vec3f_oproj, v1, v2),
+    vec3print: (v) => {
+      console.log(`(${v[0]}, ${v[1]}, ${v[2]})`);
+    },
+    vec3proj: (v1, v2) => vec3Binary(raw.vec3f_proj, v1, v2),
+    vec3random: (a, b) => {
+      raw.vec3f_random_range(V2, a, b);
+      return read(V2, 3);
+    },
+    vec3reflect: (v1, v2) => vec3Binary(raw.vec3f_reflect, v1, v2),
+    vec3refract: (v1, v2, refractiveIndex) => {
+      write(V0, 3, v1);
+      write(V1, 3, v2);
+      raw.vec3f_refract(V2, V0, V1, refractiveIndex);
+      return read(V2, 3);
+    },
+    vec3round: (v) => vec3Unary(raw.vec3f_round, v),
+    vec3scl: (v, scalar) => {
+      write(V0, 3, v);
+      raw.vec3f_scl(V2, V0, scalar);
+      return read(V2, 3);
+    },
+    vec3sub: (v1, v2) => vec3Binary(raw.vec3f_sub, v1, v2)
+  };
+};
+var loadWebAssembly = async (binaryURL, loaderURL) => {
+  try {
+    const response = await fetch(binaryURL);
+    if (response.ok) {
+      const streaming = typeof WebAssembly.instantiateStreaming === "function" && response.headers.get("Content-Type")?.trim().toLowerCase() === "application/wasm";
+      const { instance } = streaming ? await WebAssembly.instantiateStreaming(response, {}) : await WebAssembly.instantiate(await response.arrayBuffer(), {});
+      return bridgeWebAssembly(instance.exports);
+    }
+  } catch {
+  }
+  return bridgeWebAssembly(await import(loaderURL));
+};
 var initWebAssembly = async (baseURL) => {
   if (mod) return;
   const base = baseURL ?? defaultBaseURL();
-  const wasmURL = new URL("wasm.js", base).toString();
-  modPromise ??= import(wasmURL);
+  const binaryURL = new URL("wasm.wasm", base).toString(), loaderURL = new URL("wasm.js", base).toString();
+  modPromise ??= loadWebAssembly(binaryURL, loaderURL);
   mod = await modPromise;
   mod.wasmgpu_frame_arena_init(DEFAULT_FRAME_ARENA_BYTES);
   frameArenaEpoch = mod.wasmgpu_frame_arena_epoch() >>> 0;
@@ -797,6 +1106,21 @@ var ndarrayf = {
   },
   offsetBytes: (shapePtr, stridesPtr, indicesPtr, ndim, baseOffsetBytes) => {
     return ensure().ndarray_offset_bytes(shapePtr >>> 0, stridesPtr >>> 0, indicesPtr >>> 0, ndim >>> 0, baseOffsetBytes >>> 0) >>> 0;
+  },
+  copy: (dstPtr, dstLen, srcPtr, srcLen, layoutPtr, ndim, codes) => {
+    return ensure().ndarray_copy(dstPtr >>> 0, dstLen >>> 0, srcPtr >>> 0, srcLen >>> 0, layoutPtr >>> 0, ndim >>> 0, codes >>> 0) >>> 0;
+  },
+  pad: (dstPtr, dstLen, srcPtr, srcLen, layoutPtr, ndim, codes, valuePtr) => {
+    return ensure().ndarray_pad(dstPtr >>> 0, dstLen >>> 0, srcPtr >>> 0, srcLen >>> 0, layoutPtr >>> 0, ndim >>> 0, codes >>> 0, valuePtr >>> 0) >>> 0;
+  },
+  affine: (dstPtr, dstLen, srcPtr, srcLen, layoutPtr, ndim, codes, paramsPtr) => {
+    return ensure().ndarray_affine(dstPtr >>> 0, dstLen >>> 0, srcPtr >>> 0, srcLen >>> 0, layoutPtr >>> 0, ndim >>> 0, codes >>> 0, paramsPtr >>> 0) >>> 0;
+  },
+  resize: (dstPtr, dstLen, srcPtr, srcLen, layoutPtr, ndim, codes, indexPtr, weightPtr) => {
+    return ensure().ndarray_resize(dstPtr >>> 0, dstLen >>> 0, srcPtr >>> 0, srcLen >>> 0, layoutPtr >>> 0, ndim >>> 0, codes >>> 0, indexPtr >>> 0, weightPtr >>> 0) >>> 0;
+  },
+  reduce: (dstPtr, dstLen, dst2Ptr, dst2Len, srcPtr, srcLen, layoutPtr, ndim, codes, paramsPtr) => {
+    return ensure().ndarray_reduce(dstPtr >>> 0, dstLen >>> 0, dst2Ptr >>> 0, dst2Len >>> 0, srcPtr >>> 0, srcLen >>> 0, layoutPtr >>> 0, ndim >>> 0, codes >>> 0, paramsPtr >>> 0) >>> 0;
   }
 };
 var quatf = {
@@ -1247,9 +1571,78 @@ var GpuBuffer = class {
     this.write(view, dstOffsetBytes, 0, sizeBytes);
   }
 };
+var storageBufferOwned = /* @__PURE__ */ Symbol("StorageBuffer.owned");
+var storageBufferDestroyed = /* @__PURE__ */ Symbol("StorageBuffer.destroyed");
+var storageBufferExternal = /* @__PURE__ */ Symbol("StorageBuffer.external");
+var wrappedStorageBuffer = /* @__PURE__ */ Symbol("StorageBuffer.wrapped");
+var wrapStorageBuffer = (device, queue, buffer, options = {}) => {
+  assert(isGPUBuffer(buffer), "StorageBuffer.wrap() requires a GPUBuffer");
+  assert((buffer.usage & GPUBufferUsage.STORAGE) !== 0, "StorageBuffer.wrap() requires GPUBufferUsage.STORAGE");
+  const offsetBytes = options.offsetBytes ?? 0;
+  const byteLength = options.byteLength ?? buffer.size - offsetBytes;
+  assert(Number.isSafeInteger(offsetBytes) && offsetBytes >= 0, `offsetBytes must be a safe integer >= 0 (got ${offsetBytes})`);
+  assert(Number.isSafeInteger(byteLength) && byteLength >= 0, `byteLength must be a safe integer >= 0 (got ${byteLength})`);
+  assert(offsetBytes <= buffer.size && byteLength <= buffer.size - offsetBytes && Number.isSafeInteger(offsetBytes + byteLength), "StorageBuffer.wrap() range out of bounds");
+  assert(offsetBytes % device.limits.minStorageBufferOffsetAlignment === 0, "StorageBuffer.offsetBytes must satisfy minStorageBufferOffsetAlignment");
+  const desc = {
+    label: options.label,
+    [wrappedStorageBuffer]: { buffer, byteLength, offsetBytes, ownBuffer: options.ownBuffer ?? false }
+  };
+  return new StorageBuffer(device, queue, desc);
+};
+var assertStorageBufferAlive = (storage) => {
+  assert(!storage[storageBufferDestroyed], "StorageBuffer is destroyed");
+};
+var validateStorageBufferRange = (storage, offsetBytes, sizeBytes, aligned = false) => {
+  assertStorageBufferAlive(storage);
+  assert(Number.isSafeInteger(offsetBytes) && offsetBytes >= 0, () => `offsetBytes must be a safe integer >= 0 (got ${offsetBytes})`);
+  assert(Number.isSafeInteger(sizeBytes) && sizeBytes >= 0, () => `sizeBytes must be a safe integer >= 0 (got ${sizeBytes})`);
+  assert(offsetBytes <= storage.byteLength && sizeBytes <= storage.byteLength - offsetBytes, "StorageBuffer range out of bounds");
+  if (aligned) {
+    const capacity = storage[storageBufferExternal] ? storage.byteLength : storage.buffer.size;
+    assert(alignTo(sizeBytes, 4) <= capacity - offsetBytes, "Aligned StorageBuffer range out of bounds");
+  }
+};
+var storageBufferBindingResource = (storage, offset = 0, size) => {
+  assertStorageBufferAlive(storage);
+  const capacity = storage[storageBufferExternal] ? storage.byteLength : storage.buffer.size;
+  const length = size ?? capacity - offset;
+  assert(Number.isSafeInteger(offset) && offset >= 0 && offset <= storage.byteLength, "StorageBuffer binding offset out of bounds");
+  assert(Number.isSafeInteger(length) && length > 0 && length <= capacity - offset, "StorageBuffer binding range out of bounds");
+  assert(length % 4 === 0, "StorageBuffer binding size must be 4-byte aligned");
+  assert((storage.offsetBytes + offset) % storage.device.limits.minStorageBufferOffsetAlignment === 0, "StorageBuffer binding offset must satisfy minStorageBufferOffsetAlignment");
+  return { buffer: storage.buffer, offset: storage.offsetBytes + offset, size: length };
+};
 var StorageBuffer = class extends GpuBuffer {
   label;
+  offsetBytes = 0;
+  [storageBufferOwned] = true;
+  [storageBufferDestroyed] = false;
+  [storageBufferExternal] = false;
+  destroy() {
+    if (this[storageBufferDestroyed]) return;
+    this[storageBufferDestroyed] = true;
+    if (this[storageBufferOwned]) this.buffer.destroy();
+  }
+  write(data, dstOffsetBytes = 0, srcOffsetBytes = 0, sizeBytes) {
+    assertStorageBufferAlive(this);
+    assert((this.usage & GPUBufferUsage.COPY_DST) !== 0, "StorageBuffer.write() requires GPUBufferUsage.COPY_DST");
+    assert(Number.isSafeInteger(srcOffsetBytes) && srcOffsetBytes >= 0 && srcOffsetBytes <= data.byteLength, "StorageBuffer.write() source offset out of bounds");
+    const size = sizeBytes ?? data.byteLength - srcOffsetBytes;
+    assert(Number.isSafeInteger(size) && size >= 0 && size <= data.byteLength - srcOffsetBytes, "StorageBuffer.write() source range out of bounds");
+    validateStorageBufferRange(this, dstOffsetBytes, size, true);
+    queueWriteBufferAligned(this.queue, this.buffer, this.offsetBytes + dstOffsetBytes, data, srcOffsetBytes, size);
+  }
   constructor(device, queue, desc) {
+    const wrapped = desc[wrappedStorageBuffer];
+    if (wrapped) {
+      super(device, queue, wrapped.buffer, wrapped.byteLength, wrapped.buffer.usage);
+      this.label = desc.label ?? null;
+      this.offsetBytes = wrapped.offsetBytes;
+      this[storageBufferOwned] = wrapped.ownBuffer;
+      this[storageBufferExternal] = true;
+      return;
+    }
     const byteLength = desc.data ? resolveSourceRange(desc.data).size : desc.byteLength ?? 0;
     assert(Number.isInteger(byteLength) && byteLength >= 0, `StorageBuffer.byteLength must be an integer >= 0 (got ${byteLength})`);
     const size = alignTo(byteLength, 4);
@@ -1277,20 +1670,23 @@ var StorageBuffer = class extends GpuBuffer {
     return (this.usage & GPUBufferUsage.COPY_SRC) !== 0;
   }
   async read(srcOffsetBytes = 0, sizeBytes) {
-    assert(this.canReadback, "StorageBuffer.read() requires the buffer to be created with copySrc: true");
+    assertStorageBufferAlive(this);
+    assert(this.canReadback, "StorageBuffer.read() requires GPUBufferUsage.COPY_SRC (copySrc: true)");
     assert(Number.isInteger(srcOffsetBytes) && srcOffsetBytes >= 0, `srcOffsetBytes must be an integer >= 0 (got ${srcOffsetBytes})`);
     const size = sizeBytes ?? this.byteLength - srcOffsetBytes;
     assert(Number.isInteger(size) && size >= 0, `sizeBytes must be an integer >= 0 (got ${size})`);
     assert(srcOffsetBytes + size <= this.byteLength, `read range out of bounds (offset ${srcOffsetBytes}, size ${size}, byteLength ${this.byteLength})`);
+    validateStorageBufferRange(this, srcOffsetBytes, size, true);
     const alignedSize = alignTo(size, 4);
     const srcOffsetAligned = alignTo(srcOffsetBytes, 4);
     assert(srcOffsetAligned === srcOffsetBytes, `srcOffsetBytes must be 4-byte aligned for readback (got ${srcOffsetBytes})`);
+    if (size === 0) return new ArrayBuffer(0);
     const staging = this.device.createBuffer({
       size: Math.max(4, alignedSize),
       usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ
     });
     const encoder = this.device.createCommandEncoder();
-    encoder.copyBufferToBuffer(this.buffer, srcOffsetBytes, staging, 0, alignedSize);
+    encoder.copyBufferToBuffer(this.buffer, this.offsetBytes + srcOffsetBytes, staging, 0, alignedSize);
     this.queue.submit([encoder.finish()]);
     await staging.mapAsync(GPUMapMode.READ, 0, alignedSize);
     const mapped = staging.getMappedRange(0, alignedSize);
@@ -1333,37 +1729,544 @@ var UniformBuffer = class extends GpuBuffer {
   }
 };
 
+// typescript/wgsl/interop.ts
+var validateBinding = (binding, context) => {
+  if (!Number.isInteger(binding) || binding < 0) throw new Error(`${context}: binding must be a non-negative integer (got ${binding})`);
+};
+var storageBufferLayout = (opts) => {
+  validateBinding(opts.binding, "webgpuInterop.storageBufferLayout");
+  return {
+    binding: opts.binding,
+    visibility: opts.visibility ?? GPUShaderStage.COMPUTE,
+    buffer: { type: opts.readOnly ? "read-only-storage" : "storage", hasDynamicOffset: opts.hasDynamicOffset ?? false, minBindingSize: opts.minBindingSize }
+  };
+};
+var uniformBufferLayout = (opts) => {
+  validateBinding(opts.binding, "webgpuInterop.uniformBufferLayout");
+  return {
+    binding: opts.binding,
+    visibility: opts.visibility ?? GPUShaderStage.COMPUTE,
+    buffer: { type: "uniform", hasDynamicOffset: opts.hasDynamicOffset ?? false, minBindingSize: opts.minBindingSize }
+  };
+};
+var samplerLayout = (opts) => {
+  validateBinding(opts.binding, "webgpuInterop.samplerLayout");
+  return {
+    binding: opts.binding,
+    visibility: opts.visibility ?? GPUShaderStage.FRAGMENT,
+    sampler: { type: opts.type ?? "filtering" }
+  };
+};
+var textureLayout = (opts) => {
+  validateBinding(opts.binding, "webgpuInterop.textureLayout");
+  return {
+    binding: opts.binding,
+    visibility: opts.visibility ?? GPUShaderStage.FRAGMENT,
+    texture: { sampleType: opts.sampleType ?? "float", viewDimension: opts.viewDimension ?? "2d", multisampled: opts.multisampled ?? false }
+  };
+};
+var normalizeBindGroupLayout = (descriptor, context = "WebGPU bind group layout") => {
+  if (!descriptor || !Array.isArray(descriptor.entries)) throw new Error(`${context}: entries must be an array`);
+  const seen = /* @__PURE__ */ new Set();
+  const entries = descriptor.entries.map((entry) => {
+    validateBinding(entry.binding, context);
+    if (seen.has(entry.binding)) throw new Error(`${context}: duplicate binding ${entry.binding}`);
+    seen.add(entry.binding);
+    const kindCount = Number(!!entry.buffer) + Number(!!entry.sampler) + Number(!!entry.texture) + Number(!!entry.storageTexture) + Number(!!entry.externalTexture);
+    if (kindCount !== 1) throw new Error(`${context}: binding ${entry.binding} must define exactly one WebGPU resource layout`);
+    return {
+      ...entry,
+      buffer: entry.buffer ? { ...entry.buffer } : void 0,
+      sampler: entry.sampler ? { ...entry.sampler } : void 0,
+      texture: entry.texture ? { ...entry.texture } : void 0,
+      storageTexture: entry.storageTexture ? { ...entry.storageTexture } : void 0,
+      externalTexture: entry.externalTexture ? { ...entry.externalTexture } : void 0
+    };
+  });
+  return { label: descriptor.label, entries };
+};
+var resolveBuffer = (resource) => {
+  if (isGPUBuffer(resource)) return resource;
+  const buffer = resource.buffer;
+  if (!isGPUBuffer(buffer)) throw new Error("WebGPU binding resource: expected a GPUBuffer or WasmGPU buffer wrapper");
+  return buffer;
+};
+var normalizeBindingResource = (resource) => {
+  if (!resource || typeof resource !== "object") throw new Error("WebGPU binding resource: resource must be a WebGPU object or buffer binding");
+  if (isGPUBuffer(resource)) return { buffer: resource };
+  if (resource instanceof StorageBuffer) return normalizeBindingResource({ buffer: resource });
+  if ("buffer" in resource) {
+    const binding = resource;
+    if (binding.offset !== void 0 && (!Number.isInteger(binding.offset) || binding.offset < 0)) throw new Error(`WebGPU buffer binding: offset must be a non-negative integer (got ${binding.offset})`);
+    if (binding.size !== void 0 && (!Number.isInteger(binding.size) || binding.size <= 0)) throw new Error(`WebGPU buffer binding: size must be a positive integer (got ${binding.size})`);
+    if (binding.buffer instanceof StorageBuffer) return storageBufferBindingResource(binding.buffer, binding.offset, binding.size);
+    return { buffer: resolveBuffer(binding.buffer), offset: binding.offset, size: binding.size };
+  }
+  return resource;
+};
+var normalizeBindGroupResources = (resources, context = "WebGPU bind group resources") => {
+  if (!resources || typeof resources !== "object") throw new Error(`${context}: resources must be a binding record or array`);
+  const seen = /* @__PURE__ */ new Set();
+  const entries = [];
+  const add = (binding, resource) => {
+    validateBinding(binding, context);
+    if (seen.has(binding)) throw new Error(`${context}: duplicate binding ${binding}`);
+    seen.add(binding);
+    entries.push({ binding, resource: normalizeBindingResource(resource) });
+  };
+  if (Array.isArray(resources)) for (const entry of resources) add(entry.binding, entry.resource);
+  else for (const key of Object.keys(resources)) {
+    const binding = Number(key);
+    if (!Number.isInteger(binding) || String(binding) !== key) throw new Error(`${context}: invalid binding key '${key}'`);
+    add(binding, resources[binding]);
+  }
+  return entries;
+};
+var validateResourcesForLayout = (layout, resources, context = "WebGPU bind group") => {
+  const normalizedLayout = normalizeBindGroupLayout(layout, `${context} layout`);
+  const entries = normalizeBindGroupResources(resources, `${context} resources`);
+  const expected = new Set(normalizedLayout.entries.map((entry) => entry.binding));
+  for (const entry of entries) if (!expected.delete(entry.binding)) throw new Error(`${context}: resource binding ${entry.binding} is not declared by the layout`);
+  if (expected.size > 0) throw new Error(`${context}: missing resources for bindings ${Array.from(expected).join(", ")}`);
+  return entries;
+};
+var webgpuInterop = Object.freeze({
+  storageBufferLayout,
+  uniformBufferLayout,
+  samplerLayout,
+  textureLayout,
+  bindGroupLayout: normalizeBindGroupLayout,
+  bindingResource: normalizeBindingResource,
+  bindGroupResources: normalizeBindGroupResources
+});
+
+// typescript/compute/pipeline.ts
+var ComputePipeline = class {
+  device;
+  shaderCode;
+  entryPoint;
+  constants;
+  pipeline;
+  bindGroupLayouts;
+  label;
+  constructor(device, desc) {
+    this.device = device;
+    this.shaderCode = desc.code;
+    this.entryPoint = desc.entryPoint ?? "main";
+    this.constants = desc.constants;
+    this.label = desc.label ?? null;
+    const module = device.createShaderModule({ code: desc.code });
+    if (desc.bindGroups && desc.bindGroups.length > 0) {
+      const layouts = desc.bindGroups.map((group, index) => {
+        const normalized = normalizeBindGroupLayout(group, `ComputePipeline bind group ${index}`);
+        return device.createBindGroupLayout({ label: normalized.label, entries: normalized.entries });
+      });
+      const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: layouts });
+      this.pipeline = device.createComputePipeline({
+        label: desc.label,
+        layout: pipelineLayout,
+        compute: {
+          module,
+          entryPoint: this.entryPoint,
+          constants: this.constants
+        }
+      });
+      this.bindGroupLayouts = layouts;
+    } else {
+      this.pipeline = device.createComputePipeline({
+        label: desc.label,
+        layout: "auto",
+        compute: {
+          module,
+          entryPoint: this.entryPoint,
+          constants: this.constants
+        }
+      });
+      this.bindGroupLayouts = [];
+    }
+  }
+  getBindGroupLayout(groupIndex) {
+    if (this.bindGroupLayouts.length > 0) {
+      const layout = this.bindGroupLayouts[groupIndex];
+      assert(!!layout, `Bind group layout ${groupIndex} not found (pipeline has ${this.bindGroupLayouts.length} explicit groups)`);
+      return layout;
+    }
+    return this.pipeline.getBindGroupLayout(groupIndex);
+  }
+  createBindGroup(groupIndex, resources, label) {
+    const layout = this.getBindGroupLayout(groupIndex);
+    const entries = normalizeBindGroupResources(resources, `ComputePipeline bind group ${groupIndex}`);
+    return this.device.createBindGroup({
+      label,
+      layout,
+      entries
+    });
+  }
+};
+
+// typescript/compute/dispatch.ts
+var normalizeWorkgroups = (w) => {
+  if (Array.isArray(w)) {
+    const x2 = w[0] ?? 0;
+    const y2 = w[1] ?? 1;
+    const z2 = w[2] ?? 1;
+    assert(isNonNegativeInt(x2), `workgroups.x must be an integer >= 0 (got ${x2})`);
+    assert(isNonNegativeInt(y2), `workgroups.y must be an integer >= 0 (got ${y2})`);
+    assert(isNonNegativeInt(z2), `workgroups.z must be an integer >= 0 (got ${z2})`);
+    return { x: x2, y: y2, z: z2 };
+  }
+  const x = w.x;
+  const y = w.y ?? 1;
+  const z = w.z ?? 1;
+  assert(isNonNegativeInt(x), `workgroups.x must be an integer >= 0 (got ${x})`);
+  assert(isNonNegativeInt(y), `workgroups.y must be an integer >= 0 (got ${y})`);
+  assert(isNonNegativeInt(z), `workgroups.z must be an integer >= 0 (got ${z})`);
+  return { x, y, z };
+};
+var validateWorkgroupsForDevice = (device, workgroups) => validateWorkgroups(workgroups, device.limits.maxComputeWorkgroupsPerDimension);
+var validateWorkgroups = (w, maxWorkgroupsPerDimension) => {
+  const obj = w, x = Array.isArray(w) ? w[0] ?? 0 : obj.x, y = Array.isArray(w) ? w[1] ?? 1 : obj.y ?? 1, z = Array.isArray(w) ? w[2] ?? 1 : obj.z ?? 1;
+  assert(isNonNegativeInt(x), `workgroups.x must be an integer >= 0 (got ${x})`);
+  assert(isNonNegativeInt(y), `workgroups.y must be an integer >= 0 (got ${y})`);
+  assert(isNonNegativeInt(z), `workgroups.z must be an integer >= 0 (got ${z})`);
+  if (maxWorkgroupsPerDimension !== void 0) assert(x <= maxWorkgroupsPerDimension && y <= maxWorkgroupsPerDimension && z <= maxWorkgroupsPerDimension, `dispatchWorkgroups exceeds device.limits.maxComputeWorkgroupsPerDimension (${maxWorkgroupsPerDimension})`);
+};
+var resolvePipeline = (p) => p instanceof ComputePipeline ? p.pipeline : p;
+var encodeDispatch = (encoder, cmd) => {
+  const pass = encoder.beginComputePass({ label: cmd.label });
+  const pipeline = resolvePipeline(cmd.pipeline);
+  pass.setPipeline(pipeline);
+  if (cmd.bindGroups) {
+    for (let i = 0; i < cmd.bindGroups.length; i++) {
+      const bg = cmd.bindGroups[i];
+      if (bg) pass.setBindGroup(i, bg);
+    }
+  }
+  const w = cmd.workgroups, obj = w, x = Array.isArray(w) ? w[0] ?? 0 : obj.x, y = Array.isArray(w) ? w[1] ?? 1 : obj.y ?? 1, z = Array.isArray(w) ? w[2] ?? 1 : obj.z ?? 1;
+  assert(isNonNegativeInt(x), `workgroups.x must be an integer >= 0 (got ${x})`);
+  assert(isNonNegativeInt(y), `workgroups.y must be an integer >= 0 (got ${y})`);
+  assert(isNonNegativeInt(z), `workgroups.z must be an integer >= 0 (got ${z})`);
+  if (x > 0 && y > 0 && z > 0) pass.dispatchWorkgroups(x, y, z);
+  pass.end();
+};
+var encodeDispatchBatchWithLimit = (encoder, commands, label, maxWorkgroupsPerDimension) => {
+  for (let commandIndex = 0; commandIndex < commands.length; commandIndex++) validateWorkgroups(commands[commandIndex].workgroups, maxWorkgroupsPerDimension);
+  const pass = encoder.beginComputePass({ label });
+  let lastPipelineSource = null;
+  let lastPipeline = null;
+  let lastBindGroupsSource = null;
+  const lastBindGroups = [];
+  let lastWorkgroupsSource = null;
+  let lastX = 0, lastY = 1, lastZ = 1;
+  for (let commandIndex = 0; commandIndex < commands.length; commandIndex++) {
+    const cmd = commands[commandIndex];
+    const pipeline = cmd.pipeline === lastPipelineSource && lastPipeline !== null ? lastPipeline : resolvePipeline(cmd.pipeline);
+    if (pipeline !== lastPipeline) {
+      pass.setPipeline(pipeline);
+      lastPipeline = pipeline;
+      lastBindGroupsSource = null;
+      lastBindGroups.length = 0;
+    }
+    lastPipelineSource = cmd.pipeline;
+    if (cmd.bindGroups && cmd.bindGroups !== lastBindGroupsSource) {
+      for (let i = 0; i < cmd.bindGroups.length; i++) {
+        const bg = cmd.bindGroups[i];
+        if (bg && bg !== lastBindGroups[i]) {
+          pass.setBindGroup(i, bg);
+          lastBindGroups[i] = bg;
+        }
+      }
+      lastBindGroupsSource = cmd.bindGroups;
+    }
+    const w = cmd.workgroups;
+    if (w !== lastWorkgroupsSource) {
+      const obj = w;
+      lastX = Array.isArray(w) ? w[0] ?? 0 : obj.x;
+      lastY = Array.isArray(w) ? w[1] ?? 1 : obj.y ?? 1;
+      lastZ = Array.isArray(w) ? w[2] ?? 1 : obj.z ?? 1;
+      lastWorkgroupsSource = w;
+    }
+    const x = lastX;
+    const y = lastY;
+    const z = lastZ;
+    if (x === 0 || y === 0 || z === 0) continue;
+    if (cmd.label) pass.pushDebugGroup(cmd.label);
+    pass.dispatchWorkgroups(x, y, z);
+    if (cmd.label) pass.popDebugGroup();
+  }
+  pass.end();
+};
+
+// typescript/compute/workgroups.ts
+var makeWorkgroupSize = (x, y = 1, z = 1) => {
+  assert(isPositiveInt(x), `workgroupSize.x must be a positive integer (got ${x})`);
+  assert(isPositiveInt(y), `workgroupSize.y must be a positive integer (got ${y})`);
+  assert(isPositiveInt(z), `workgroupSize.z must be a positive integer (got ${z})`);
+  return [x, y, z];
+};
+var makeWorkgroupCounts = (x, y = 1, z = 1) => {
+  assert(isNonNegativeInt(x), `workgroups.x must be an integer >= 0 (got ${x})`);
+  assert(isNonNegativeInt(y), `workgroups.y must be an integer >= 0 (got ${y})`);
+  assert(isNonNegativeInt(z), `workgroups.z must be an integer >= 0 (got ${z})`);
+  return [x, y, z];
+};
+var workgroups1D = (invocations, workgroupSizeX) => {
+  assert(isNonNegativeInt(invocations), `invocations must be an integer >= 0 (got ${invocations})`);
+  assert(isPositiveInt(workgroupSizeX), `workgroupSizeX must be a positive integer (got ${workgroupSizeX})`);
+  if (invocations === 0) return [0, 1, 1];
+  const x = ceilDiv(invocations, workgroupSizeX);
+  return [x, 1, 1];
+};
+var workgroups2D = (width, height, workgroupSizeX, workgroupSizeY) => {
+  assert(isNonNegativeInt(width) && isNonNegativeInt(height), `width/height must be integers >= 0 (got ${width}x${height})`);
+  assert(isPositiveInt(workgroupSizeX), `workgroupSizeX must be a positive integer (got ${workgroupSizeX})`);
+  assert(isPositiveInt(workgroupSizeY), `workgroupSizeY must be a positive integer (got ${workgroupSizeY})`);
+  if (width === 0 || height === 0) return [0, 1, 1];
+  const x = ceilDiv(width, workgroupSizeX);
+  const y = ceilDiv(height, workgroupSizeY);
+  return [x, y, 1];
+};
+var workgroups3D = (width, height, depth, workgroupSizeX, workgroupSizeY, workgroupSizeZ) => {
+  assert(isNonNegativeInt(width) && isNonNegativeInt(height) && isNonNegativeInt(depth), `width/height/depth must be integers >= 0 (got ${width}x${height}x${depth})`);
+  assert(isPositiveInt(workgroupSizeX), `workgroupSizeX must be a positive integer (got ${workgroupSizeX})`);
+  assert(isPositiveInt(workgroupSizeY), `workgroupSizeY must be a positive integer (got ${workgroupSizeY})`);
+  assert(isPositiveInt(workgroupSizeZ), `workgroupSizeZ must be a positive integer (got ${workgroupSizeZ})`);
+  if (width === 0 || height === 0 || depth === 0) return [0, 1, 1];
+  const x = ceilDiv(width, workgroupSizeX);
+  const y = ceilDiv(height, workgroupSizeY);
+  const z = ceilDiv(depth, workgroupSizeZ);
+  return [x, y, z];
+};
+var workgroupExtent = (extent2, name) => {
+  if (typeof extent2 === "number") return [extent2];
+  assert(Array.isArray(extent2) && extent2.length >= 1 && extent2.length <= 3, `${name} must be a number or an array of 1 to 3 numbers`);
+  return extent2;
+};
+var workgroupsFolded = (size, workgroupSize, maxWorkgroupsPerDimension = 65535) => {
+  const sizes = workgroupExtent(size, "size");
+  const workgroupSizes = workgroupExtent(workgroupSize, "workgroupSize");
+  const rank = sizes.length;
+  assert(workgroupSizes.length === rank, `size and workgroupSize must have the same rank (got ${rank} and ${workgroupSizes.length})`);
+  const groups = [1, 1, 1];
+  for (let i = 0; i < rank; i++) {
+    const axis = "xyz"[i];
+    assert(isNonNegativeInt(sizes[i]), `size.${axis} must be an integer >= 0 (got ${sizes[i]})`);
+    assert(isPositiveInt(workgroupSizes[i]), `workgroupSize.${axis} must be a positive integer (got ${workgroupSizes[i]})`);
+    groups[i] = ceilDiv(sizes[i], workgroupSizes[i]);
+  }
+  assert(isPositiveInt(maxWorkgroupsPerDimension), `maxWorkgroupsPerDimension must be a positive integer (got ${maxWorkgroupsPerDimension})`);
+  const gx = groups[0], gy = groups[1], gz = groups[2];
+  if (gx === 0 || gy === 0 || gz === 0) return [0, 1, 1];
+  const extent2 = sizes.join("x"), max = maxWorkgroupsPerDimension;
+  for (let i = 0; i < rank; i++) assert(groups[i] * workgroupSizes[i] <= 2 ** 32, `${extent2} invocations in ${gx}x${gy}x${gz} logical workgroups of ${workgroupSizes.join("x")} exceed 32-bit invocation indexing`);
+  if (rank === 3) assert(gx * gy < 2 ** 32, `${extent2} invocations need ${gx}x${gy} workgroups per z-slice, which exceed 32-bit workgroup indexing`);
+  const total = gx * gy * gz;
+  assert(total <= 2 ** 32, `${extent2} invocations need ${total} workgroups, which exceed 32-bit workgroup indexing`);
+  let x = gx, y = gy, z = gz;
+  if (gx > max || gy > max || gz > max) {
+    y = ceilDiv(total, max);
+    if (y <= max) {
+      x = ceilDiv(total, y);
+      z = 1;
+    } else {
+      z = ceilDiv(total, max * max);
+      assert(z <= max, `${extent2} invocations need ${total} workgroups, which exceeds device.limits.maxComputeWorkgroupsPerDimension (${max}) cubed`);
+      const rem = ceilDiv(total, z);
+      y = ceilDiv(rem, max);
+      x = ceilDiv(rem, y);
+    }
+  }
+  if (rank === 1) assert(x * y * z * workgroupSizes[0] <= 2 ** 32, `${extent2} invocations in ${x}x${y}x${z} workgroups of ${workgroupSizes[0]} exceed 32-bit invocation indexing`);
+  assert(x * y * z <= 2 ** 32, `${extent2} invocations in ${x}x${y}x${z} workgroups exceed 32-bit workgroup indexing`);
+  return [x, y, z];
+};
+
+// typescript/compute/scratch.ts
+var LABEL_PREFIX = "compute:scratch";
+var FIRST_BLOCK_BYTES = 4096;
+var MAX_GROWN_BLOCK_BYTES = 65536;
+var MAX_POW2_CLASS_BYTES = 1048576;
+var nextPow2 = (n) => {
+  let p = 1;
+  while (p < n) p *= 2;
+  return p;
+};
+var sizeClass = (n) => {
+  const p = nextPow2(n);
+  return p <= MAX_POW2_CLASS_BYTES ? p : alignTo(n, p / 16);
+};
+var emptyChain = () => ({ blocks: [], index: 0, offset: 0, last: null });
+var MAX_REUSED_PARAM_BYTES = 256;
+var viewBytes = (data) => data instanceof ArrayBuffer ? new Uint8Array(data) : new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+var sameBytes = (a, b) => {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+};
+var ScratchAllocator = class {
+  device;
+  queue;
+  maxRetainedBytes;
+  paramAlignment;
+  free = /* @__PURE__ */ new Map();
+  leased = [];
+  chain = emptyChain();
+  encoderChains = /* @__PURE__ */ new WeakMap();
+  freeUnmarkedBytes = 0;
+  chainBytes = 0;
+  tick = 0;
+  constructor(device, queue, desc = {}) {
+    const maxRetainedBytes = desc.maxRetainedBytes ?? 67108864;
+    assert(Number.isSafeInteger(maxRetainedBytes) && maxRetainedBytes >= 0, `scratch.maxRetainedBytes must be a safe integer >= 0 (got ${maxRetainedBytes})`);
+    this.device = device;
+    this.queue = queue;
+    this.maxRetainedBytes = maxRetainedBytes;
+    this.paramAlignment = Math.max(device.limits.minStorageBufferOffsetAlignment, device.limits.minUniformBufferOffsetAlignment);
+  }
+  acquire(byteLength, label) {
+    assert(Number.isInteger(byteLength) && byteLength >= 0, `ScratchAllocator.acquire: byteLength must be an integer >= 0 (got ${byteLength})`);
+    const aligned = Math.max(256, alignTo(byteLength, 4));
+    const limit = this.device.limits.maxBufferSize;
+    assert(aligned <= limit, `${label ?? "ScratchAllocator.acquire"}: a ${aligned}-byte scratch buffer exceeds device.limits.maxBufferSize (${limit}); request larger maxStorageBufferBindingSize and maxBufferSize limits through the renderer's device descriptor`);
+    const rounded = sizeClass(aligned);
+    const size = rounded <= limit ? rounded : aligned;
+    let lease = this.free.get(size)?.pop();
+    if (lease) {
+      if (!lease.marked) this.freeUnmarkedBytes -= size;
+    } else lease = { buffer: this.device.createBuffer({ label: `${LABEL_PREFIX}:${label ?? size}`, size, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST }), size, marked: false, tick: 0 };
+    this.leased.push(lease);
+    return lease.buffer;
+  }
+  params(data, encoder) {
+    const size = data.byteLength;
+    assert(size >= 4 && size % 4 === 0, `ScratchAllocator.params: byteLength must be a positive multiple of 4 (got ${size})`);
+    let chain = this.chain;
+    let bytes = null;
+    if (encoder) {
+      chain = this.encoderChains.get(encoder) ?? emptyChain();
+      this.encoderChains.set(encoder, chain);
+      if (size <= MAX_REUSED_PARAM_BYTES) {
+        bytes = viewBytes(data);
+        if (chain.last && sameBytes(chain.last.bytes, bytes)) return chain.last.params;
+      }
+    }
+    let block = chain.blocks[chain.index];
+    let offset = alignTo(chain.offset, this.paramAlignment);
+    while (block && offset + size > block.size) {
+      block = chain.blocks[++chain.index];
+      offset = 0;
+    }
+    if (!block) {
+      const previous = chain.blocks[chain.blocks.length - 1];
+      const grown = Math.max(previous ? Math.min(2 * previous.size, MAX_GROWN_BLOCK_BYTES) : FIRST_BLOCK_BYTES, sizeClass(size));
+      const limit = this.device.limits.maxBufferSize;
+      assert(size <= limit, `ScratchAllocator.params: a ${size}-byte parameter block exceeds device.limits.maxBufferSize (${limit}); request larger maxStorageBufferBindingSize and maxBufferSize limits through the renderer's device descriptor`);
+      const blockSize = grown <= limit ? grown : size;
+      block = { buffer: this.device.createBuffer({ label: `${LABEL_PREFIX}:params${encoder ? ":encoder" : ""}`, size: blockSize, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST }), size: blockSize, tick: 0 };
+      chain.blocks.push(block);
+      chain.index = chain.blocks.length - 1;
+      if (!encoder) this.chainBytes += blockSize;
+    }
+    block.tick = this.tick;
+    chain.offset = offset + size;
+    this.queue.writeBuffer(block.buffer, offset, data);
+    const params = { buffer: block.buffer, offset, size };
+    if (bytes) chain.last = { params, bytes: bytes.slice() };
+    return params;
+  }
+  reset(encoder) {
+    for (const lease of this.leased) {
+      if (encoder) lease.marked = true;
+      else if (!lease.marked) this.freeUnmarkedBytes += lease.size;
+      lease.tick = this.tick;
+      let list = this.free.get(lease.size);
+      if (!list) {
+        list = [];
+        this.free.set(lease.size, list);
+      }
+      list.push(lease);
+    }
+    this.leased.length = 0;
+    this.chain.index = 0;
+    this.chain.offset = 0;
+    this.tick++;
+    if (this.freeUnmarkedBytes + this.chainBytes > this.maxRetainedBytes) this.trim();
+  }
+  trim() {
+    const idle = [...this.chain.blocks];
+    for (const list of this.free.values()) for (const lease of list) if (!lease.marked) idle.push(lease);
+    idle.sort((a, b) => a.tick - b.tick);
+    const dropped = /* @__PURE__ */ new Set();
+    for (const item of idle) {
+      if (this.freeUnmarkedBytes + this.chainBytes <= this.maxRetainedBytes) break;
+      item.buffer.destroy();
+      dropped.add(item);
+      if ("marked" in item) this.freeUnmarkedBytes -= item.size;
+      else this.chainBytes -= item.size;
+    }
+    this.chain.blocks = this.chain.blocks.filter((block) => !dropped.has(block));
+    for (const [size, list] of this.free) {
+      const kept = list.filter((lease) => !dropped.has(lease));
+      if (kept.length > 0) this.free.set(size, kept);
+      else this.free.delete(size);
+    }
+  }
+  destroy() {
+    for (const list of this.free.values()) for (const lease of list) if (!lease.marked) lease.buffer.destroy();
+    for (const block of this.chain.blocks) block.buffer.destroy();
+    this.free.clear();
+    this.leased.length = 0;
+    this.chain = emptyChain();
+    this.encoderChains = /* @__PURE__ */ new WeakMap();
+    this.freeUnmarkedBytes = 0;
+    this.chainBytes = 0;
+  }
+};
+
+// wgsl/compute/ndarray.wgsl
+var ndarray_default = "override SRC_DTYPE: u32 = 6u; override DST_DTYPE: u32 = 6u; override OPERATION: u32 = 0u; override PAD_MODE: u32 = 0u; override OVERFLOW: u32 = 1u; override ROUNDING: u32 = 0u; override RESIZE_METHOD: u32 = 1u; override RESIZE_LEVELS: u32 = 2u; @group(0) @binding(0) var<storage, read> src: array<u32>; @group(0) @binding(1) var<storage, read_write> dst: array<u32>; @group(0) @binding(2) var<storage, read> params: array<u32>; const P_COUNT: u32 = 0u; const P_NDIM: u32 = 1u; const P_NUMEL: u32 = 2u; const P_SRC_OFFSET: u32 = 3u; const P_DST_OFFSET: u32 = 4u; const P_VALUE_LO: u32 = 5u; const P_VALUE_HI: u32 = 6u; const P_LEVEL_COUNT: u32 = 9u; const P_VALUE_2: u32 = 12u; const P_VALUE_3: u32 = 13u; const P_SHAPE: u32 = 16u; const P_SRC_STRIDE: u32 = 24u; const P_DST_STRIDE: u32 = 32u; const P_SRC_SHAPE: u32 = 40u; const P_BEFORE: u32 = 48u; const P_LEVEL_DIM: u32 = 56u; const P_LEVEL_TABLE: u32 = 64u; fn dtype_size(code: u32) -> u32 { if (code <= 1u) { return 1u; } if (code <= 3u) { return 2u; } if (code <= 6u) { return 4u; } if (code <= 8u) { return 8u; } return 16u; } fn dtype_mask(code: u32) -> u32 { if (code <= 1u) { return 0xFFu; } if (code <= 3u) { return 0xFFFFu; } return 0xFFFFFFFFu; } fn dtype_signed(code: u32) -> bool { return code == 0u || code == 2u || code == 4u; } fn invocation_index(wid: vec3<u32>, nwg: vec3<u32>, lid: u32) -> u32 { return (wid.y * nwg.x + wid.x) * 256u + lid; } fn load_bits(addr: u32) -> vec4<u32> { let size = dtype_size(SRC_DTYPE); let i = addr >> 2u; let word = src[i]; if (size == 1u) { return vec4<u32>((word >> ((addr & 3u) * 8u)) & 0xFFu, 0u, 0u, 0u); } if (size == 2u) { return vec4<u32>((word >> ((addr & 2u) * 8u)) & 0xFFFFu, 0u, 0u, 0u); } if (size == 4u) { return vec4<u32>(word, 0u, 0u, 0u); } if (size == 8u) { return vec4<u32>(word, src[i + 1u], 0u, 0u); } return vec4<u32>(word, src[i + 1u], src[i + 2u], src[i + 3u]); } fn int_pattern(bits: u32) -> u32 { if (SRC_DTYPE == 0u) { return bitcast<u32>(bitcast<i32>(bits << 24u) >> 24u); } if (SRC_DTYPE == 2u) { return bitcast<u32>(bitcast<i32>(bits << 16u) >> 16u); } return bits; } fn u32_to_f32_bits(m: u32) -> u32 { if (m < 0x1000000u) { return bitcast<u32>(f32(m)); } let p = firstLeadingBit(m); let shift = p - 23u; var mant = m >> shift; let rem = m & ((1u << shift) - 1u); let half = 1u << (shift - 1u); if (rem > half || (rem == half && (mant & 1u) == 1u)) { mant = mant + 1u; } return ((p + 127u) << 23u) + (mant - 0x800000u); } fn int_to_f32_bits(pattern: u32, signed: bool) -> u32 { if (signed && bitcast<i32>(pattern) < 0) { return 0x80000000u | u32_to_f32_bits(0u - pattern); } return u32_to_f32_bits(pattern); } fn f32_to_f64_bits(b: u32) -> vec2<u32> { let sign = b & 0x80000000u; let e = (b >> 23u) & 0xFFu; let m = b & 0x7FFFFFu; if (e == 0xFFu) { let quiet = select(0u, 0x80000u, m != 0u); return vec2<u32>(m << 29u, sign | 0x7FF00000u | quiet | (m >> 3u)); } if (e == 0u) { if (m == 0u) { return vec2<u32>(0u, sign); } let k = 23u - firstLeadingBit(m); let mn = (m << k) & 0x7FFFFFu; return vec2<u32>(mn << 29u, sign | ((897u - k) << 20u) | (mn >> 3u)); } return vec2<u32>(m << 29u, sign | ((e + 896u) << 20u) | (m >> 3u)); } fn f64_to_f32_bits(lo: u32, hi: u32) -> u32 { let sign = hi & 0x80000000u; let e = (hi >> 20u) & 0x7FFu; let mhi = hi & 0xFFFFFu; if (e == 0x7FFu) { if ((mhi | lo) == 0u) { return sign | 0x7F800000u; } return sign | 0x7FC00000u | (mhi << 3u) | (lo >> 29u); } if (e >= 1151u) { return sign | 0x7F800000u; } if (e >= 897u) { let m23 = (mhi << 3u) | (lo >> 29u); let rem = lo & 0x1FFFFFFFu; var bits = ((e - 896u) << 23u) | m23; if (rem > 0x10000000u || (rem == 0x10000000u && (m23 & 1u) == 1u)) { bits = bits + 1u; } return sign | bits; } if (e == 0u) { return sign; } let s = 926u - e; if (s > 54u) { return sign; } let mh = mhi | 0x100000u; var q = 0u; var rem_hi = 0u; var rem_lo = 0u; var half_hi = 0u; var half_lo = 0u; if (s >= 32u) { let t = s - 32u; q = mh >> t; rem_hi = mh & ((1u << t) - 1u); rem_lo = lo; if (t == 0u) { half_lo = 0x80000000u; } else { half_hi = 1u << (t - 1u); } } else { q = (mh << (32u - s)) | (lo >> s); rem_lo = lo & ((1u << s) - 1u); half_lo = 1u << (s - 1u); } let above = rem_hi > half_hi || (rem_hi == half_hi && rem_lo > half_lo); let tie = rem_hi == half_hi && rem_lo == half_lo; if (above || (tie && (q & 1u) == 1u)) { q = q + 1u; } return sign | q; } fn integral_f32_wrap_bits(r: f32) -> u32 { if (abs(r) < 2147483648.0) { return bitcast<u32>(i32(r)); } let b = bitcast<u32>(r); let shift = ((b >> 23u) & 0xFFu) - 150u; var mag = 0u; if (shift < 32u) { mag = ((b & 0x7FFFFFu) | 0x800000u) << shift; } if ((b >> 31u) == 1u) { mag = 0u - mag; } return mag; } fn f32_to_int_bits(b: u32) -> u32 { let mag = b & 0x7FFFFFFFu; if (mag > 0x7F800000u) { return 0u; } let negative = (b >> 31u) == 1u; if (mag == 0x7F800000u) { if (OVERFLOW == 0u) { return 0u; } if (DST_DTYPE == 0u) { return select(0x7Fu, 0x80u, negative); } if (DST_DTYPE == 1u) { return select(0xFFu, 0u, negative); } if (DST_DTYPE == 2u) { return select(0x7FFFu, 0x8000u, negative); } if (DST_DTYPE == 3u) { return select(0xFFFFu, 0u, negative); } if (DST_DTYPE == 4u) { return select(0x7FFFFFFFu, 0x80000000u, negative); } return select(0xFFFFFFFFu, 0u, negative); } let f = bitcast<f32>(b); var r = trunc(f); if (ROUNDING == 1u) { r = round(f); } if (OVERFLOW == 0u) { return integral_f32_wrap_bits(r) & dtype_mask(DST_DTYPE); } if (DST_DTYPE == 0u) { return bitcast<u32>(i32(clamp(r, -128.0, 127.0))) & 0xFFu; } if (DST_DTYPE == 1u) { return u32(clamp(r, 0.0, 255.0)); } if (DST_DTYPE == 2u) { return bitcast<u32>(i32(clamp(r, -32768.0, 32767.0))) & 0xFFFFu; } if (DST_DTYPE == 3u) { return u32(clamp(r, 0.0, 65535.0)); } if (DST_DTYPE == 4u) { if (r >= 2147483648.0) { return 0x7FFFFFFFu; } if (r < -2147483648.0) { return 0x80000000u; } return bitcast<u32>(i32(r)); } if (r >= 4294967296.0) { return 0xFFFFFFFFu; } if (r <= 0.0) { return 0u; } return u32(r); } fn int_to_int_bits(pattern: u32) -> u32 { let mask = dtype_mask(DST_DTYPE); if (OVERFLOW == 0u) { return pattern & mask; } var hi = mask; var lo_signed = 0; if (dtype_signed(DST_DTYPE)) { hi = mask >> 1u; lo_signed = -bitcast<i32>(hi) - 1; } if (dtype_signed(SRC_DTYPE) && bitcast<i32>(pattern) < 0) { if (!dtype_signed(DST_DTYPE)) { return 0u; } return bitcast<u32>(max(bitcast<i32>(pattern), lo_signed)) & mask; } return min(pattern, hi); } fn real_to_f32_bits(bits: vec4<u32>) -> u32 { if (SRC_DTYPE == 6u) { return bits.x; } if (SRC_DTYPE == 7u) { return f64_to_f32_bits(bits.x, bits.y); } return int_to_f32_bits(int_pattern(bits.x), dtype_signed(SRC_DTYPE)); } fn convert_bits(bits: vec4<u32>) -> vec4<u32> { if (SRC_DTYPE == DST_DTYPE) { return bits; } if (DST_DTYPE == 8u) { if (SRC_DTYPE == 9u) { return vec4<u32>(f64_to_f32_bits(bits.x, bits.y), f64_to_f32_bits(bits.z, bits.w), 0u, 0u); } return vec4<u32>(real_to_f32_bits(bits), 0u, 0u, 0u); } if (DST_DTYPE == 9u) { if (SRC_DTYPE == 8u) { return vec4<u32>(f32_to_f64_bits(bits.x), f32_to_f64_bits(bits.y)); } if (SRC_DTYPE == 7u) { return vec4<u32>(bits.x, bits.y, 0u, 0u); } return vec4<u32>(f32_to_f64_bits(bits.x), 0u, 0u); } if (DST_DTYPE == 7u) { return vec4<u32>(f32_to_f64_bits(bits.x), 0u, 0u); } if (SRC_DTYPE == 7u) { return vec4<u32>(f64_to_f32_bits(bits.x, bits.y), 0u, 0u, 0u); } if (DST_DTYPE == 6u) { return vec4<u32>(int_to_f32_bits(int_pattern(bits.x), dtype_signed(SRC_DTYPE)), 0u, 0u, 0u); } if (SRC_DTYPE == 6u) { return vec4<u32>(f32_to_int_bits(bits.x), 0u, 0u, 0u); } return vec4<u32>(int_to_int_bits(int_pattern(bits.x)), 0u, 0u, 0u); } fn load_f32(addr: u32) -> f32 { let bits = load_bits(addr).x; if (SRC_DTYPE == 6u) { return bitcast<f32>(bits); } return bitcast<f32>(int_to_f32_bits(int_pattern(bits), dtype_signed(SRC_DTYPE))); } fn encode_f32(y: f32) -> vec4<u32> { if (DST_DTYPE == 6u) { return vec4<u32>(bitcast<u32>(y), 0u, 0u, 0u); } return vec4<u32>(f32_to_int_bits(bitcast<u32>(y)), 0u, 0u, 0u); } fn mod_floor(i: i32, p: u32) -> u32 { if (i >= 0) { return u32(i) % p; } let r = u32(-i) % p; return select(p - r, 0u, r == 0u); } fn pad_index(i: i32, n: u32) -> i32 { if (i >= 0 && u32(i) < n) { return i; } if (PAD_MODE == 0u) { return -1; } if (PAD_MODE == 1u) { return select(i32(n - 1u), 0, i < 0); } if (PAD_MODE == 4u) { return i32(mod_floor(i, n)); } if (PAD_MODE == 3u) { let p = 2u * n; let j = mod_floor(i, p); return i32(select(p - 1u - j, j, j < n)); } if (n == 1u) { return 0; } let p = 2u * n - 2u; let j = mod_floor(i, p); return i32(select(p - j, j, j < n)); } struct Walk { src_addr: u32, dst_addr: u32, constant: bool, } fn walk(e: u32) -> Walk { let ndim = params[P_NDIM]; var w = Walk(params[P_SRC_OFFSET], params[P_DST_OFFSET], false); var rem = e; for (var k = 0u; k < ndim; k = k + 1u) { let d = ndim - 1u - k; let n = params[P_SHAPE + d]; let c = rem % n; rem = rem / n; var s = c; if (OPERATION == 1u) { let mapped = pad_index(i32(c) - i32(params[P_BEFORE + d]), params[P_SRC_SHAPE + d]); if (mapped < 0) { w.constant = true; } else { s = u32(mapped); } } w.src_addr = w.src_addr + s * params[P_SRC_STRIDE + d]; w.dst_addr = w.dst_addr + c * params[P_DST_STRIDE + d]; } return w; } fn gather_value(w: Walk) -> vec4<u32> { if (OPERATION == 1u && w.constant) { return vec4<u32>(params[P_VALUE_LO], params[P_VALUE_HI], params[P_VALUE_2], params[P_VALUE_3]); } return convert_bits(load_bits(w.src_addr)); } struct ResizeLevel { index: u32, weight: u32, taps: u32, stride: u32, } fn resize_constant() -> vec2<f32> { return vec2<f32>(bitcast<f32>(params[P_VALUE_LO]), bitcast<f32>(params[P_VALUE_HI])); } fn resize_level(l: u32, o: u32) -> ResizeLevel { let dim = params[P_LEVEL_DIM + l]; let table = params[P_LEVEL_TABLE + l]; let n = params[P_SHAPE + dim]; let start = params[table + o]; let index = table + n + 1u; return ResizeLevel(index + start, index + params[table + n] + start, params[table + o + 1u] - start, params[P_SRC_STRIDE + dim]); } fn resize_tap(v: ResizeLevel, j: u32) -> i32 { return bitcast<i32>(params[v.index + j]); } fn resize_weight(v: ResizeLevel, j: u32) -> f32 { return bitcast<f32>(params[v.weight + j]); } fn resize_sample(v: ResizeLevel, base: u32, j: u32) -> vec2<f32> { let k = resize_tap(v, j); if (k < 0) { return resize_constant(); } let addr = base + u32(k) * v.stride; if (SRC_DTYPE == 8u) { let i = addr >> 2u; return vec2<f32>(bitcast<f32>(src[i]), bitcast<f32>(src[i + 1u])); } return vec2<f32>(load_f32(addr), 0.0); } fn resize_leaf(v: ResizeLevel, base: u32) -> vec2<f32> { let first = resize_sample(v, base, 0u); if (v.taps == 1u) { return first; } var acc = first * resize_weight(v, 0u); for (var j = 1u; j < v.taps; j = j + 1u) { acc = acc + resize_sample(v, base, j) * resize_weight(v, j); } return acc; } fn resize_encode(acc: vec2<f32>) -> vec4<u32> { if (DST_DTYPE == 8u) { return vec4<u32>(bitcast<u32>(acc.x), select(bitcast<u32>(acc.y), 0u, SRC_DTYPE != 8u), 0u, 0u); } return encode_f32(acc.x); } fn resize_nearest_constant() -> vec4<u32> { return vec4<u32>(params[P_VALUE_LO], params[P_VALUE_HI], params[P_VALUE_2], params[P_VALUE_3]); } fn resize_mid(v: ResizeLevel, leaf: ResizeLevel, base: u32) -> vec2<f32> { var k = resize_tap(v, 0u); var first = resize_constant(); if (k >= 0) { first = resize_leaf(leaf, base + u32(k) * v.stride); } if (v.taps == 1u) { return first; } var acc = first * resize_weight(v, 0u); for (var j = 1u; j < v.taps; j = j + 1u) { k = resize_tap(v, j); var term = resize_constant(); if (k >= 0) { term = resize_leaf(leaf, base + u32(k) * v.stride); } acc = acc + term * resize_weight(v, j); } return acc; } fn resize_top(v: ResizeLevel, mid: ResizeLevel, leaf: ResizeLevel, base: u32) -> vec2<f32> { var k = resize_tap(v, 0u); var first = resize_constant(); if (k >= 0) { first = resize_mid(mid, leaf, base + u32(k) * v.stride); } if (v.taps == 1u) { return first; } var acc = first * resize_weight(v, 0u); for (var j = 1u; j < v.taps; j = j + 1u) { k = resize_tap(v, j); var term = resize_constant(); if (k >= 0) { term = resize_mid(mid, leaf, base + u32(k) * v.stride); } acc = acc + term * resize_weight(v, j); } return acc; } fn resize_value(e: u32) -> vec4<u32> { let ndim = params[P_NDIM]; let d0 = params[P_LEVEL_DIM]; let d1 = params[P_LEVEL_DIM + 1u]; let d2 = params[P_LEVEL_DIM + 2u]; var base = params[P_SRC_OFFSET]; var o0 = 0u; var o1 = 0u; var o2 = 0u; var rem = e; for (var k = 0u; k < ndim; k = k + 1u) { let d = ndim - 1u - k; let n = params[P_SHAPE + d]; let c = rem % n; rem = rem / n; if (d == d0) { o0 = c; } else if (RESIZE_LEVELS >= 2u && d == d1) { o1 = c; } else if (RESIZE_LEVELS >= 3u && d == d2) { o2 = c; } else { base = base + c * params[P_SRC_STRIDE + d]; } } let v0 = resize_level(0u, o0); if (RESIZE_METHOD == 0u) { var addr = base; var k = resize_tap(v0, 0u); if (k < 0) { return resize_nearest_constant(); } addr = addr + u32(k) * v0.stride; if (RESIZE_LEVELS >= 2u) { let v1 = resize_level(1u, o1); k = resize_tap(v1, 0u); if (k < 0) { return resize_nearest_constant(); } addr = addr + u32(k) * v1.stride; } if (RESIZE_LEVELS >= 3u) { let v2 = resize_level(2u, o2); k = resize_tap(v2, 0u); if (k < 0) { return resize_nearest_constant(); } addr = addr + u32(k) * v2.stride; } return convert_bits(load_bits(addr)); } if (RESIZE_LEVELS == 1u) { return resize_encode(resize_leaf(v0, base)); } let v1 = resize_level(1u, o1); if (RESIZE_LEVELS == 2u) { return resize_encode(resize_mid(v0, v1, base)); } return resize_encode(resize_top(v0, v1, resize_level(2u, o2), base)); } fn store_element(addr: u32, bits: vec4<u32>) { let i = addr >> 2u; let words = dtype_size(DST_DTYPE) >> 2u; dst[i] = bits.x; if (words >= 2u) { dst[i + 1u] = bits.y; } if (words == 4u) { dst[i + 2u] = bits.z; dst[i + 3u] = bits.w; } } fn word_start(i: u32) -> vec3<u32> { let start = params[P_DST_OFFSET]; let word_addr = ((start >> 2u) + i) << 2u; return vec3<u32>(word_addr, start, start + params[P_NUMEL] * dtype_size(DST_DTYPE)); } fn word_base(r: vec3<u32>) -> u32 { if (r.x < r.y || r.x + 4u > r.z) { return dst[r.x >> 2u]; } return 0u; } fn word_merge(out: u32, lane: u32, bits: u32) -> u32 { let mask = dtype_mask(DST_DTYPE); let shift = lane * 8u; return (out & ~(mask << shift)) | ((bits & mask) << shift); } fn store_word(i: u32) { let size = dtype_size(DST_DTYPE); let r = word_start(i); var out = word_base(r); for (var lane = 0u; lane < 4u; lane = lane + size) { let addr = r.x + lane; if (addr < r.y || addr >= r.z) { continue; } let e = (addr - r.y) / size; var bits = 0u; if (OPERATION == 3u) { bits = resize_value(e).x; } else { bits = gather_value(walk(e)).x; } out = word_merge(out, lane, bits); } dst[r.x >> 2u] = out; } @compute @workgroup_size(256) fn gather( @builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>, @builtin(local_invocation_index) lid: u32, ) { let i = invocation_index(wid, nwg, lid); if (i >= params[P_COUNT]) { return; } if (dtype_size(DST_DTYPE) < 4u) { store_word(i); return; } let w = walk(i); store_element(w.dst_addr, gather_value(w)); } @compute @workgroup_size(256) fn resize( @builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>, @builtin(local_invocation_index) lid: u32, ) { let i = invocation_index(wid, nwg, lid); if (i >= params[P_COUNT]) { return; } if (dtype_size(DST_DTYPE) < 4u) { store_word(i); return; } store_element(params[P_DST_OFFSET] + i * dtype_size(DST_DTYPE), resize_value(i)); }";
+
+// wgsl/compute/ndarray-reduce.wgsl
+var ndarray_reduce_default = "override REDUCE_OP: u32 = 0u; override REDUCE_OMIT: u32 = 0u; override REDUCE_WRITE: u32 = 0u; override REDUCE_OUTPUT: u32 = 6u; const R_OUTPUTS: u32 = 0u; const R_CHUNKS: u32 = 1u; const R_CHUNK: u32 = 2u; const R_COUNT: u32 = 3u; const R_SRC_OFFSET: u32 = 4u; const R_DST_OFFSET: u32 = 5u; const R_KEPT: u32 = 6u; const R_REDUCED: u32 = 7u; const R_STATE_SRC: u32 = 8u; const R_STATE_DST: u32 = 9u; const R_MEAN: u32 = 10u; const R_DDOF_HI: u32 = 11u; const R_DDOF_LO: u32 = 12u; const R_SWAP: u32 = 13u; const R_SELECT: u32 = 14u; const R_ZERO: u32 = 15u; const R_BASE: u32 = 40u; const R_WALK_COUNT: u32 = 41u; const R_WALK_STEP: u32 = 42u; const NAN_32: u32 = 0x7FC00000u; const NEG_ZERO_32: u32 = 0x80000000u; const POS_ONE_32: u32 = 0x3F800000u; const NAN_HI_64: u32 = 0x7FF80000u; struct State { a: vec4<u32>, e: u32, } var<workgroup> share: array<State, 256>; var<private> nan_word: u32 = NAN_32; fn nan_f32() -> f32 { return bitcast<f32>(nan_word); } var<private> opaque_zero: u32 = 0u; fn opaque(x: f32) -> f32 { return bitcast<f32>(bitcast<u32>(x) ^ opaque_zero); } fn reduce_float_source() -> bool { return SRC_DTYPE == 6u || SRC_DTYPE == 8u; } fn reduce_complex_source() -> bool { return SRC_DTYPE == 8u; } fn reduce_ordered() -> bool { return REDUCE_OP >= 5u; } fn reduce_centered() -> bool { return REDUCE_OP == 3u || REDUCE_OP == 4u; } fn reduce_float_state() -> bool { return reduce_centered() || ((REDUCE_OP == 0u || REDUCE_OP == 2u) && reduce_float_source()); } fn reduce_counted() -> bool { return REDUCE_OP == 7u || REDUCE_OP == 8u || (REDUCE_OP == 1u && SRC_DTYPE == 8u) || (REDUCE_OMIT == 1u && reduce_float_state()); } fn reduce_two_values() -> bool { return REDUCE_OP == 9u || (reduce_float_state() && reduce_complex_source()); } fn reduce_state_words() -> u32 { return 2u + select(0u, 2u, reduce_two_values()) + select(0u, 1u, reduce_counted()); } fn nonfinite_bits(b: u32) -> bool { return (b & 0x7F800000u) == 0x7F800000u; } fn nan_bits(b: u32) -> bool { return (b & 0x7FFFFFFFu) > 0x7F800000u; } fn f64_nan_bits(bits: vec2<u32>) -> bool { let hi = bits.y & 0x7FFFFFFFu; return hi > 0x7FF00000u || (hi == 0x7FF00000u && bits.x != 0u); } fn special_sum_bits(a: u32, b: u32) -> u32 { if (nan_bits(a) || nan_bits(b)) { return NAN_32; } if (nonfinite_bits(a) && nonfinite_bits(b) && a != b) { return NAN_32; } return select(b, a, nonfinite_bits(a)); } fn ff_finish(s: f32, l: f32) -> vec2<f32> { if (l == 0.0) { return vec2<f32>(s, 0.0); } let h = opaque(s + l); return vec2<f32>(h, l - opaque(h - s)); } fn ff_add_value(a: vec2<f32>, x: f32) -> vec2<f32> { let ab = bitcast<u32>(a.x); let xb = bitcast<u32>(x); if (nonfinite_bits(ab) || nonfinite_bits(xb)) { return vec2<f32>(bitcast<f32>(special_sum_bits(ab, xb)), 0.0); } let s = opaque(a.x + x); if (nonfinite_bits(bitcast<u32>(s))) { return vec2<f32>(s, 0.0); } let bb = opaque(s - a.x); let e = opaque(opaque(a.x - opaque(s - bb)) + opaque(x - bb)); return ff_finish(s, a.y + e); } fn ff_add(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> { let ab = bitcast<u32>(a.x); let bb0 = bitcast<u32>(b.x); if (nonfinite_bits(ab) || nonfinite_bits(bb0)) { return vec2<f32>(bitcast<f32>(special_sum_bits(ab, bb0)), 0.0); } let s = opaque(a.x + b.x); if (nonfinite_bits(bitcast<u32>(s))) { return vec2<f32>(s, 0.0); } let bb = opaque(s - a.x); let e = opaque(opaque(a.x - opaque(s - bb)) + opaque(b.x - bb)); return ff_finish(s, e + opaque(a.y + b.y)); } fn two_product(a: f32, b: f32) -> vec2<f32> { let p = opaque(a * b); let t = opaque(4097.0 * a); let ah = opaque(t - opaque(t - a)); let al = opaque(a - ah); let u = opaque(4097.0 * b); let bh = opaque(u - opaque(u - b)); let bl = opaque(b - bh); let r = opaque(opaque(opaque(ah * bh - p) + ah * bl) + al * bh); return vec2<f32>(p, r + al * bl); } fn ff_div(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> { if (nonfinite_bits(bitcast<u32>(a.x))) { return vec2<f32>(a.x, 0.0); } let q1 = opaque(a.x / b.x); if (abs(q1) > 1e30) { return vec2<f32>(q1, 0.0); } let p = two_product(q1, b.x); let r = opaque(opaque(a.x - p.x) - p.y) + opaque(a.y - q1 * b.y); return ff_finish(q1, r / b.x); } fn shift_right_64(v: vec2<u32>, s: u32) -> vec2<u32> { if (s == 0u) { return v; } if (s >= 32u) { return vec2<u32>(v.y >> (s - 32u), 0u); } return vec2<u32>((v.x >> s) | (v.y << (32u - s)), v.y >> s); } fn shift_left_64(v: u32, s: u32) -> vec2<u32> { if (s == 0u) { return vec2<u32>(v, 0u); } if (s >= 32u) { return vec2<u32>(0u, v << (s - 32u)); } return vec2<u32>(v << s, v >> (32u - s)); } fn add_64(a: vec2<u32>, b: vec2<u32>) -> vec2<u32> { let lo = a.x + b.x; return vec2<u32>(lo, a.y + b.y + select(0u, 1u, lo < b.x)); } fn negate_64(v: vec2<u32>) -> vec2<u32> { return add_64(~v, vec2<u32>(1u, 0u)); } fn less_64(a: vec2<u32>, b: vec2<u32>) -> bool { return a.y < b.y || (a.y == b.y && a.x < b.x); } fn leading_bit_64(v: vec2<u32>) -> u32 { if (v.y != 0u) { return firstLeadingBit(v.y) + 32u; } return firstLeadingBit(v.x); } fn round_up_64(v: vec2<u32>, q: vec2<u32>, s: u32) -> bool { let rem = add_64(v, negate_64(shift_left_64_wide(q, s))); let half = shift_left_64(1u, s - 1u); return less_64(half, rem) || (rem.x == half.x && rem.y == half.y && (q.x & 1u) == 1u); } fn shift_left_64_wide(v: vec2<u32>, s: u32) -> vec2<u32> { if (s >= 32u) { return vec2<u32>(0u, v.x << (s - 32u)); } if (s == 0u) { return v; } return vec2<u32>(v.x << s, (v.y << s) | (v.x >> (32u - s))); } fn u64_to_f32_bits(v: vec2<u32>) -> u32 { if (v.y == 0u) { return u32_to_f32_bits(v.x); } let p = leading_bit_64(v); let s = p - 23u; let q = shift_right_64(v, s); let mant = q.x + select(0u, 1u, round_up_64(v, q, s)); return ((p + 127u) << 23u) + (mant - 0x800000u); } fn u64_to_f64_bits(v: vec2<u32>) -> vec2<u32> { if (v.x == 0u && v.y == 0u) { return vec2<u32>(0u, 0u); } let p = leading_bit_64(v); var q = v; if (p <= 52u) { q = shift_left_64_wide(v, 52u - p); } else { let s = p - 52u; q = shift_right_64(v, s); if (round_up_64(v, q, s)) { q = add_64(q, vec2<u32>(1u, 0u)); } } return vec2<u32>(q.x, ((p + 1023u) << 20u) + (q.y - 0x100000u)); } fn u64_to_ff(v: vec2<u32>) -> vec2<f32> { let bits = u64_to_f32_bits(v); let hi = bitcast<f32>(bits); if (v.y == 0u && v.x < 0x1000000u) { return vec2<f32>(hi, 0.0); } let e = ((bits >> 23u) & 0xFFu) - 127u; let back = shift_left_64((bits & 0x7FFFFFu) | 0x800000u, e - 23u); let rem = add_64(v, negate_64(back)); if ((rem.y >> 31u) == 1u) { return vec2<f32>(hi, -bitcast<f32>(u64_to_f32_bits(negate_64(rem)))); } return vec2<f32>(hi, bitcast<f32>(u64_to_f32_bits(rem))); } fn i64_to_ff(v: vec2<u32>, signed: bool) -> vec2<f32> { if (signed && (v.y >> 31u) == 1u) { return -u64_to_ff(negate_64(v)); } return u64_to_ff(v); } fn wide_int_value(pattern: u32) -> vec2<u32> { let negative = dtype_signed(SRC_DTYPE) && (pattern >> 31u) == 1u; return vec2<u32>(pattern, select(0u, 0xFFFFFFFFu, negative)); } fn int_output_range() -> vec2<u32> { switch (REDUCE_OUTPUT) { case 0u: { return vec2<u32>(0xFFFFFF80u, 0x7Fu); } case 1u: { return vec2<u32>(0u, 0xFFu); } case 2u: { return vec2<u32>(0xFFFF8000u, 0x7FFFu); } case 3u: { return vec2<u32>(0u, 0xFFFFu); } case 4u: { return vec2<u32>(0x80000000u, 0x7FFFFFFFu); } default: { return vec2<u32>(0u, 0xFFFFFFFFu); } } } fn int_output_bits(v: vec2<u32>) -> vec4<u32> { let signed = dtype_signed(SRC_DTYPE); let negative = signed && (v.y >> 31u) == 1u; if (REDUCE_OUTPUT == 6u) { let m = select(v, negate_64(v), negative); let bits = u64_to_f32_bits(m); return vec4<u32>(select(bits, bits | 0x80000000u, negative), 0u, 0u, 0u); } if (REDUCE_OUTPUT == 7u) { let m = select(v, negate_64(v), negative); let bits = u64_to_f64_bits(m); return vec4<u32>(bits.x, select(bits.y, bits.y | 0x80000000u, negative), 0u, 0u); } if (OVERFLOW == 0u) { return vec4<u32>(v.x, 0u, 0u, 0u); } let range = int_output_range(); let output_signed = dtype_signed(REDUCE_OUTPUT); if (negative) { if (!output_signed) { return vec4<u32>(0u, 0u, 0u, 0u); } let below = v.y != 0xFFFFFFFFu || bitcast<i32>(v.x) < bitcast<i32>(range.x) || (v.x >> 31u) == 0u; return vec4<u32>(select(v.x, range.x, below), 0u, 0u, 0u); } let above = v.y != 0u || v.x > range.y; return vec4<u32>(select(v.x, range.y, above), 0u, 0u, 0u); } fn key_less(a: vec2<u32>, b: vec2<u32>) -> bool { if (SRC_DTYPE == 7u) { return less_64(a, b); } return a.x < b.x; } fn key_of(bits: vec4<u32>) -> vec2<u32> { if (SRC_DTYPE == 7u) { if ((bits.y >> 31u) == 1u) { return ~bits.xy; } return vec2<u32>(bits.x, bits.y | 0x80000000u); } if (SRC_DTYPE == 6u) { return vec2<u32>(select(bits.x | 0x80000000u, ~bits.x, (bits.x >> 31u) == 1u), 0u); } let pattern = int_pattern(bits.x); return vec2<u32>(select(pattern, pattern ^ 0x80000000u, dtype_signed(SRC_DTYPE)), 0u); } fn key_bits(key: vec2<u32>) -> vec4<u32> { if (SRC_DTYPE == 7u) { if ((key.y >> 31u) == 1u) { return vec4<u32>(key.x, key.y & 0x7FFFFFFFu, 0u, 0u); } return vec4<u32>(~key, 0u, 0u); } if (SRC_DTYPE == 6u) { return vec4<u32>(select(~key.x, key.x & 0x7FFFFFFFu, (key.x >> 31u) == 1u), 0u, 0u, 0u); } return vec4<u32>(select(key.x, key.x ^ 0x80000000u, dtype_signed(SRC_DTYPE)), 0u, 0u, 0u); } fn element_is_nan(bits: vec4<u32>) -> bool { if (SRC_DTYPE == 6u) { return nan_bits(bits.x); } if (SRC_DTYPE == 7u) { return f64_nan_bits(bits.xy); } if (SRC_DTYPE == 8u) { return nan_bits(bits.x) || nan_bits(bits.y); } return false; } fn state_identity() -> State { if (reduce_ordered()) { return State(vec4<u32>(0xFFFFFFFFu), 0xFFFFFFFFu); } if (REDUCE_OP == 1u) { if (SRC_DTYPE == 8u) { return State(vec4<u32>(POS_ONE_32, 0u, 0u, 0u), 0u); } return State(vec4<u32>(select(1u, POS_ONE_32, SRC_DTYPE == 6u), 0u, 0u, 0u), 0u); } if (reduce_float_state()) { return State(vec4<u32>(NEG_ZERO_32, 0u, NEG_ZERO_32, 0u), 0u); } return State(vec4<u32>(0u), 0u); } fn complex_mul(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> { if (nonfinite_bits(bitcast<u32>(a.x)) || nonfinite_bits(bitcast<u32>(a.y)) || nonfinite_bits(bitcast<u32>(b.x)) || nonfinite_bits(bitcast<u32>(b.y))) { if (nan_bits(bitcast<u32>(a.x)) || nan_bits(bitcast<u32>(a.y)) || nan_bits(bitcast<u32>(b.x)) || nan_bits(bitcast<u32>(b.y))) { return vec2<f32>(nan_f32()); } } return vec2<f32>(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x); } fn real_mul(a: u32, b: u32) -> u32 { if (nan_bits(a) || nan_bits(b)) { return NAN_32; } return bitcast<u32>(bitcast<f32>(a) * bitcast<f32>(b)); } fn deviation_square(xh: f32, xl: f32, xb: u32, m: vec2<f32>) -> f32 { if (nonfinite_bits(xb) || nonfinite_bits(bitcast<u32>(m.x))) { return nan_f32(); } let d = opaque(xh - m.x) + opaque(xl - m.y); return d * d; } fn int_value_ff(pattern: u32) -> vec2<f32> { if (dtype_size(SRC_DTYPE) < 4u) { return vec2<f32>(bitcast<f32>(int_to_f32_bits(pattern, dtype_signed(SRC_DTYPE))), 0.0); } return i64_to_ff(wide_int_value(pattern), dtype_signed(SRC_DTYPE)); } fn state_add(s: State, bits: vec4<u32>, e: u32, m: vec4<f32>) -> State { var out = s; if (reduce_ordered()) { let nan = element_is_nan(bits); if (nan && REDUCE_OMIT == 1u) { return s; } var key = key_of(bits); if (nan) { key = vec2<u32>(0u, 0u); } if (REDUCE_OP == 9u) { let high = select(~key, key, nan); if (key_less(key, s.a.xy)) { out.a = vec4<u32>(key, out.a.zw); } if (key_less(high, s.a.zw)) { out.a = vec4<u32>(out.a.xy, high); } return out; } if (REDUCE_OP == 7u || REDUCE_OP == 8u) { if (SRC_DTYPE == 6u && bits.x == NEG_ZERO_32) { key = vec2<u32>(0x80000000u, 0u); } if (SRC_DTYPE == 7u && bits.x == 0u && bits.y == NEG_ZERO_32) { key = vec2<u32>(0u, 0x80000000u); } } if ((REDUCE_OP == 6u || REDUCE_OP == 8u) && !nan) { key = ~key; } if (REDUCE_OP == 5u || REDUCE_OP == 6u) { if (key_less(key, s.a.xy)) { out.a = vec4<u32>(key, 0u, 0u); } return out; } let same = key.x == s.a.x && (SRC_DTYPE != 7u || key.y == s.a.y); if (key_less(key, s.a.xy) || (same && e < s.e)) { out.a = vec4<u32>(key, 0u, 0u); out.e = e; } return out; } if (REDUCE_OP == 1u) { if (SRC_DTYPE == 8u) { if (element_is_nan(bits) && REDUCE_OMIT == 1u) { return s; } if (s.e == 0u) { out.a = vec4<u32>(bits.xy, 0u, 0u); } else { out.a = vec4<u32>(bitcast<vec2<u32>>(complex_mul(bitcast<vec2<f32>>(s.a.xy), bitcast<vec2<f32>>(bits.xy))), 0u, 0u); } out.e = 1u; return out; } if (SRC_DTYPE == 6u) { if (nan_bits(bits.x) && REDUCE_OMIT == 1u) { return s; } out.a = vec4<u32>(real_mul(s.a.x, bits.x), 0u, 0u, 0u); return out; } out.a = vec4<u32>(s.a.x * int_pattern(bits.x), 0u, 0u, 0u); return out; } if (!reduce_float_state()) { out.a = vec4<u32>(add_64(s.a.xy, wide_int_value(int_pattern(bits.x))), 0u, 0u); return out; } if (REDUCE_OMIT == 1u) { if (element_is_nan(bits)) { return s; } out.e = s.e + 1u; } if (reduce_centered()) { if (!reduce_float_source()) { let x = int_value_ff(int_pattern(bits.x)); out.a = vec4<u32>(bitcast<vec2<u32>>(ff_add_value(bitcast<vec2<f32>>(s.a.xy), deviation_square(x.x, x.y, 0u, m.xy))), 0u, 0u); return out; } out.a = vec4<u32>(bitcast<vec2<u32>>(ff_add_value(bitcast<vec2<f32>>(s.a.xy), deviation_square(bitcast<f32>(bits.x), 0.0, bits.x, m.xy))), 0u, 0u); if (SRC_DTYPE == 8u) { out.a = vec4<u32>(out.a.xy, bitcast<vec2<u32>>(ff_add_value(bitcast<vec2<f32>>(s.a.zw), deviation_square(bitcast<f32>(bits.y), 0.0, bits.y, m.zw)))); } return out; } out.a = vec4<u32>(bitcast<vec2<u32>>(ff_add_value(bitcast<vec2<f32>>(s.a.xy), bitcast<f32>(bits.x))), s.a.zw); if (SRC_DTYPE == 8u) { out.a = vec4<u32>(out.a.xy, bitcast<vec2<u32>>(ff_add_value(bitcast<vec2<f32>>(s.a.zw), bitcast<f32>(bits.y)))); } return out; } fn state_merge(a: State, b: State) -> State { var out = a; if (reduce_ordered()) { if (REDUCE_OP == 9u) { out.a = vec4<u32>(select(a.a.xy, b.a.xy, key_less(b.a.xy, a.a.xy)), select(a.a.zw, b.a.zw, key_less(b.a.zw, a.a.zw))); return out; } let same = b.a.x == a.a.x && (SRC_DTYPE != 7u || b.a.y == a.a.y); if (key_less(b.a.xy, a.a.xy) || (same && b.e < a.e)) { return b; } return a; } if (REDUCE_OP == 1u) { if (SRC_DTYPE == 8u) { if (a.e == 0u) { return b; } if (b.e == 0u) { return a; } out.a = vec4<u32>(bitcast<vec2<u32>>(complex_mul(bitcast<vec2<f32>>(a.a.xy), bitcast<vec2<f32>>(b.a.xy))), 0u, 0u); } else if (SRC_DTYPE == 6u) { out.a = vec4<u32>(real_mul(a.a.x, b.a.x), 0u, 0u, 0u); } else { out.a = vec4<u32>(a.a.x * b.a.x, 0u, 0u, 0u); } return out; } if (!reduce_float_state()) { out.a = vec4<u32>(add_64(a.a.xy, b.a.xy), 0u, 0u); return out; } out.a = vec4<u32>(bitcast<vec2<u32>>(ff_add(bitcast<vec2<f32>>(a.a.xy), bitcast<vec2<f32>>(b.a.xy))), a.a.zw); if (SRC_DTYPE == 8u) { out.a = vec4<u32>(out.a.xy, bitcast<vec2<u32>>(ff_add(bitcast<vec2<f32>>(a.a.zw), bitcast<vec2<f32>>(b.a.zw)))); } out.e = a.e + b.e; return out; } fn state_load_src(o: u32) -> State { var s = State(vec4<u32>(src[o], src[o + 1u], 0u, 0u), 0u); var at = o + 2u; if (reduce_two_values()) { s.a = vec4<u32>(s.a.xy, src[at], src[at + 1u]); at = at + 2u; } if (reduce_counted()) { s.e = src[at]; } return s; } fn state_store(o: u32, s: State) { dst[o] = s.a.x; dst[o + 1u] = s.a.y; var at = o + 2u; if (reduce_two_values()) { dst[at] = s.a.z; dst[at + 1u] = s.a.w; at = at + 2u; } if (reduce_counted()) { dst[at] = s.e; } } fn count_as_ff(s: State) -> vec2<f32> { if (REDUCE_OMIT == 1u) { return u64_to_ff(vec2<u32>(s.e, 0u)); } return u64_to_ff(vec2<u32>(params[R_COUNT], 0u)); } fn canonical_bits(b: u32) -> u32 { return select(b, NAN_32, nan_bits(b)); } fn ff_value_bits(v: vec2<f32>) -> u32 { if (nonfinite_bits(bitcast<u32>(v.x))) { return canonical_bits(bitcast<u32>(v.x)); } if (v.y == 0.0) { return bitcast<u32>(v.x); } return canonical_bits(bitcast<u32>(v.x + v.y)); } fn complex_output(re: u32, im: u32) -> vec4<u32> { if (nan_bits(re) || nan_bits(im)) { return vec4<u32>(NAN_32, NAN_32, 0u, 0u); } return vec4<u32>(re, im, 0u, 0u); } fn mean_ff(sum: vec2<f32>, n: vec2<f32>) -> vec2<f32> { if (n.x == 0.0) { return vec2<f32>(nan_f32(), 0.0); } return ff_div(sum, n); } fn variance_bits(m2: vec2<f32>, den: vec2<f32>) -> u32 { if (den.x + den.y <= 0.0) { return NAN_32; } return ff_value_bits(ff_div(m2, den)); } fn root_bits(bits: u32) -> u32 { if (nonfinite_bits(bits)) { return canonical_bits(bits); } if (bits == 0u) { return 0u; } return canonical_bits(bitcast<u32>(sqrt(bitcast<f32>(bits)))); } fn state_output(s: State) -> vec4<u32> { if (REDUCE_OP == 7u || REDUCE_OP == 8u) { return vec4<u32>(s.e, 0u, 0u, 0u); } if (reduce_ordered()) { var key = s.a.xy; let second = REDUCE_OP == 9u && params[R_SELECT] == 1u; if (second) { key = s.a.zw; } let wide = SRC_DTYPE == 7u; if (SRC_DTYPE == 6u || wide) { let zero = key.x == 0u && key.y == 0u; let full = key.x == 0xFFFFFFFFu && (!wide || key.y == 0xFFFFFFFFu); if (zero || full) { return vec4<u32>(select(NAN_32, 0u, wide), select(0u, NAN_HI_64, wide), 0u, 0u); } } if (REDUCE_OP == 6u || second) { key = ~key; if (!wide) { key = vec2<u32>(key.x, 0u); } } return key_bits(key); } if (REDUCE_OP == 1u) { if (SRC_DTYPE == 8u) { return complex_output(s.a.x, s.a.y); } if (SRC_DTYPE == 6u) { return vec4<u32>(canonical_bits(s.a.x), 0u, 0u, 0u); } return int_output_bits(wide_int_value(s.a.x)); } if (REDUCE_OP == 0u) { if (!reduce_float_source()) { return int_output_bits(s.a.xy); } if (REDUCE_OMIT == 1u && s.e == 0u) { return vec4<u32>(0u); } let re = ff_value_bits(bitcast<vec2<f32>>(s.a.xy)); if (SRC_DTYPE == 8u) { return complex_output(re, ff_value_bits(bitcast<vec2<f32>>(s.a.zw))); } return vec4<u32>(re, 0u, 0u, 0u); } if (REDUCE_OP == 2u) { let n = count_as_ff(s); if (!reduce_float_source()) { let total = i64_to_ff(s.a.xy, dtype_signed(SRC_DTYPE)); return vec4<u32>(ff_value_bits(mean_ff(total, n)), 0u, 0u, 0u); } let re = ff_value_bits(mean_ff(bitcast<vec2<f32>>(s.a.xy), n)); if (SRC_DTYPE == 8u) { return complex_output(re, ff_value_bits(mean_ff(bitcast<vec2<f32>>(s.a.zw), n))); } return vec4<u32>(re, 0u, 0u, 0u); } let n = count_as_ff(s); let ddof = vec2<f32>(bitcast<f32>(params[R_DDOF_HI]), bitcast<f32>(params[R_DDOF_LO])); let den = ff_finish(n.x - ddof.x, n.y - ddof.y); var bits = variance_bits(bitcast<vec2<f32>>(s.a.xy), den); if (SRC_DTYPE == 8u) { let im = variance_bits(bitcast<vec2<f32>>(s.a.zw), den); if (nan_bits(bits) || nan_bits(im)) { bits = NAN_32; } else { bits = canonical_bits(bitcast<u32>(bitcast<f32>(bits) + bitcast<f32>(im))); } } if (REDUCE_OP == 4u) { return vec4<u32>(root_bits(bits), 0u, 0u, 0u); } return vec4<u32>(bits, 0u, 0u, 0u); } fn kept_address(k: u32) -> u32 { var addr = params[R_SRC_OFFSET]; var rem = k; let kept = params[R_KEPT]; for (var j = 0u; j < kept; j = j + 1u) { let d = kept - 1u - j; let n = params[P_SHAPE + d]; addr = addr + (rem % n) * params[P_SRC_STRIDE + d]; rem = rem / n; } return addr; } fn reduced_address(base: u32, e: u32) -> u32 { var addr = base; var rem = e; let kept = params[R_KEPT]; let reduced = params[R_REDUCED]; for (var j = 0u; j < reduced; j = j + 1u) { let d = kept + reduced - 1u - j; let n = params[P_SHAPE + d]; addr = addr + (rem % n) * params[P_SRC_STRIDE + d]; rem = rem / n; } return addr; } fn mean_of(k: u32) -> vec4<f32> { let words = reduce_state_words(); let o = params[R_MEAN] + k * words; var s = State(vec4<u32>(dst[o], dst[o + 1u], 0u, 0u), 0u); if (reduce_two_values()) { s.a = vec4<u32>(s.a.xy, dst[o + 2u], dst[o + 3u]); } if (REDUCE_OMIT == 1u && reduce_float_source()) { s.e = dst[o + words - 1u]; } let n = count_as_ff(s); if (!reduce_float_source()) { return vec4<f32>(mean_ff(i64_to_ff(s.a.xy, dtype_signed(SRC_DTYPE)), n), 0.0, 0.0); } let re = mean_ff(bitcast<vec2<f32>>(s.a.xy), n); if (SRC_DTYPE == 8u) { return vec4<f32>(re, mean_ff(bitcast<vec2<f32>>(s.a.zw), n)); } return vec4<f32>(re, 0.0, 0.0); } fn walk_output(j: u32) -> u32 { let step = params[R_WALK_STEP]; if (step <= 1u) { return j; } let n = params[R_WALK_COUNT]; let rest = j / n; return (rest / step) * step * n + (j % n) * step + rest % step; } fn reduce_scan(k: u32, c: u32, lane: u32, step: u32) -> State { var s = state_identity(); let length = params[R_CHUNK]; let first = c * length; let size = min(length, params[R_COUNT] - first); if (lane >= size) { return s; } var m = vec4<f32>(0.0); if (reduce_centered()) { m = mean_of(k); } let kept = params[R_KEPT]; let reduced = params[R_REDUCED]; var inner_n = 1u; var inner_s = 0u; if (reduced > 0u) { inner_n = params[P_SHAPE + kept + reduced - 1u]; inner_s = params[P_SRC_STRIDE + kept + reduced - 1u]; } let base = kept_address(params[R_BASE] + k); let advance = step * inner_s; var e = first + lane; var addr = reduced_address(base, e); var run = inner_n - e % inner_n; var left = (size - lane + step - 1u) / step; loop { s = state_add(s, load_bits(addr), e, m); left = left - 1u; if (left == 0u) { break; } e = e + step; if (step < run) { run = run - step; addr = addr + advance; } else { addr = reduced_address(base, e); run = inner_n - e % inner_n; } } return s; } fn reduce_store(k: u32, c: u32, s: State) { if (REDUCE_WRITE == 1u) { store_element(params[R_DST_OFFSET] + k * dtype_size(DST_DTYPE), state_output(s)); } else { state_store(params[R_STATE_DST] + (k * params[R_CHUNKS] + c) * reduce_state_words(), s); } } @compute @workgroup_size(256) fn reduce( @builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>, @builtin(local_invocation_index) lid: u32, ) { opaque_zero = params[R_ZERO]; let i = invocation_index(wid, nwg, lid); let outputs = params[R_OUTPUTS]; let chunks = params[R_CHUNKS]; if (i >= outputs * chunks) { return; } var k = i / chunks; var c = i % chunks; if (params[R_SWAP] == 1u) { k = i % outputs; c = i / outputs; } k = walk_output(k); reduce_store(k, c, reduce_scan(k, c, 0u, 1u)); } @compute @workgroup_size(256) fn reduceShared( @builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>, @builtin(local_invocation_index) lid: u32, ) { opaque_zero = params[R_ZERO]; let w = wid.y * nwg.x + wid.x; let outputs = params[R_OUTPUTS]; let chunks = params[R_CHUNKS]; let live = w < outputs * chunks; var k = w / chunks; var c = w % chunks; if (params[R_SWAP] == 1u) { k = w % outputs; c = w / outputs; } k = walk_output(k); var s = state_identity(); if (live) { s = reduce_scan(k, c, lid, 256u); } share[lid] = s; workgroupBarrier(); for (var stride = 128u; stride > 0u; stride = stride >> 1u) { if (lid < stride) { share[lid] = state_merge(share[lid], share[lid + stride]); } workgroupBarrier(); } if (lid == 0u && live) { reduce_store(k, c, share[0]); } } @compute @workgroup_size(256) fn reducePartials( @builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>, @builtin(local_invocation_index) lid: u32, ) { opaque_zero = params[R_ZERO]; let k = invocation_index(wid, nwg, lid); if (k >= params[R_OUTPUTS]) { return; } let chunks = params[R_CHUNKS]; let words = reduce_state_words(); let start = params[R_STATE_SRC] + k * chunks * words; var s = state_load_src(start); for (var c = 1u; c < chunks; c = c + 1u) { s = state_merge(s, state_load_src(start + c * words)); } if (REDUCE_WRITE == 1u) { store_element(params[R_DST_OFFSET] + k * dtype_size(DST_DTYPE), state_output(s)); } else { state_store(params[R_STATE_DST] + k * words, s); } }";
+
+// wgsl/compute/ndarray-affine.wgsl
+var ndarray_affine_default = "override AFFINE_FORM: u32 = 0u; override AFFINE_P0: u32 = 0u; override AFFINE_P1: u32 = 0u; override PARAM_DTYPE: u32 = 6u; const P_P0_OFFSET: u32 = 7u; const P_P1_OFFSET: u32 = 8u; const P_EPSILON: u32 = 10u; const P_P0_STRIDE: u32 = 72u; const P_P1_STRIDE: u32 = 80u; @group(0) @binding(3) var<storage, read> p0: array<u32>; @group(0) @binding(4) var<storage, read> p1: array<u32>; fn bits_are_nan(b: u32) -> bool { return (b & 0x7FFFFFFFu) > 0x7F800000u; } var<private> affine_nan_word: u32 = 0x7FC00000u; fn zero_rule(d: f32) -> f32 { if (bits_are_nan(bitcast<u32>(d))) { return d; } if (abs(d) <= bitcast<f32>(params[P_EPSILON])) { return 1.0; } return d; } fn param_word(source: u32, i: u32) -> u32 { if (source == 0u) { return params[i]; } if (source == 1u) { return p0[i]; } return p1[i]; } fn param_value(source: u32, addr: u32) -> f32 { let word = param_word(source, addr >> 2u); if (source == 0u || PARAM_DTYPE == 6u) { return bitcast<f32>(word); } var bits = (word >> ((addr & 2u) * 8u)) & 0xFFFFu; if (dtype_size(PARAM_DTYPE) == 1u) { bits = (word >> ((addr & 3u) * 8u)) & 0xFFu; } if (PARAM_DTYPE == 0u) { bits = bitcast<u32>(bitcast<i32>(bits << 24u) >> 24u); } if (PARAM_DTYPE == 2u) { bits = bitcast<u32>(bitcast<i32>(bits << 16u) >> 16u); } return bitcast<f32>(int_to_f32_bits(bits, dtype_signed(PARAM_DTYPE))); } struct AffineWalk { src_addr: u32, a: u32, b: u32, } fn affine_walk(e: u32) -> AffineWalk { let ndim = params[P_NDIM]; var w = AffineWalk(params[P_SRC_OFFSET], params[P_P0_OFFSET], params[P_P1_OFFSET]); var rem = e; for (var k = 0u; k < ndim; k = k + 1u) { let d = ndim - 1u - k; let n = params[P_SHAPE + d]; let c = rem % n; rem = rem / n; w.src_addr = w.src_addr + c * params[P_SRC_STRIDE + d]; w.a = w.a + c * params[P_P0_STRIDE + d]; w.b = w.b + c * params[P_P1_STRIDE + d]; } return w; } fn affine_value(e: u32) -> vec4<u32> { let w = affine_walk(e); let x = load_f32(w.src_addr); let a = param_value(AFFINE_P0, w.a); let b = param_value(AFFINE_P1, w.b); var words = 0u; if (SRC_DTYPE == 6u) { words = bitcast<u32>(x) & 0x7FFFFFFFu; } if (AFFINE_P0 != 0u) { words = max(words, bitcast<u32>(a) & 0x7FFFFFFFu); } if (AFFINE_P1 != 0u) { words = max(words, bitcast<u32>(b) & 0x7FFFFFFFu); } if (words > 0x7F800000u) { return encode_f32(bitcast<f32>(affine_nan_word)); } if (AFFINE_FORM == 0u) { return encode_f32(x * a + b); } if (AFFINE_FORM == 1u) { return encode_f32((x - a) / b); } let q = (x - a) / zero_rule(b - a); if (AFFINE_FORM == 2u) { return encode_f32(q); } return encode_f32(q * bitcast<f32>(params[P_VALUE_HI]) + bitcast<f32>(params[P_VALUE_LO])); } @compute @workgroup_size(256) fn affine( @builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>, @builtin(local_invocation_index) lid: u32, ) { let i = invocation_index(wid, nwg, lid); if (i >= params[P_COUNT]) { return; } let size = dtype_size(DST_DTYPE); if (size >= 4u) { store_element(params[P_DST_OFFSET] + i * size, affine_value(i)); return; } let r = word_start(i); var out = word_base(r); for (var lane = 0u; lane < 4u; lane = lane + size) { let addr = r.x + lane; if (addr >= r.y && addr < r.z) { out = word_merge(out, lane, affine_value((addr - r.y) / size).x); } } dst[r.x >> 2u] = out; } @compute @workgroup_size(256) fn zscore( @builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>, @builtin(local_invocation_index) lid: u32, ) { let k = invocation_index(wid, nwg, lid); let count = params[P_COUNT]; if (k >= count) { return; } let size = dtype_size(SRC_DTYPE); let lo = bitcast<f32>(real_to_f32_bits(load_bits(params[P_VALUE_2] + k * size))); let hi = bitcast<f32>(real_to_f32_bits(load_bits(params[P_VALUE_3] + k * size))); let spread = bitcast<f32>(src[(params[P_SRC_OFFSET] >> 2u) + k]); var center = lo; var denom = 1.0; if (bits_are_nan(bitcast<u32>(lo)) || lo != hi || bits_are_nan(bitcast<u32>(spread))) { center = bitcast<f32>(src[(params[P_P0_OFFSET] >> 2u) + k]); denom = zero_rule(spread); } let out = (params[P_DST_OFFSET] >> 2u) + k; dst[out] = bitcast<u32>(center); dst[out + count] = bitcast<u32>(denom); }";
+
 // typescript/compute/ndarray.ts
+var NDARRAY_REDUCE_WGSL = ndarray_default + ndarray_reduce_default;
+var NDARRAY_AFFINE_WGSL = ndarray_default + ndarray_affine_default;
 var DTYPE_TABLE = {
-  i8: { dtype: "i8", ctor: Int8Array, bytesPerElement: 1, wgslScalarType: null },
-  u8: { dtype: "u8", ctor: Uint8Array, bytesPerElement: 1, wgslScalarType: null },
-  i16: { dtype: "i16", ctor: Int16Array, bytesPerElement: 2, wgslScalarType: null },
-  u16: { dtype: "u16", ctor: Uint16Array, bytesPerElement: 2, wgslScalarType: null },
-  i32: { dtype: "i32", ctor: Int32Array, bytesPerElement: 4, wgslScalarType: "i32" },
-  u32: { dtype: "u32", ctor: Uint32Array, bytesPerElement: 4, wgslScalarType: "u32" },
-  f32: { dtype: "f32", ctor: Float32Array, bytesPerElement: 4, wgslScalarType: "f32" },
-  f64: { dtype: "f64", ctor: Float64Array, bytesPerElement: 8, wgslScalarType: null }
+  i8: { dtype: "i8", kind: "int", ctor: Int8Array, components: 1, componentDType: "i8", bytesPerElement: 1, wgslElementType: null },
+  u8: { dtype: "u8", kind: "uint", ctor: Uint8Array, components: 1, componentDType: "u8", bytesPerElement: 1, wgslElementType: null },
+  i16: { dtype: "i16", kind: "int", ctor: Int16Array, components: 1, componentDType: "i16", bytesPerElement: 2, wgslElementType: null },
+  u16: { dtype: "u16", kind: "uint", ctor: Uint16Array, components: 1, componentDType: "u16", bytesPerElement: 2, wgslElementType: null },
+  i32: { dtype: "i32", kind: "int", ctor: Int32Array, components: 1, componentDType: "i32", bytesPerElement: 4, wgslElementType: "i32" },
+  u32: { dtype: "u32", kind: "uint", ctor: Uint32Array, components: 1, componentDType: "u32", bytesPerElement: 4, wgslElementType: "u32" },
+  f32: { dtype: "f32", kind: "float", ctor: Float32Array, components: 1, componentDType: "f32", bytesPerElement: 4, wgslElementType: "f32" },
+  f64: { dtype: "f64", kind: "float", ctor: Float64Array, components: 1, componentDType: "f64", bytesPerElement: 8, wgslElementType: null },
+  c64: { dtype: "c64", kind: "complex", ctor: Float32Array, components: 2, componentDType: "f32", bytesPerElement: 8, wgslElementType: "vec2<f32>" },
+  c128: { dtype: "c128", kind: "complex", ctor: Float64Array, components: 2, componentDType: "f64", bytesPerElement: 16, wgslElementType: null }
 };
 var dtypeInfo = (dtype) => {
   const info = DTYPE_TABLE[dtype];
   if (!info) throw new Error(`Unknown dtype: ${String(dtype)}`);
   return info;
 };
-var validateShape = (shape) => {
-  assert(Array.isArray(shape), "shape must be an array of dimension sizes");
+var validateShape = (shape, prefix = "") => {
+  assert(Array.isArray(shape), `${prefix}shape must be an array of dimension sizes`);
   const out = new Array(shape.length);
   for (let i = 0; i < shape.length; i++) {
     const d = shape[i];
-    assert(Number.isInteger(d) && d >= 0, `shape[${i}] must be an integer >= 0 (got ${d})`);
-    assert(d <= 4294967295, `shape[${i}] must fit in u32 (got ${d})`);
+    assert(Number.isInteger(d) && d >= 0, `${prefix}shape[${i}] must be an integer >= 0 (got ${d})`);
+    assert(d <= 4294967295, `${prefix}shape[${i}] must fit in u32 (got ${d})`);
     out[i] = d;
   }
   return out;
 };
-var defaultRowMajorStridesBytes = (shape, bytesPerElement2) => {
+var defaultRowMajorStridesBytes = (shape, bytesPerElement) => {
   const ndim = shape.length;
   const strides = new Array(ndim);
-  let stride = bytesPerElement2;
+  let stride = bytesPerElement;
   for (let i = ndim - 1; i >= 0; i--) {
     assert(Number.isInteger(stride) && stride >= 0, "Stride overflow while computing row-major strides");
     assert(stride <= 2147483647, `row-major stride exceeds i32 range (got ${stride})`);
@@ -1374,23 +2277,23 @@ var defaultRowMajorStridesBytes = (shape, bytesPerElement2) => {
   }
   return strides;
 };
-var validateStridesBytes = (stridesBytes, ndim, bytesPerElement2) => {
-  assert(Array.isArray(stridesBytes), "stridesBytes must be an array");
-  assert(stridesBytes.length === ndim, `stridesBytes length (${stridesBytes.length}) must equal shape length (${ndim})`);
+var validateStridesBytes = (stridesBytes, ndim, bytesPerElement, prefix = "") => {
+  assert(Array.isArray(stridesBytes), `${prefix}stridesBytes must be an array`);
+  assert(stridesBytes.length === ndim, `${prefix}stridesBytes length (${stridesBytes.length}) must equal shape length (${ndim})`);
   const out = new Array(ndim);
   for (let i = 0; i < ndim; i++) {
     const s = stridesBytes[i];
-    assert(Number.isInteger(s), `stridesBytes[${i}] must be an integer (got ${s})`);
-    assert(s >= -2147483648 && s <= 2147483647, `stridesBytes[${i}] must fit in i32 (got ${s})`);
-    assert(s % bytesPerElement2 === 0, `stridesBytes[${i}] (${s}) must be a multiple of bytesPerElement (${bytesPerElement2})`);
-    out[i] = s;
+    assert(Number.isInteger(s), `${prefix}stridesBytes[${i}] must be an integer (got ${s})`);
+    assert(s >= -2147483648 && s <= 2147483647, `${prefix}stridesBytes[${i}] must fit in i32 (got ${s})`);
+    assert(s % bytesPerElement === 0, `${prefix}stridesBytes[${i}] (${s}) must be a multiple of bytesPerElement (${bytesPerElement})`);
+    out[i] = s === 0 ? 0 : s;
   }
   return out;
 };
-var validateOffsetBytes = (offsetBytes, bytesPerElement2) => {
+var validateOffsetBytes = (offsetBytes, bytesPerElement) => {
   const off = offsetBytes ?? 0;
   assert(Number.isInteger(off) && off >= 0, `offsetBytes must be an integer >= 0 (got ${off})`);
-  assert(off % bytesPerElement2 === 0, `offsetBytes (${off}) must be a multiple of bytesPerElement (${bytesPerElement2})`);
+  assert(off % bytesPerElement === 0, `offsetBytes (${off}) must be a multiple of bytesPerElement (${bytesPerElement})`);
   return off;
 };
 var numelFromShape = (shape) => {
@@ -1402,9 +2305,9 @@ var numelFromShape = (shape) => {
   }
   return n;
 };
-var requiredBackingBytes = (shape, stridesBytes, offsetBytes, bytesPerElement2) => {
+var requiredBackingBytes = (shape, stridesBytes, offsetBytes, bytesPerElement) => {
   if (shape.length === 0) {
-    const req2 = offsetBytes + bytesPerElement2;
+    const req2 = offsetBytes + bytesPerElement;
     assert(req2 <= 4294967295, `required backing bytes exceeds wasm32 address space (got ${req2})`);
     return req2;
   }
@@ -1414,22 +2317,345 @@ var requiredBackingBytes = (shape, stridesBytes, offsetBytes, bytesPerElement2) 
   for (let i = 0; i < shape.length; i++) {
     const dim = shape[i];
     const s = BigInt(stridesBytes[i]);
-    const extent = BigInt(dim - 1) * s;
-    if (extent < 0n) min += extent;
-    else max += extent;
+    const extent2 = BigInt(dim - 1) * s;
+    if (extent2 < 0n) min += extent2;
+    else max += extent2;
   }
   assert(min >= 0n, `layout underflows: minimum byte offset is ${min} (offsetBytes is too small for negative strides)`);
-  const req = max + BigInt(bytesPerElement2);
+  const req = max + BigInt(bytesPerElement);
   assert(req <= BigInt(4294967295), `required backing bytes exceeds wasm32 address space (got ${req})`);
   return Number(req);
 };
-var isContiguousRowMajor = (shape, stridesBytes, offsetBytes, bytesPerElement2) => {
-  if (offsetBytes !== 0) return false;
-  if (shape.length === 0) return true;
+var isContiguousRowMajor = (shape, stridesBytes, bytesPerElement) => {
   if (numelFromShape(shape) === 0) return true;
-  const expected = defaultRowMajorStridesBytes(shape, bytesPerElement2);
-  for (let i = 0; i < shape.length; i++) if (stridesBytes[i] !== expected[i]) return false;
+  let expected = bytesPerElement;
+  for (let i = shape.length - 1; i >= 0; i--) {
+    const dim = shape[i];
+    if (dim !== 1 && stridesBytes[i] !== expected) return false;
+    expected *= dim;
+  }
   return true;
+};
+var isContiguousColumnMajor = (shape, stridesBytes, bytesPerElement) => {
+  if (numelFromShape(shape) === 0) return true;
+  let expected = bytesPerElement;
+  for (let i = 0; i < shape.length; i++) {
+    const dim = shape[i];
+    if (dim !== 1 && stridesBytes[i] !== expected) return false;
+    expected *= dim;
+  }
+  return true;
+};
+var sortedStridePermutation = (shape, stridesBytes) => shape.map((_, i) => i).sort((a, b) => Math.abs(stridesBytes[b]) - Math.abs(stridesBytes[a]) || a - b);
+var denseStridesBytes = (shape, perm, bytesPerElement) => {
+  const strides = new Array(shape.length);
+  let stride = bytesPerElement;
+  for (let k = perm.length - 1; k >= 0; k--) {
+    const axis = perm[k];
+    assert(stride <= 2147483647, `dense stride exceeds i32 range (got ${stride})`);
+    strides[axis] = stride;
+    stride *= shape[axis];
+    assert(stride <= Number.MAX_SAFE_INTEGER, "Stride overflow while computing dense strides");
+  }
+  return strides;
+};
+var classifyLayout = (shape, stridesBytes, bytesPerElement) => {
+  const numel = numelFromShape(shape);
+  const extent2 = byteExtent(shape, stridesBytes, 0);
+  if (!extent2) return { numel, dense: true, positiveDense: true, overlapping: false, extentBytes: 0, offsetBytes: 0 };
+  const overlapping = mayAddressTwice(shape, stridesBytes, bytesPerElement);
+  const extentBytes = extent2.max - extent2.min + bytesPerElement;
+  const dense = !overlapping && extentBytes === numel * bytesPerElement;
+  return { numel, dense, positiveDense: dense && shape.every((dim, i) => dim <= 1 || stridesBytes[i] > 0), overlapping, extentBytes, offsetBytes: 0 - extent2.min };
+};
+var orderedLayout = (shape, stridesBytes, bytesPerElement, order, targetBytesPerElement = bytesPerElement) => {
+  const identity = shape.map((_, i) => i);
+  const empty = numelFromShape(shape) === 0, rowMajor = empty || isContiguousRowMajor(shape, stridesBytes, bytesPerElement);
+  const columnMajor = !empty && (order === "F" || order === "A" && !rowMajor && isContiguousColumnMajor(shape, stridesBytes, bytesPerElement));
+  const perm = columnMajor ? identity.reverse() : order === "K" && !rowMajor ? sortedStridePermutation(shape, stridesBytes) : identity;
+  return { perm, stridesBytes: denseStridesBytes(shape, perm, targetBytesPerElement) };
+};
+var DTYPE_CODE = { i8: 0, u8: 1, i16: 2, u16: 3, i32: 4, u32: 5, f32: 6, f64: 7, c64: 8, c128: 9 };
+var INTEGER_RANGE = { i8: [-128, 127], u8: [0, 255], i16: [-32768, 32767], u16: [0, 65535], i32: [-2147483648, 2147483647], u32: [0, 4294967295], f32: null, f64: null, c64: null, c128: null };
+var isFloatDType = (dtype) => dtype === "f32" || dtype === "f64";
+var isComplexDType = (dtype) => dtype === "c64" || dtype === "c128";
+var assertSourceLength = (dtype, numel, length) => {
+  const components = dtypeInfo(dtype).components;
+  if (components === 1) assert(length >= numel, `source length (${length}) must be >= numel (${numel})`);
+  else assert(length >= numel * components, `source length (${length}) must be >= ${numel * components} (${components} interleaved [re, im] components for each of the ${numel} ${dtype} elements)`);
+  return numel * components;
+};
+var sameShape = (a, b) => a.length === b.length && a.every((dim, i) => dim === b[i]);
+var normalizeAxis = (axis, ndim, op) => {
+  assert(Number.isInteger(axis), `${op}: axis must be an integer (got ${axis})`);
+  assert(axis >= -ndim && axis < ndim, `${op}: axis ${axis} is out of bounds for ${ndim} dimensions`);
+  return axis < 0 ? axis + ndim : axis;
+};
+var normalizeAxes = (axes, ndim, op) => {
+  const list = typeof axes === "number" ? [axes] : axes;
+  assert(Array.isArray(list), `${op}: axes must be an integer or an array of integers`);
+  const out = list.map((axis) => normalizeAxis(axis, ndim, op));
+  assert(new Set(out).size === out.length, `${op}: axes must be distinct`);
+  return out;
+};
+var byteExtent = (shape, stridesBytes, offsetBytes) => {
+  if (numelFromShape(shape) === 0) return null;
+  let min = offsetBytes;
+  let max = offsetBytes;
+  for (let i = 0; i < shape.length; i++) {
+    const extent2 = (shape[i] - 1) * stridesBytes[i];
+    if (extent2 < 0) min += extent2;
+    else max += extent2;
+  }
+  return { min, max };
+};
+var forEachElementOffset = (shape, stridesBytes, offsetBytes, visit) => {
+  if (numelFromShape(shape) === 0) return;
+  const ndim = shape.length;
+  const index = new Array(ndim).fill(0);
+  let off = offsetBytes;
+  while (true) {
+    visit(off);
+    let d = ndim - 1;
+    for (; d >= 0; d--) {
+      index[d]++;
+      off += stridesBytes[d];
+      if (index[d] < shape[d]) break;
+      off -= stridesBytes[d] * shape[d];
+      index[d] = 0;
+    }
+    if (d < 0) return;
+  }
+};
+var sliceInteger = (value, label, op) => {
+  if (value === null || value === void 0) return null;
+  assert(Number.isInteger(value), `${op}: ${label} must be an integer or null (got ${value})`);
+  return value;
+};
+var sliceIndices = (n, entry, axis, op) => {
+  assert(entry.length <= 3, `${op}: the slice for axis ${axis} must be [start, stop, step] (got ${entry.length} entries)`);
+  const step = sliceInteger(entry[2], `step for axis ${axis}`, op) ?? 1;
+  assert(step !== 0, `${op}: step for axis ${axis} must be nonzero`);
+  let start = sliceInteger(entry[0], `start for axis ${axis}`, op);
+  let stop = sliceInteger(entry[1], `stop for axis ${axis}`, op);
+  if (step > 0) {
+    start = start === null ? 0 : start < 0 ? Math.max(start + n, 0) : Math.min(start, n);
+    stop = stop === null ? n : stop < 0 ? Math.max(stop + n, 0) : Math.min(stop, n);
+  } else {
+    start = start === null ? n - 1 : start < 0 ? Math.max(start + n, -1) : Math.min(start, n - 1);
+    stop = stop === null ? -1 : stop < 0 ? Math.max(stop + n, -1) : Math.min(stop, n - 1);
+  }
+  return { start, length: Math.max(0, Math.ceil((stop - start) / step)), step };
+};
+var sliceSpecInteger = (text) => {
+  const value = Number(text);
+  return Number.isFinite(value) ? value + 0 : value < 0 ? -Number.MAX_VALUE : Number.MAX_VALUE;
+};
+var sliceSpecHint = (item) => {
+  if (item === "") return "; the item is empty, so remove the extra comma";
+  if (/[[\]()]/.test(item)) return "; omit the brackets and pass only what goes inside a[...] (list indices are not supported)";
+  if (/\b(?:True|False)\b/.test(item)) return "; boolean indexing is not supported";
+  if (/\bEllipsis\b/.test(item)) return "; write ... for an ellipsis";
+  if (/\.\s*newaxis\b/.test(item)) return "; write None or newaxis for a new axis";
+  if (/\bNone\b/.test(item) && item.includes(":")) return "; omit the bound instead of writing None";
+  if (/\d_\d/.test(item)) return "; digit separators are not supported";
+  if (/\b0[box]/i.test(item)) return "; write integers in decimal";
+  if (/\d[.ej]|\.\d/i.test(item)) return "; indices must be integers";
+  if (/[+-]\s+\d/.test(item)) return "; remove the space between the sign and the digits";
+  if (/\d\s+[+-]?\d/.test(item)) return "; separate items with commas";
+  if (item.split(":").length > 3) return "; a slice has at most two colons (start:stop:step)";
+  return "";
+};
+var sliceSpecError = (spec, index, item, op) => new Error(`${op}: cannot parse item ${index} (${JSON.stringify(item)}) of the spec ${JSON.stringify(spec)}: expected an integer, start:stop[:step], "...", "None", or "newaxis"${sliceSpecHint(item)}`);
+var isSliceSpace = (c) => c <= 32 ? c === 32 || c >= 9 && c <= 13 : c >= 160 && (c === 160 || c === 5760 || c >= 8192 && c <= 8202 || c === 8232 || c === 8233 || c === 8239 || c === 8287 || c === 12288 || c === 65279);
+var skipSliceSpace = (spec, i) => {
+  while (i < spec.length && isSliceSpace(spec.charCodeAt(i))) i++;
+  return i;
+};
+var scanSliceInteger = (spec, i) => {
+  const c = spec.charCodeAt(i);
+  const digits = c === 43 || c === 45 ? i + 1 : i;
+  let j = digits;
+  while (j < spec.length) {
+    const d = spec.charCodeAt(j);
+    if (d < 48 || d > 57) break;
+    j++;
+  }
+  return j > digits ? j : i;
+};
+var parseSliceSpec = (spec, op) => {
+  const out = [];
+  const n = spec.length;
+  let i = skipSliceSpace(spec, 0);
+  if (i === n) return out;
+  for (let index = 0; ; index++) {
+    const start = i;
+    let entry;
+    if (spec.startsWith("...", i)) {
+      entry = "...";
+      i += 3;
+    } else if (spec.startsWith("None", i)) {
+      entry = "newaxis";
+      i += 4;
+    } else if (spec.startsWith("newaxis", i)) {
+      entry = "newaxis";
+      i += 7;
+    } else {
+      let j = scanSliceInteger(spec, i);
+      const first = j > i ? sliceSpecInteger(spec.slice(i, j)) : null;
+      i = skipSliceSpace(spec, j);
+      if (spec.charCodeAt(i) !== 58) entry = first ?? void 0;
+      else {
+        i = skipSliceSpace(spec, i + 1);
+        j = scanSliceInteger(spec, i);
+        const stop = j > i ? sliceSpecInteger(spec.slice(i, j)) : null;
+        i = skipSliceSpace(spec, j);
+        let step = null;
+        if (spec.charCodeAt(i) === 58) {
+          i = skipSliceSpace(spec, i + 1);
+          j = scanSliceInteger(spec, i);
+          if (j > i) step = sliceSpecInteger(spec.slice(i, j));
+          i = j;
+        }
+        entry = first === null && stop === null && step === null ? null : [first, stop, step];
+      }
+    }
+    if (entry !== void 0) i = skipSliceSpace(spec, i);
+    if (entry === void 0 || i < n && spec.charCodeAt(i) !== 44) {
+      const end = spec.indexOf(",", start);
+      throw sliceSpecError(spec, index, spec.slice(start, end < 0 ? n : end).trim(), op);
+    }
+    out.push(entry);
+    i = i < n ? skipSliceSpace(spec, i + 1) : n;
+    if (i === n) return out;
+  }
+};
+var SLICE_SPEC_CACHE = /* @__PURE__ */ new Map();
+var sliceSpecEntries = (spec, op) => {
+  const cached = SLICE_SPEC_CACHE.get(spec);
+  if (cached !== void 0) return cached;
+  const entries = parseSliceSpec(spec, op);
+  if (spec.length > 256) return entries;
+  for (const entry of entries) if (Array.isArray(entry)) Object.freeze(entry);
+  if (SLICE_SPEC_CACHE.size >= 64) SLICE_SPEC_CACHE.delete(SLICE_SPEC_CACHE.keys().next().value);
+  SLICE_SPEC_CACHE.set(spec, Object.freeze(entries));
+  return entries;
+};
+var sliceEntryError = (entry, i, op) => entry === void 0 ? `${op}: spec[${i}] is undefined (Python None converts to undefined): use a string spec such as ":, None", or "newaxis" for a new axis, or null for a full axis` : typeof entry === "string" ? `${op}: spec[${i}] is the string ${JSON.stringify(entry)}: pass the whole NumPy-style spec as one string, such as "1:3, ::2", rather than an array of strings` : `${op}: spec[${i}] must be null, an integer, a [start, stop, step] array, "...", or "newaxis"`;
+var fillNewAxisStrides = (shape, strides, axes, bytesPerElement) => {
+  for (let k = axes.length - 1; k >= 0; k--) {
+    const i = axes[k];
+    const stride = i === shape.length - 1 ? bytesPerElement : strides[i + 1] * shape[i + 1];
+    strides[i] = stride >= -2147483648 && stride <= 2147483647 && stride !== 0 ? stride : bytesPerElement;
+  }
+};
+var nocopyReshapeStrides = (oldShape, oldStrides, newShape, bytesPerElement) => {
+  const oldDims = [];
+  const oldSteps = [];
+  for (let i = 0; i < oldShape.length; i++) if (oldShape[i] !== 1) {
+    oldDims.push(oldShape[i]);
+    oldSteps.push(oldStrides[i]);
+  }
+  const newnd = newShape.length;
+  const oldnd = oldDims.length;
+  const newStrides = new Array(newnd).fill(0);
+  let oi = 0, oj = 1, ni = 0, nj = 1;
+  while (ni < newnd && oi < oldnd) {
+    let np = newShape[ni];
+    let op = oldDims[oi];
+    while (np !== op) {
+      if (np < op) np *= newShape[nj++];
+      else op *= oldDims[oj++];
+    }
+    for (let ok = oi; ok < oj - 1; ok++) if (oldSteps[ok] !== oldDims[ok + 1] * oldSteps[ok + 1]) return null;
+    newStrides[nj - 1] = oldSteps[oj - 1];
+    for (let nk = nj - 1; nk > ni; nk--) newStrides[nk - 1] = newStrides[nk] * newShape[nk];
+    ni = nj++;
+    oi = oj++;
+  }
+  const last = ni >= 1 ? newStrides[ni - 1] : bytesPerElement;
+  for (let nk = ni; nk < newnd; nk++) newStrides[nk] = last;
+  return newStrides;
+};
+var broadcastStrides = (shape, stridesBytes, target, op) => {
+  const lead = target.length - shape.length;
+  assert(lead >= 0, `${op}: cannot broadcast shape [${shape}] to [${target}]`);
+  const out = new Array(target.length);
+  for (let i = 0; i < target.length; i++) {
+    if (i < lead) {
+      out[i] = 0;
+      continue;
+    }
+    const dim = shape[i - lead];
+    if (dim === target[i]) out[i] = stridesBytes[i - lead];
+    else {
+      assert(dim === 1, `${op}: cannot broadcast shape [${shape}] to [${target}]`);
+      out[i] = 0;
+    }
+  }
+  return out;
+};
+var coalesceDims = (shape, strides, keep = []) => {
+  const outShape = [];
+  const outStrides = strides.map(() => []);
+  const axes = new Array(shape.length).fill(-1);
+  let lastKept = true;
+  for (let d = 0; d < shape.length; d++) {
+    const n = shape[d];
+    const kept = keep[d] === true;
+    if (n === 1 && !kept) continue;
+    const last = outShape.length - 1;
+    if (!kept && !lastKept && strides.every((s, k) => outStrides[k][last] === s[d] * n)) {
+      outShape[last] *= n;
+      for (let k = 0; k < strides.length; k++) outStrides[k][last] = strides[k][d];
+    } else {
+      outShape.push(n);
+      for (let k = 0; k < strides.length; k++) outStrides[k].push(strides[k][d]);
+      lastKept = kept;
+    }
+    if (kept) axes[d] = outShape.length - 1;
+  }
+  return { shape: outShape, strides: outStrides, axes };
+};
+var mayAddressTwice = (shape, stridesBytes, bytesPerElement) => {
+  const dims = [];
+  for (let i = 0; i < shape.length; i++) {
+    if (shape[i] <= 1) continue;
+    if (stridesBytes[i] === 0) return true;
+    dims.push([Math.abs(stridesBytes[i]), shape[i]]);
+  }
+  dims.sort((a, b) => a[0] - b[0]);
+  let extent2 = bytesPerElement;
+  for (const [stride, dim] of dims) {
+    if (stride < extent2) return true;
+    extent2 += (dim - 1) * stride;
+  }
+  return false;
+};
+var PAD_MODE_CODE = { constant: 0, edge: 1, reflect: 2, symmetric: 3, wrap: 4 };
+var modFloor = (i, p) => (i % p + p) % p;
+var padSourceIndex = (i, n, mode) => {
+  if (i >= 0 && i < n) return i;
+  if (mode === "constant") return -1;
+  if (mode === "edge") return i < 0 ? 0 : n - 1;
+  if (mode === "wrap") return modFloor(i, n);
+  if (mode === "symmetric") {
+    const p2 = 2 * n, j2 = modFloor(i, p2);
+    return j2 < n ? j2 : p2 - 1 - j2;
+  }
+  if (n === 1) return 0;
+  const p = 2 * n - 2, j = modFloor(i, p);
+  return j < n ? j : p - j;
+};
+var ndarrayBase = /* @__PURE__ */ Symbol("Ndarray.base");
+var ndarrayView = /* @__PURE__ */ Symbol("Ndarray.view");
+var ndarrayAssertAlive = /* @__PURE__ */ Symbol("Ndarray.assertAlive");
+var placeView = (parent, shape, stridesBytes, offsetBytes, bytesPerElement, granularity) => {
+  const extent2 = byteExtent(shape, stridesBytes, offsetBytes);
+  if (!extent2) return { offsetBytes: 0, byteLength: 0, shiftBytes: 0 };
+  assert(extent2.min >= 0 && extent2.max + bytesPerElement <= parent.byteLength, "internal error: ndarray view escapes its base storage");
+  const shiftBytes = extent2.min - extent2.min % granularity;
+  return { offsetBytes: offsetBytes - shiftBytes, byteLength: extent2.max + bytesPerElement - shiftBytes, shiftBytes };
 };
 var Ndarray = class {
   dtype;
@@ -1439,6 +2665,7 @@ var Ndarray = class {
   bytesPerElement;
   numel;
   byteLength;
+  [ndarrayBase] = null;
   constructor(dtype, shape, stridesBytes, offsetBytes, byteLength) {
     this.dtype = dtype;
     this.shape = shape;
@@ -1451,11 +2678,14 @@ var Ndarray = class {
   get ndim() {
     return this.shape.length;
   }
-  get wgslScalarType() {
-    return dtypeInfo(this.dtype).wgslScalarType;
+  get wgslElementType() {
+    return dtypeInfo(this.dtype).wgslElementType;
   }
   get isContiguousC() {
-    return isContiguousRowMajor(this.shape, this.stridesBytes, this.offsetBytes, this.bytesPerElement);
+    return isContiguousRowMajor(this.shape, this.stridesBytes, this.bytesPerElement);
+  }
+  get base() {
+    return this[ndarrayBase];
   }
   layout() {
     return { shape: this.shape.slice(), stridesBytes: this.stridesBytes.slice(), offsetBytes: this.offsetBytes };
@@ -1465,14 +2695,23 @@ var CPUndarray = class _CPUndarray extends Ndarray {
   _basePtrBytes;
   _shapePtr;
   _stridesPtr;
+  _pointers;
+  _pointerLength;
   _destroyed = false;
   _buf = null;
   _all = null;
-  constructor(dtype, shape, stridesBytes, offsetBytes, byteLength, basePtrBytes, shapePtr, stridesPtr) {
+  _components;
+  _componentBytes;
+  constructor(dtype, shape, stridesBytes, offsetBytes, byteLength, basePtrBytes, shapePtr, stridesPtr, pointers) {
     super(dtype, shape, stridesBytes, offsetBytes, byteLength);
+    const info = dtypeInfo(dtype);
+    this._components = info.components;
+    this._componentBytes = info.ctor.BYTES_PER_ELEMENT;
     this._basePtrBytes = basePtrBytes;
     this._shapePtr = shapePtr;
     this._stridesPtr = stridesPtr;
+    this._pointers = pointers;
+    this._pointerLength = pointers ? shape.length >>> 0 : 0;
   }
   static empty(dtype, layout) {
     wasm.memory();
@@ -1496,7 +2735,7 @@ var CPUndarray = class _CPUndarray extends Ndarray {
       for (let i = 0; i < stridesBytes.length; i++) strideView[i] = stridesBytes[i] | 0;
       basePtrBytes = byteLength > 0 ? wasm.allocBytes(byteLength >>> 0) : 0;
       assert(basePtrBytes !== 0 || byteLength === 0, `CPUndarray.empty(): backing allocation failed (${byteLength} bytes)`);
-      return new _CPUndarray(dtype, shape, stridesBytes, offsetBytes, byteLength, basePtrBytes, shapePtr, stridesPtr);
+      return new _CPUndarray(dtype, shape, stridesBytes, offsetBytes, byteLength, basePtrBytes, shapePtr, stridesPtr, true);
     } catch (error) {
       if (basePtrBytes) wasm.freeBytes(basePtrBytes, byteLength >>> 0);
       if (stridesPtr) wasm.freeU32(stridesPtr, ndim);
@@ -1518,9 +2757,9 @@ var CPUndarray = class _CPUndarray extends Ndarray {
     const dst = _CPUndarray.empty(dtype, { shape });
     try {
       assert(dst.isContiguousC, "CPUndarray.fromArray currently requires a contiguous row-major layout");
-      assert(src.length >= dst.numel, `source length (${src.length}) must be >= numel (${dst.numel})`);
+      const count = assertSourceLength(dtype, dst.numel, src.length);
       const data = dst.data();
-      for (let i = 0; i < dst.numel; i++) data[i] = src[i];
+      for (let i = 0; i < count; i++) data[i] = src[i];
       return dst;
     } catch (error) {
       dst.destroy();
@@ -1528,10 +2767,11 @@ var CPUndarray = class _CPUndarray extends Ndarray {
     }
   }
   get residency() {
-    return "cpu-webassembly";
+    return "cpu";
   }
   get destroyed() {
-    return this._destroyed;
+    const root = this[ndarrayBase];
+    return this._destroyed || root !== null && root._destroyed;
   }
   get basePtrBytes() {
     this.assertAlive();
@@ -1539,14 +2779,43 @@ var CPUndarray = class _CPUndarray extends Ndarray {
   }
   get shapePtr() {
     this.assertAlive();
+    this.ensurePointers();
     return this._shapePtr;
   }
   get stridesPtr() {
     this.assertAlive();
+    this.ensurePointers();
     return this._stridesPtr;
   }
   assertAlive() {
-    assert(!this._destroyed, "CPUndarray has been destroyed");
+    assert(!this.destroyed, "CPUndarray has been destroyed");
+  }
+  [ndarrayAssertAlive]() {
+    this.assertAlive();
+  }
+  ensurePointers() {
+    if (this._pointers) return;
+    const ndim = this.ndim >>> 0;
+    let shapePtr = 0;
+    let stridesPtr = 0;
+    try {
+      shapePtr = wasm.allocU32(ndim);
+      assert(shapePtr !== 0 || ndim === 0, `CPUndarray: shape allocation failed (${ndim} elements)`);
+      stridesPtr = wasm.allocU32(ndim);
+      assert(stridesPtr !== 0 || ndim === 0, `CPUndarray: strides allocation failed (${ndim} elements)`);
+      const shapeView = wasm.u32view(shapePtr, ndim);
+      for (let i = 0; i < ndim; i++) shapeView[i] = this.shape[i] >>> 0;
+      const strideView = wasm.i32view(stridesPtr, ndim);
+      for (let i = 0; i < ndim; i++) strideView[i] = this.stridesBytes[i] | 0;
+    } catch (error) {
+      if (stridesPtr) wasm.freeU32(stridesPtr, ndim);
+      if (shapePtr) wasm.freeU32(shapePtr, ndim);
+      throw error;
+    }
+    this._shapePtr = shapePtr;
+    this._stridesPtr = stridesPtr;
+    this._pointerLength = ndim;
+    this._pointers = true;
   }
   ensureAllView() {
     this.assertAlive();
@@ -1566,12 +2835,9 @@ var CPUndarray = class _CPUndarray extends Ndarray {
   data() {
     this.assertAlive();
     assert(this.isContiguousC, "CPUndarray.data() requires a contiguous row-major layout (use backingBytes() for raw backing storage)");
-    if (this.numel === 0) {
-      const buf = wasm.memory().buffer;
-      const ctor = dtypeInfo(this.dtype).ctor;
-      return new ctor(buf, 0, 0);
-    }
-    return new (dtypeInfo(this.dtype)).ctor(wasm.memory().buffer, this._basePtrBytes + this.offsetBytes >>> 0, this.numel >>> 0);
+    const ctor = dtypeInfo(this.dtype).ctor;
+    if (this.numel === 0) return new ctor(wasm.memory().buffer, 0, 0);
+    return new ctor(wasm.memory().buffer, this._basePtrBytes + this.offsetBytes >>> 0, this.numel * this._components >>> 0);
   }
   offsetBytesAt(indices) {
     this.assertAlive();
@@ -1592,46 +2858,65 @@ var CPUndarray = class _CPUndarray extends Ndarray {
   get(...indices) {
     const off = this.offsetBytesAt(indices);
     const abs = this._basePtrBytes + off >>> 0;
-    assert(abs % this.bytesPerElement === 0, "internal error: misaligned element address");
-    const i = abs / this.bytesPerElement;
+    assert(abs % this._componentBytes === 0, "internal error: misaligned element address");
+    const i = abs / this._componentBytes;
     const all = this.ensureAllView();
-    return all[i];
+    if (this._components === 1) return all[i];
+    return [all[i], all[i + 1]];
   }
   set(value, ...indices) {
     const off = this.offsetBytesAt(indices);
     const abs = this._basePtrBytes + off >>> 0;
-    assert(abs % this.bytesPerElement === 0, "internal error: misaligned element address");
-    const i = abs / this.bytesPerElement;
+    assert(abs % this._componentBytes === 0, "internal error: misaligned element address");
+    const i = abs / this._componentBytes;
     const all = this.ensureAllView();
-    all[i] = value;
+    if (this._components === 1) {
+      assert(!Array.isArray(value), () => `CPUndarray.set(): a [re, im] value requires a complex dtype (got ${this.dtype})`);
+      all[i] = value;
+      return;
+    }
+    if (typeof value === "number") {
+      all[i] = value;
+      all[i + 1] = 0;
+      return;
+    }
+    assert(Array.isArray(value) && value.length === 2, () => `CPUndarray.set(): ${this.dtype} values must be numbers or [re, im] tuples`);
+    all[i] = value[0];
+    all[i + 1] = value[1];
   }
   zero_() {
     this.assertAlive();
     if (this.byteLength === 0) return;
-    this.backingBytes().fill(0);
-  }
-  uploadToGPU(ctx, desc = {}) {
     const bytes = this.backingBytes();
-    const sb = new StorageBuffer(ctx.device, ctx.queue, {
-      label: desc.label,
-      byteLength: this.byteLength,
-      data: bytes,
-      copyDst: desc.copyDst,
-      copySrc: desc.copySrc,
-      usage: desc.usage
-    });
-    return new GPUndarray(this.dtype, this.shape.slice(), this.stridesBytes.slice(), this.offsetBytes, this.byteLength, sb, 0, true, ctx.readback ?? null);
+    if (this[ndarrayBase] === null) {
+      bytes.fill(0);
+      return;
+    }
+    if (this.isContiguousC) {
+      bytes.fill(0, this.offsetBytes, this.offsetBytes + this.numel * this.bytesPerElement);
+      return;
+    }
+    forEachElementOffset(this.shape, this.stridesBytes, this.offsetBytes, (off) => bytes.fill(0, off, off + this.bytesPerElement));
+  }
+  [ndarrayView](shape, stridesBytes, offsetBytes, dtype = this.dtype) {
+    this.assertAlive();
+    const place = placeView(this, shape, stridesBytes, offsetBytes, dtypeInfo(dtype).bytesPerElement, 1);
+    const view = new _CPUndarray(dtype, shape, stridesBytes, place.offsetBytes, place.byteLength, this._basePtrBytes + place.shiftBytes >>> 0, 0, 0, false);
+    view[ndarrayBase] = this[ndarrayBase] ?? this;
+    return view;
   }
   destroy() {
     if (this._destroyed) return;
-    const ndim = this.ndim >>> 0;
-    if (this._basePtrBytes) wasm.freeBytes(this._basePtrBytes, this.byteLength >>> 0);
-    if (this._stridesPtr) wasm.freeU32(this._stridesPtr, ndim);
-    if (this._shapePtr) wasm.freeU32(this._shapePtr, ndim);
+    if (this[ndarrayBase] === null && this._basePtrBytes) wasm.freeBytes(this._basePtrBytes, this.byteLength >>> 0);
+    if (this._pointers) {
+      if (this._stridesPtr) wasm.freeU32(this._stridesPtr, this._pointerLength);
+      if (this._shapePtr) wasm.freeU32(this._shapePtr, this._pointerLength);
+    }
     this._destroyed = true;
     this._basePtrBytes = 0;
     this._shapePtr = 0;
     this._stridesPtr = 0;
+    this._pointers = false;
     this._buf = null;
     this._all = null;
   }
@@ -1640,15 +2925,15 @@ var GPUndarray = class _GPUndarray extends Ndarray {
   buffer;
   baseOffsetBytes;
   owned;
-  readback;
-  constructor(dtype, shape, stridesBytes, offsetBytes, byteLength, buffer, baseOffsetBytes = 0, owned = false, readback = null) {
+  _destroyed = false;
+  constructor(dtype, shape, stridesBytes, offsetBytes, byteLength, buffer, baseOffsetBytes = 0, owned = false) {
     super(dtype, shape, stridesBytes, offsetBytes, byteLength);
-    assert(Number.isInteger(baseOffsetBytes) && baseOffsetBytes >= 0, `baseOffsetBytes must be an integer >= 0 (got ${baseOffsetBytes})`);
+    assert(Number.isSafeInteger(baseOffsetBytes) && baseOffsetBytes >= 0, `baseOffsetBytes must be a safe integer >= 0 (got ${baseOffsetBytes})`);
     assert((baseOffsetBytes & 3) === 0, `baseOffsetBytes must be 4-byte aligned for storage buffers (got ${baseOffsetBytes})`);
+    validateStorageBufferRange(buffer, baseOffsetBytes, byteLength);
     this.buffer = buffer;
     this.baseOffsetBytes = baseOffsetBytes;
     this.owned = owned;
-    this.readback = readback;
   }
   static empty(ctx, dtype, layout, desc = {}) {
     const info = dtypeInfo(dtype);
@@ -1663,7 +2948,7 @@ var GPUndarray = class _GPUndarray extends Ndarray {
       copySrc: desc.copySrc,
       usage: desc.usage
     });
-    return new _GPUndarray(dtype, shape, stridesBytes, offsetBytes, byteLength, sb, 0, true, ctx.readback ?? null);
+    return new _GPUndarray(dtype, shape, stridesBytes, offsetBytes, byteLength, sb, 0, true);
   }
   static wrap(buffer, dtype, layout, baseOffsetBytes = 0) {
     const info = dtypeInfo(dtype);
@@ -1674,19 +2959,1759 @@ var GPUndarray = class _GPUndarray extends Ndarray {
     return new _GPUndarray(dtype, shape, stridesBytes, offsetBytes, byteLength, buffer, baseOffsetBytes, false);
   }
   get residency() {
-    return "gpu-storagebuffer";
+    return "gpu";
+  }
+  assertAlive() {
+    const root = this[ndarrayBase];
+    assert(!this._destroyed && !(root !== null && root._destroyed), "GPUndarray has been destroyed");
+  }
+  [ndarrayAssertAlive]() {
+    this.assertAlive();
+    validateStorageBufferRange(this.buffer, this.baseOffsetBytes, this.byteLength);
   }
   bindingResource() {
+    this.assertAlive();
+    validateStorageBufferRange(this.buffer, this.baseOffsetBytes, this.byteLength, true);
+    assert((this.buffer.offsetBytes + this.baseOffsetBytes) % this.buffer.device.limits.minStorageBufferOffsetAlignment === 0, "GPUndarray binding offset must satisfy minStorageBufferOffsetAlignment");
     return { buffer: this.buffer, offset: this.baseOffsetBytes, size: alignTo(this.byteLength, 4) };
   }
-  async readbackToCPU() {
-    assert(this.buffer.canReadback, "GPUndarray.readbackToCPU() requires the underlying StorageBuffer to be created with copySrc: true");
-    const cpu = CPUndarray.empty(this.dtype, { shape: this.shape, stridesBytes: this.stridesBytes, offsetBytes: this.offsetBytes });
+  [ndarrayView](shape, stridesBytes, offsetBytes, dtype = this.dtype) {
+    this[ndarrayAssertAlive]();
+    const place = placeView(this, shape, stridesBytes, offsetBytes, dtypeInfo(dtype).bytesPerElement, 4);
+    const view = new _GPUndarray(dtype, shape, stridesBytes, place.offsetBytes, place.byteLength, this.buffer, this.baseOffsetBytes + place.shiftBytes, false);
+    view[ndarrayBase] = this[ndarrayBase] ?? this;
+    return view;
+  }
+  destroy() {
+    if (this._destroyed) return;
+    this._destroyed = true;
+    if (this.owned) this.buffer.destroy();
+  }
+};
+var opName = (op) => `compute.ndarray.${op}`;
+var qualifiedName = (op) => op.startsWith("compute.") ? op : opName(op);
+var assertNdarray = (a, op, label = "array") => {
+  assert(a instanceof CPUndarray || a instanceof GPUndarray, `${opName(op)}: ${label} must be a CPUndarray or GPUndarray`);
+  return a;
+};
+var hasGPUOptions = (options) => options.label !== void 0 || options.copySrc !== void 0 || options.copyDst !== void 0 || options.usage !== void 0 || options.encoder !== void 0 || options.out !== void 0;
+var ARITHMETIC_MODE = { saturate: true, nearest: true };
+var resolveIntMode = (src, options, op) => {
+  assert(options.overflow === void 0 || options.overflow === "wrap" || options.overflow === "saturate", `${opName(op)}: overflow must be "wrap" or "saturate" (got ${String(options.overflow)})`);
+  assert(options.rounding === void 0 || options.rounding === "trunc" || options.rounding === "nearest-even", `${opName(op)}: rounding must be "trunc" or "nearest-even" (got ${String(options.rounding)})`);
+  return { saturate: (options.overflow ?? (isFloatDType(src) ? "saturate" : "wrap")) === "saturate", nearest: options.rounding === "nearest-even" };
+};
+var elementBits = (dtype, value) => {
+  const buffer = new ArrayBuffer(16);
+  const components = new (dtypeInfo(dtype)).ctor(buffer);
+  if (typeof value === "number") components[0] = value;
+  else {
+    components[0] = value[0];
+    components[1] = value[1];
+  }
+  return new Uint32Array(buffer);
+};
+var validateElementValue = (dtype, value, op) => {
+  if (isComplexDType(dtype)) {
+    assert(typeof value === "number" || Array.isArray(value) && value.length === 2 && typeof value[0] === "number" && typeof value[1] === "number", `${opName(op)}: a ${dtype} value must be a number or a [re, im] tuple of numbers (got ${String(value)})`);
+    return;
+  }
+  assert(!Array.isArray(value), `${opName(op)}: a [re, im] value requires a complex dtype (got ${dtype})`);
+  assert(typeof value === "number", `${opName(op)}: value must be a number (got ${String(value)})`);
+  const range = INTEGER_RANGE[dtype];
+  if (range) assert(Number.isInteger(value) && value >= range[0] && value <= range[1], `${opName(op)}: value ${value} is not exactly representable as ${dtype}`);
+};
+var rootOf = (a) => a[ndarrayBase] ?? a;
+var CPU_MAX_RANK = 64;
+var GPU_MAX_RANK = 8;
+var WASM_STATUS = ["ok", "invalid dtype code", "invalid mode code", "invalid rank", "invalid pointer", "overlapping source and destination ranges", "source layout out of bounds", "destination layout out of bounds", "invalid shape", "invalid tap table", "invalid parameters"];
+var checkWasmStatus = (status, op) => {
+  assert(status === 0, `${opName(op)}: the WebAssembly kernel rejected the request (status ${status}: ${WASM_STATUS[status] ?? "unknown"})`);
+};
+var WasmScratch = class {
+  releases = [];
+  u32(values) {
+    const n = Math.max(values.length, 1);
+    const ptr = wasm.allocU32(n);
+    assert(ptr !== 0, `compute.ndarray: WebAssembly scratch allocation failed (${n} u32 words)`);
+    this.releases.push(() => wasm.freeU32(ptr, n));
+    const view = wasm.u32view(ptr, values.length);
+    if (ArrayBuffer.isView(values)) view.set(values);
+    else for (let i = 0; i < values.length; i++) view[i] = values[i] >>> 0;
+    return ptr;
+  }
+  f64(values) {
+    const n = Math.max(values.length, 1);
+    const ptr = wasm.allocF64(n);
+    assert(ptr !== 0, `compute.ndarray: WebAssembly scratch allocation failed (${n} f64 values)`);
+    this.releases.push(() => wasm.freeF64(ptr, n));
+    wasm.f64view(ptr, values.length).set(values);
+    return ptr;
+  }
+  release() {
+    for (const release of this.releases.splice(0)) release();
+  }
+};
+var withWasmScratch = (run) => {
+  const scratch = new WasmScratch();
+  try {
+    return run(scratch);
+  } finally {
+    scratch.release();
+  }
+};
+var assertRank = (rank, limit, backend, op) => {
+  assert(rank <= limit, `${qualifiedName(op)}: ${backend} operations support at most ${limit} dimensions after coalescing (got ${rank})`);
+};
+var cpuCopy = (dst, src, srcStrides, mode, op) => {
+  if (dst.numel === 0) return;
+  const c = coalesceDims(dst.shape, [srcStrides, dst.stridesBytes]);
+  assertRank(c.shape.length, CPU_MAX_RANK, "CPU", op);
+  const codes = DTYPE_CODE[dst.dtype] | DTYPE_CODE[src.dtype] << 4 | (mode.saturate ? 256 : 0) | (mode.nearest ? 512 : 0);
+  withWasmScratch((scratch) => {
+    const layout = scratch.u32([dst.offsetBytes, src.offsetBytes, ...c.shape, ...c.strides[0], ...c.strides[1]]);
+    checkWasmStatus(ndarrayf.copy(dst.basePtrBytes, dst.byteLength, src.basePtrBytes, src.byteLength, layout, c.shape.length, codes), op);
+  });
+};
+var cpuMayOverlap = (a, b) => {
+  if (rootOf(a) !== rootOf(b) || a.byteLength === 0 || b.byteLength === 0) return false;
+  return a.basePtrBytes < b.basePtrBytes + b.byteLength && b.basePtrBytes < a.basePtrBytes + a.byteLength;
+};
+var cpuPad = (dst, src, before, keep, mode, bits, op) => {
+  if (dst.numel === 0) return;
+  const c = coalesceDims(dst.shape, [src.stridesBytes, dst.stridesBytes], keep);
+  assertRank(c.shape.length, CPU_MAX_RANK, "CPU", op);
+  const kept = new Map(c.axes.flatMap((index, axis) => index >= 0 ? [[index, axis]] : []));
+  const srcShape = c.shape.map((n, i) => kept.has(i) ? src.shape[kept.get(i)] : n);
+  const lead = c.shape.map((_, i) => kept.has(i) ? before[kept.get(i)] : 0);
+  withWasmScratch((scratch) => {
+    const layout = scratch.u32([dst.offsetBytes, src.offsetBytes, ...c.shape, ...srcShape, ...lead, ...c.strides[0], ...c.strides[1]]);
+    const value = scratch.u32(bits);
+    const srcLength = src.numel === 0 ? 0 : src.byteLength;
+    checkWasmStatus(ndarrayf.pad(dst.basePtrBytes, dst.byteLength, srcLength === 0 ? 0 : src.basePtrBytes, srcLength, layout, c.shape.length, DTYPE_CODE[dst.dtype] | PAD_MODE_CODE[mode] << 8, value), op);
+  });
+};
+var cpuAffine = (dst, src, form, params, epsilon, range, op) => {
+  if (dst.numel === 0) return;
+  const none = dst.shape.map(() => 0);
+  const c = coalesceDims(dst.shape, [src.stridesBytes, dst.stridesBytes, ...[0, 1, 2, 3].map((k) => params[k]?.strides ?? none)]);
+  assertRank(c.shape.length, CPU_MAX_RANK, "CPU", op);
+  withWasmScratch((scratch) => {
+    const slots = [0, 1, 2, 3].flatMap((k) => {
+      const q = params[k];
+      if (!q) return [0, 0, 0];
+      if ("values" in q) return [scratch.f64(q.values), q.values.length, 0];
+      return [q.array.basePtrBytes, q.array.byteLength / 8, q.array.offsetBytes / 8];
+    });
+    const elements = c.strides.slice(2).flatMap((strides) => strides.map((stride) => stride / 8));
+    const layout = scratch.u32([dst.offsetBytes, src.offsetBytes, ...slots, ...c.shape, ...c.strides[0], ...c.strides[1], ...elements]);
+    checkWasmStatus(ndarrayf.affine(dst.basePtrBytes, dst.byteLength, src.basePtrBytes, src.byteLength, layout, c.shape.length, DTYPE_CODE[dst.dtype] | DTYPE_CODE[src.dtype] << 4 | form << 8, scratch.f64([epsilon, range[0], range[1]])), op);
+  });
+};
+var RESIZE_BOUNDARIES = ["edge", "constant", "reflect", "symmetric", "wrap", "renormalize"];
+var MAX_RESIZE_LEVELS = 3;
+var RESIZE_WRITE_COST = { cpu: 0.4, gpu: 6 };
+var CPU_INTERMEDIATE_BYTES = 67108864;
+var nearestResizeIndex = (d, nIn, nOut) => {
+  const product2 = (2 * d + 1) * nIn, divisor = 2 * nOut;
+  const quotient = Math.floor(product2 / divisor);
+  const index = Number.isSafeInteger(product2) ? quotient * divisor > product2 ? quotient - 1 : quotient : Number(BigInt(2 * d + 1) * BigInt(nIn) / BigInt(divisor));
+  return Math.min(index, nIn - 1);
+};
+var resizeCoordinate = (d, nIn, nOut, alignCorners) => {
+  if (alignCorners && nOut === 1) return { i: 0, t: 0 };
+  const den = alignCorners ? nOut - 1 : 2 * nOut;
+  const product2 = alignCorners ? d * (nIn - 1) : (2 * d + 1) * nIn;
+  if (Number.isSafeInteger(product2) && product2 + den <= Number.MAX_SAFE_INTEGER) {
+    const num2 = alignCorners ? product2 : product2 - nOut;
+    let i2 = Math.floor(num2 / den), r2 = num2 - i2 * den;
+    if (r2 < 0) {
+      i2--;
+      r2 += den;
+    } else if (r2 >= den) {
+      i2++;
+      r2 -= den;
+    }
+    return { i: i2, t: r2 / den };
+  }
+  const num = alignCorners ? BigInt(d) * BigInt(nIn - 1) : BigInt(2 * d + 1) * BigInt(nIn) - BigInt(nOut), wide = BigInt(den);
+  let i = num / wide, r = num - i * wide;
+  if (r < 0n) {
+    i -= 1n;
+    r += wide;
+  }
+  return { i: Number(i), t: Number(r) / den };
+};
+var resampleCoordinate = (d, scale, offset) => {
+  const x = d * scale + offset, i = Math.floor(x);
+  return { i, t: x - i };
+};
+var nearestResampleIndex = (d, scale, offset) => {
+  const { i, t } = resampleCoordinate(d, scale, offset);
+  return t >= 0.5 ? i + 1 : i;
+};
+var linearWeight = (x) => {
+  x = Math.abs(x);
+  return x < 1 ? 1 - x : 0;
+};
+var cubicWeight = (x, a) => {
+  x = Math.abs(x);
+  if (x <= 1) return (x - 1) * ((a + 2) * x * x - x - 1);
+  if (x < 2) return a * (x - 1) * (x - 2) * (x - 2);
+  return 0;
+};
+var resizeTaps = (i, t, fs, cubic, a, ks, ws) => {
+  const support = cubic ? 2 : 1;
+  let n = 0;
+  if (fs === 1) {
+    if (t === 0) {
+      ks[0] = i;
+      ws[0] = 1;
+      return 1;
+    }
+    for (let k = i - support + 1; k <= i + support; k++, n++) {
+      const x = k - i - t;
+      ks[n] = k;
+      ws[n] = cubic ? cubicWeight(x, a) : linearWeight(x);
+    }
+    return n;
+  }
+  const center = i + t, reach = support * fs;
+  for (let k = Math.ceil(center - reach), end = Math.floor(center + reach); k <= end; k++, n++) {
+    const x = (k - i - t) / fs;
+    ks[n] = k;
+    ws[n] = cubic ? cubicWeight(x, a) : linearWeight(x);
+  }
+  return n;
+};
+var ResizeTableWriter = class {
+  n;
+  f32;
+  op;
+  capacity = 0;
+  words;
+  offsets;
+  index = new Int32Array(0);
+  weight = new Float64Array(0);
+  count = 0;
+  rows = 0;
+  maxTaps = 0;
+  constructor(n, capacity, f32, op) {
+    this.n = n;
+    this.f32 = f32;
+    this.op = op;
+    this.offsets = new Int32Array(f32 ? 0 : n + 1);
+    this.grow(Math.max(capacity, 1));
+  }
+  grow(capacity) {
+    const { offsets, index, weight, count, n } = this;
+    if (this.f32) {
+      const words = new Uint32Array(n + 1 + 2 * capacity);
+      words.set(offsets.subarray(0, this.rows + 1));
+      this.words = words;
+      this.offsets = new Int32Array(words.buffer, 0, n + 1);
+      this.index = new Int32Array(words.buffer, 4 * (n + 1), capacity);
+      this.weight = new Float32Array(words.buffer, 4 * (n + 1 + capacity), capacity);
+    } else {
+      this.index = new Int32Array(capacity);
+      this.weight = new Float64Array(capacity);
+    }
+    this.index.set(index.subarray(0, count));
+    this.weight.set(weight.subarray(0, count));
+    this.capacity = capacity;
+  }
+  row(index, weight, taps) {
+    if (this.count + taps > this.capacity) {
+      assert(this.count + taps <= 2147483647, `${opName(this.op)}: a resize tap table needs more than 2^31 - 1 taps`);
+      this.grow(Math.min(Math.max(2 * this.capacity, this.count + taps), 2147483647));
+    }
+    const start = this.count;
+    for (let j = 0; j < taps; j++) {
+      const w = this.f32 ? Math.fround(weight[j]) : weight[j];
+      if (w === 0 && taps > 1) continue;
+      this.index[this.count] = index[j];
+      this.weight[this.count++] = w;
+    }
+    if (this.count - start === 1) this.weight[start] = 1;
+    this.offsets[++this.rows] = this.count;
+    this.maxTaps = Math.max(this.maxTaps, this.count - start);
+  }
+  finish() {
+    const { n, count, maxTaps } = this;
+    if (!this.words) return { offsets: this.offsets, index: this.index.subarray(0, count), weight: this.weight.subarray(0, count), maxTaps };
+    this.words.copyWithin(n + 1 + count, n + 1 + this.capacity, n + 1 + this.capacity + count);
+    const words = this.words.subarray(0, n + 1 + 2 * count);
+    return { offsets: this.offsets, index: this.index.subarray(0, count), weight: new Float32Array(words.buffer, 4 * (n + 1 + count), count), maxTaps, words };
+  }
+};
+var buildResizeTable = (axis, sampling, f32, op) => {
+  const { nIn, nOut, grid } = axis;
+  const nearest = sampling.method === "nearest", cubic = sampling.method === "cubic", support = cubic ? 2 : 1, a = sampling.cubicCoefficient;
+  const resample = "scale" in grid;
+  const fs = !sampling.antialias ? 1 : resample ? Math.max(1, Math.abs(grid.scale)) : nIn > nOut && nOut > 0 ? nIn / nOut : 1;
+  const renormalize = axis.boundary === "renormalize", mode = axis.boundary;
+  const map = (k) => k >= 0 && k < nIn ? k : renormalize ? -1 : padSourceIndex(k, nIn, mode);
+  const perRow = nearest ? 1 : fs > 1 ? Math.floor(2 * support * fs) + 2 : 2 * support;
+  const table = new ResizeTableWriter(nOut, Math.min(nOut * perRow, 1 << 20), f32, op);
+  const ks = new Float64Array(perRow), ws = new Float64Array(perRow), ri = new Int32Array(perRow), rw = new Float64Array(perRow), slots = /* @__PURE__ */ new Map();
+  for (let d = 0; d < nOut; d++) {
+    let taps = 0;
+    if (nearest) {
+      ri[0] = resample ? map(nearestResampleIndex(d, grid.scale, grid.offset)) : nearestResizeIndex(d, nIn, nOut);
+      rw[0] = 1;
+      table.row(ri, rw, 1);
+      continue;
+    }
+    const { i, t } = resample ? resampleCoordinate(d, grid.scale, grid.offset) : resizeCoordinate(d, nIn, nOut, grid.alignCorners);
+    if (fs === 1 && t === 0) {
+      ri[0] = map(i);
+      rw[0] = 1;
+      table.row(ri, rw, 1);
+      continue;
+    }
+    if (fs === 1 && i - support + 1 >= 0 && i + support < nIn) {
+      for (let k = i - support + 1; k <= i + support; k++) {
+        const x = k - i - t, w = cubic ? cubicWeight(x, a) : linearWeight(x);
+        if (w !== 0) {
+          ri[taps] = k;
+          rw[taps++] = w;
+        }
+      }
+    } else {
+      const raw = resizeTaps(i, t, fs, cubic, a, ks, ws), inside = ks[0] >= 0 && ks[raw - 1] < nIn, small = raw <= 16;
+      if (!inside && !small) slots.clear();
+      for (let j = 0; j < raw; j++) {
+        const w = ws[j];
+        if (w === 0) continue;
+        let k = ks[j];
+        if (!inside) {
+          if (renormalize) {
+            if (k < 0 || k >= nIn) continue;
+          } else k = padSourceIndex(k, nIn, mode);
+          let slot = -1;
+          if (small) {
+            for (let p = 0; p < taps; p++) if (ri[p] === k) {
+              slot = p;
+              break;
+            }
+          } else slot = slots.get(k) ?? -1;
+          if (slot >= 0) {
+            rw[slot] += w;
+            continue;
+          }
+          if (!small) slots.set(k, taps);
+        }
+        ri[taps] = k;
+        rw[taps++] = w;
+      }
+      let kept = 0;
+      for (let p = 0; p < taps; p++) if (rw[p] !== 0) {
+        ri[kept] = ri[p];
+        rw[kept++] = rw[p];
+      }
+      taps = kept;
+    }
+    let sum = 0;
+    for (let p = 0; p < taps; p++) sum += rw[p];
+    if (renormalize && !(Number.isFinite(sum) && sum > 0)) {
+      ri[0] = -1;
+      rw[0] = 1;
+      taps = 1;
+    } else if (taps !== 1) {
+      assert(taps > 1 && Number.isFinite(sum) && sum > 0, "internal error: degenerate resize tap row");
+      for (let p = 0; p < taps; p++) rw[p] /= sum;
+    }
+    table.row(ri, rw, taps);
+  }
+  return table.finish();
+};
+var isIdentityAxis = (axis) => axis.nIn === axis.nOut && (!("scale" in axis.grid) || axis.grid.scale === 1 && axis.grid.offset === 0);
+var isIdentityTable = (table, nIn) => table.offsets.length === nIn + 1 && table.maxTaps === 1 && table.index.every((k, d) => k === d);
+var resizeShapes = (shape, passes) => {
+  const out = [];
+  let current = shape.slice();
+  for (const levels of passes) {
+    current = current.slice();
+    for (const level of levels) current[level.axis] = level.nOut;
+    out.push(current);
+  }
+  return out;
+};
+var planResize = (levels, shape, writeCost, elementBytes, fits, budget = Infinity) => {
+  const n = levels.length, taps = levels.map((level) => level.table.index.length / level.nOut);
+  const shapes = new Array(n + 1);
+  shapes[n] = shape.slice();
+  for (let i = n - 1; i >= 0; i--) {
+    shapes[i] = shapes[i + 1].slice();
+    shapes[i][levels[i].axis] = levels[i].nOut;
+  }
+  const out = shapes.map((s) => numelFromShape(s));
+  const usable = shapes.map((s, i) => i === 0 || i === n || fits(s));
+  const bytes = out.map((count, i) => i === 0 || i === n ? 0 : count * elementBytes);
+  const peak = new Array(n + 1).fill(Infinity);
+  peak[n] = 0;
+  for (let i = n - 1; i >= 0; i--) {
+    if (!usable[i]) continue;
+    for (let k = 1; k <= Math.min(MAX_RESIZE_LEVELS, n - i); k++) peak[i] = Math.min(peak[i], Math.max(bytes[i] + bytes[i + k], peak[i + k]));
+  }
+  if (peak[0] === Infinity) {
+    let i = 1;
+    while (usable.slice(i, i + MAX_RESIZE_LEVELS).some((u) => u)) i++;
+    const run = shapes.slice(i, i + MAX_RESIZE_LEVELS);
+    return { blocked: run.reduce((a, b) => numelFromShape(b) < numelFromShape(a) ? b : a) };
+  }
+  const limit = Math.max(budget, peak[0]);
+  const cost = new Array(n + 1).fill(Infinity), size = new Array(n).fill(1);
+  cost[n] = 0;
+  for (let i = n - 1; i >= 0; i--) {
+    if (!usable[i]) continue;
+    for (let k = 1, product2 = 1; k <= Math.min(MAX_RESIZE_LEVELS, n - i); k++) {
+      product2 *= taps[i + k - 1];
+      const total = out[i] * (product2 + writeCost) + cost[i + k];
+      if (bytes[i] + bytes[i + k] <= limit && total <= cost[i]) {
+        cost[i] = total;
+        size[i] = k;
+      }
+    }
+  }
+  const passes = [];
+  for (let i = 0; i < n; i += size[i]) passes.unshift(levels.slice(i, i + size[i]));
+  return { passes };
+};
+var cpuResize = (dst, src, levels, weighted, value, constant, op) => {
+  if (dst.numel === 0) return;
+  const keep = dst.shape.map((_, i) => levels.some((level) => level.axis === i));
+  const c = coalesceDims(dst.shape, [src.stridesBytes, dst.stridesBytes], keep);
+  assertRank(c.shape.length, CPU_MAX_RANK, "CPU", op);
+  let rows = 0, taps = 0;
+  for (const { table } of levels) {
+    rows += table.offsets.length;
+    taps += table.index.length;
+  }
+  const index = new Int32Array(rows + taps + 4), weight = new Float64Array(taps + 2);
+  let at = 0, tap = 0;
+  for (const { table } of levels) {
+    index.set(table.offsets, at);
+    index.set(table.index, rows + tap);
+    weight.set(table.weight, tap);
+    at += table.offsets.length;
+    tap += table.index.length;
+  }
+  index.set(new Int32Array(constant.buffer, constant.byteOffset, 4), rows + taps);
+  weight[taps] = value[0];
+  weight[taps + 1] = value[1];
+  withWasmScratch((scratch) => {
+    const layout = scratch.u32([dst.offsetBytes, src.offsetBytes, levels.length, ...levels.flatMap((level) => [c.axes[level.axis], src.shape[level.axis], level.table.index.length]), ...c.shape, ...c.strides[0], ...c.strides[1]]);
+    const srcLength = src.numel === 0 ? 0 : src.byteLength;
+    checkWasmStatus(ndarrayf.resize(dst.basePtrBytes, dst.byteLength, srcLength === 0 ? 0 : src.basePtrBytes, srcLength, layout, c.shape.length, DTYPE_CODE[dst.dtype] | DTYPE_CODE[src.dtype] << 4 | (weighted ? 256 : 0), scratch.u32(index), scratch.f64(weight)), op);
+  });
+};
+var REDUCE_OP_CODE = { sum: 0, prod: 1, mean: 2, var: 3, std: 4, min: 5, max: 6, argmin: 7, argmax: 8, minMax: 9, varMean: 10, stdMean: 11 };
+var REDUCE_ORDERED = /* @__PURE__ */ new Set(["min", "max", "argmin", "argmax", "minMax"]);
+var REDUCE_VARIANCE = /* @__PURE__ */ new Set(["var", "std", "varMean", "stdMean"]);
+var REDUCE_ARG = /* @__PURE__ */ new Set(["argmin", "argmax"]);
+var REDUCE_OUTPUT_NAMES = { minMax: ["min", "max"], varMean: ["var", "mean"], stdMean: ["std", "mean"] };
+var complexOf = (dtype) => dtype === "f64" ? "c128" : "c64";
+var defaultReduceDType = (op, src) => {
+  const kind = dtypeInfo(src).kind;
+  switch (op) {
+    case "sum":
+    case "prod":
+      return kind === "int" ? "i32" : kind === "uint" ? "u32" : src;
+    case "mean":
+      return kind === "int" || kind === "uint" ? "f32" : src;
+    case "var":
+    case "std":
+    case "varMean":
+    case "stdMean":
+      return src === "f64" || src === "c128" ? "f64" : "f32";
+    case "argmin":
+    case "argmax":
+      return "u32";
+    default:
+      return src;
+  }
+};
+var assertReduceDType = (op, src, dtype) => {
+  const name = opName(op), kind = dtypeInfo(src).kind;
+  dtypeInfo(dtype);
+  if (op === "sum" || op === "prod") {
+    if (kind === "complex") assert(isComplexDType(dtype), `${name}: a real dtype would discard the imaginary parts of ${src}; reduce compute.ndarray.real() or compute.ndarray.imag() views instead`);
+    else if (kind === "float") assert(isFloatDType(dtype), `${name}: ${src} inputs can produce f32 or f64 (got ${dtype})`);
+    else assert(!isComplexDType(dtype), `${name}: real inputs cannot produce complex outputs (got ${dtype}); cast() the result instead`);
+    return;
+  }
+  if (op === "mean" && kind === "complex") {
+    assert(isComplexDType(dtype), `${name}: ${src} inputs can produce c64 or c128 (got ${dtype})`);
+    return;
+  }
+  assert(isFloatDType(dtype), `${name}: dtype must be f32 or f64 (got ${dtype})`);
+};
+var resolveReduce = (a, op, options) => {
+  const name = opName(op), src = a.dtype, ndim = a.ndim;
+  assert(typeof options === "object" && options !== null, `${name}: options must be an object`);
+  const ordered = REDUCE_ORDERED.has(op), arg = REDUCE_ARG.has(op), variance = REDUCE_VARIANCE.has(op), complex = isComplexDType(src), integer = INTEGER_RANGE[src] !== null;
+  assert(!(ordered && complex), `${name}: ${src} values have no ordering; reduce compute.ndarray.real() or compute.ndarray.imag() views instead`);
+  assert(!(arg && options.axes !== void 0), `${name}: arg-reductions take a single axis, not axes`);
+  assert(arg || options.axis === void 0, `${name}: use axes instead of axis`);
+  const axes = arg ? options.axis === void 0 ? a.shape.map((_, i) => i) : [normalizeAxis(options.axis, ndim, name)] : options.axes === void 0 ? a.shape.map((_, i) => i) : normalizeAxes(options.axes, ndim, name);
+  axes.sort((x, y) => x - y);
+  assert(options.keepDims === void 0 || typeof options.keepDims === "boolean", `${name}: keepDims must be a boolean (got ${String(options.keepDims)})`);
+  assert(options.nan === void 0 || options.nan === "propagate" || options.nan === "omit", `${name}: nan must be "propagate" or "omit" (got ${String(options.nan)})`);
+  assert(options.dtype === void 0 || !ordered, `${name}: dtype is not an option because outputs ${arg ? "are u32 indices" : "keep the input dtype"}`);
+  const dtype = options.dtype ?? defaultReduceDType(op, src);
+  if (!ordered) assertReduceDType(op, src, dtype);
+  const outputInteger = INTEGER_RANGE[dtype] !== null;
+  if (options.overflow !== void 0) {
+    assert(op === "sum" || op === "prod", `${name}: overflow applies only to integer outputs of sum`);
+    assert(options.overflow === "wrap" || options.overflow === "saturate", `${name}: overflow must be "wrap" or "saturate" (got ${String(options.overflow)})`);
+    assert(outputInteger && integer, `${name}: overflow applies only to integer outputs (got ${dtype})`);
+    assert(op === "sum" || options.overflow === "wrap", `${name}: integer products always wrap, so overflow "saturate" is not supported`);
+  }
+  assert(variance || options.ddof === void 0, `${name}: ddof applies only to var, std, varMean, and stdMean`);
+  const ddof = options.ddof ?? 0;
+  assert(typeof ddof === "number" && Number.isFinite(ddof) && ddof >= 0, `${name}: ddof must be a finite number >= 0 (got ${String(ddof)})`);
+  const shape = [], keepDims = options.keepDims ?? false;
+  let count = 1;
+  for (let i = 0; i < ndim; i++) {
+    if (!axes.includes(i)) shape.push(a.shape[i]);
+    else {
+      count *= a.shape[i];
+      if (keepDims) shape.push(1);
+    }
+  }
+  const outputs = numelFromShape(shape);
+  assert(count <= 4294967295 && outputs <= 4294967295 && outputs * count <= 4294967295, `${name}: reductions support at most 2^32 - 1 input elements`);
+  assert(!ordered || count > 0 || outputs === 0, `${name}: cannot reduce an empty array because ${op} has no identity`);
+  const dtypes = op === "minMax" ? [src, src] : op === "varMean" || op === "stdMean" ? [dtype, complex ? complexOf(dtype) : dtype] : [dtype];
+  return { op, src, dtypes, omit: options.nan === "omit" && !integer, saturate: op === "sum" && (options.overflow ?? "saturate") === "saturate", ddof, axes, shape, empty: count === 0 };
+};
+var wholeArrayReduce = (op, a, dtype, omit, saturate) => ({ op, src: a.dtype, dtypes: [dtype], omit, saturate, ddof: 0, axes: a.shape.map((_, i) => i), shape: [], empty: a.numel === 0 });
+var assertReduceGPU = (spec) => {
+  const { op, src, dtypes } = spec;
+  if (REDUCE_ORDERED.has(op)) return;
+  const name = opName(op), wide = (dtype) => dtype === "f64" || dtype === "c128";
+  assert(!wide(src), `${name}: GPU ${op} computes in f32 and does not support ${src} inputs; use a CPU array or cast() to ${src === "f64" ? "f32" : "c64"}`);
+  const storageOnly = op === "sum" && INTEGER_RANGE[src] !== null && dtypes[0] === "f64";
+  if (!storageOnly) for (const dtype of dtypes) assert(!wide(dtype), `${name}: GPU ${op} computes in f32 and does not support ${dtype} outputs${op === "sum" ? " except for integer inputs written as f64" : ""}; use a CPU array or cast() the result`);
+};
+var coalesceReduce = (a, axes, limit, backend, op) => {
+  const reduced = new Set(axes);
+  const keptIndices = a.shape.map((_, i) => i).filter((i) => !reduced.has(i));
+  const kept = coalesceDims(keptIndices.map((i) => a.shape[i]), [keptIndices.map((i) => a.stridesBytes[i])]);
+  const red = coalesceDims(axes.map((i) => a.shape[i]), [axes.map((i) => a.stridesBytes[i])]);
+  assertRank(kept.shape.length + red.shape.length, limit, backend, op);
+  return { keptShape: kept.shape, keptStrides: kept.strides[0], reducedShape: red.shape, reducedStrides: red.strides[0], count: red.shape.reduce((n, d) => n * d, 1) };
+};
+var gpuRangesOverlap = (a, b) => {
+  if (a.buffer.buffer !== b.buffer.buffer || a.numel === 0 || b.numel === 0) return false;
+  const start = (x) => x.buffer.offsetBytes + x.baseOffsetBytes + x.offsetBytes;
+  return start(a) < start(b) + b.numel * b.bytesPerElement && start(b) < start(a) + a.numel * a.bytesPerElement;
+};
+var cpuReduce = (a, spec) => {
+  const { op, dtypes, shape } = spec;
+  const outs = [];
+  try {
+    for (const dtype of dtypes) outs.push(CPUndarray.empty(dtype, { shape }));
+    const first = outs[0], second = outs[1];
+    if (first.numel === 0) return outs;
+    const axes = spec.empty ? null : coalesceReduce(a, spec.axes, CPU_MAX_RANK, "CPU", op);
+    const dims = axes ? [...axes.keptShape, ...axes.reducedShape] : [...shape.filter((n) => n > 1), 0];
+    const strides = axes ? [...axes.keptStrides, ...axes.reducedStrides] : dims.map(() => 0);
+    const keptRank = axes ? axes.keptShape.length : dims.length - 1;
+    const flags = dims.map((_, i) => i < keptRank ? 0 : 1);
+    const codes = DTYPE_CODE[first.dtype] | DTYPE_CODE[a.dtype] << 4 | REDUCE_OP_CODE[op] << 8 | (spec.omit ? 4096 : 0) | (spec.saturate ? 8192 : 0) | (second ? DTYPE_CODE[second.dtype] << 16 : 0);
+    const srcLength = spec.empty ? 0 : a.byteLength;
+    withWasmScratch((scratch) => {
+      const layout = scratch.u32([first.offsetBytes, second?.offsetBytes ?? 0, axes ? a.offsetBytes : 0, ...dims, ...strides, ...flags]);
+      checkWasmStatus(ndarrayf.reduce(first.basePtrBytes, first.byteLength, second?.basePtrBytes ?? 0, second?.byteLength ?? 0, srcLength === 0 ? 0 : a.basePtrBytes, srcLength, layout, dims.length, codes, scratch.f64([spec.ddof])), op);
+    });
+    return outs;
+  } catch (error) {
+    for (const out of outs) out.destroy();
+    throw error;
+  }
+};
+var PARAM_WORDS_RETAINED = 262144;
+var P_COUNT = 0;
+var P_NDIM = 1;
+var P_NUMEL = 2;
+var P_SRC_OFFSET = 3;
+var P_DST_OFFSET = 4;
+var P_VALUE_LO = 5;
+var P_VALUE_HI = 6;
+var P_P0_OFFSET = 7;
+var P_LEVEL_COUNT = 9;
+var P_EPSILON = 10;
+var P_VALUE_2 = 12;
+var P_VALUE_3 = 13;
+var P_SHAPE = 16;
+var P_SRC_STRIDE = 24;
+var P_DST_STRIDE = 32;
+var P_SRC_SHAPE = 40;
+var P_BEFORE = 48;
+var P_LEVEL_DIM = 56;
+var P_LEVEL_TABLE = 64;
+var P_P0_STRIDE = 72;
+var P_P1_STRIDE = 80;
+var P_HEADER_WORDS = 88;
+var assertResizeParams = (words, limit, op) => {
+  const bytes = (P_HEADER_WORDS + words) * 4;
+  assert(bytes <= limit, `${opName(op)}: a ${bytes}-byte resize parameter table exceeds device.limits.maxStorageBufferBindingSize (${limit}); request larger maxStorageBufferBindingSize and maxBufferSize limits through the renderer's device descriptor`);
+};
+var REDUCE_PARAM_WORDS = 44;
+var REDUCE_SHARED_MIN_ELEMENTS = 512;
+var REDUCE_THREAD_MIN_OUTPUTS = 128;
+var REDUCE_THREAD_MIN_ELEMENTS = 2097152;
+var REDUCE_THREAD_CHUNK = 256;
+var REDUCE_SHARED_CHUNK = 32768;
+var REDUCE_SHARED_WORKGROUPS = 512;
+var R_OUTPUTS = 0;
+var R_CHUNKS = 1;
+var R_CHUNK = 2;
+var R_COUNT = 3;
+var R_SRC_OFFSET = 4;
+var R_DST_OFFSET = 5;
+var R_KEPT = 6;
+var R_REDUCED = 7;
+var R_STATE_SRC = 8;
+var R_STATE_DST = 9;
+var R_DDOF_HI = 11;
+var R_DDOF_LO = 12;
+var R_SWAP = 13;
+var R_SELECT = 14;
+var R_BASE = 40;
+var R_WALK_COUNT = 41;
+var R_WALK_STEP = 42;
+var REDUCE_ENTRY_CODE = { reduce: 0, reduceShared: 1, reducePartials: 2 };
+var planReduce = (axes, outputs) => {
+  const count = axes.count, kept = axes.keptShape.length, reduced = axes.reducedShape.length;
+  let walkAxis = kept - 1, walkStep = 1, reducedStride = Infinity;
+  for (let d = kept - 1; d >= 0; d--) if (Math.abs(axes.keptStrides[d]) < Math.abs(axes.keptStrides[walkAxis])) walkAxis = d;
+  for (let d = walkAxis + 1; d < kept; d++) walkStep *= axes.keptShape[d];
+  for (let d = 0; d < reduced; d++) reducedStride = Math.min(reducedStride, Math.abs(axes.reducedStrides[d]));
+  const outer = kept > 0 && Math.abs(axes.keptStrides[walkAxis]) <= reducedStride;
+  const total = outputs * count;
+  const shared = count >= REDUCE_SHARED_MIN_ELEMENTS && !(outer && outputs >= REDUCE_THREAD_MIN_OUTPUTS && total >= REDUCE_THREAD_MIN_ELEMENTS);
+  const chunk = shared ? Math.min(count, Math.max(REDUCE_SHARED_CHUNK, Math.ceil(total / REDUCE_SHARED_WORKGROUPS))) : count < REDUCE_SHARED_MIN_ELEMENTS ? count : Math.min(count, REDUCE_THREAD_CHUNK);
+  return { shared, swap: outer, chunk, chunks: Math.ceil(count / chunk), walkCount: kept > 0 ? axes.keptShape[walkAxis] : 1, walkStep };
+};
+var reduceStateWords = (op, src, omit) => {
+  const floatState = op === "var" || op === "std" || op === "varMean" || op === "stdMean" || (op === "sum" || op === "mean") && (isFloatDType(src) || isComplexDType(src));
+  const two = op === "minMax" || floatState && isComplexDType(src);
+  const counted = op === "argmin" || op === "argmax" || op === "prod" && isComplexDType(src) || omit && floatState;
+  return 2 + (two ? 2 : 0) + (counted ? 1 : 0);
+};
+var reduceIdentityBits = (op, dtype) => {
+  if (op === "sum") return new Uint32Array(4);
+  if (op === "prod") return elementBits(dtype, isComplexDType(dtype) ? [1, 0] : 1);
+  return dtype === "c64" ? [2143289344, 2143289344, 0, 0] : [2143289344, 0, 0, 0];
+};
+var F32_VALUE = new Float32Array(1);
+var F32_BITS = new Uint32Array(F32_VALUE.buffer);
+var f32Bits = (value) => {
+  F32_VALUE[0] = value;
+  return F32_BITS[0];
+};
+var NdarrayGPUEngine = class {
+  device;
+  queue;
+  scratch;
+  pipelines = /* @__PURE__ */ new Map();
+  reducePipelines = /* @__PURE__ */ new Map();
+  alignment;
+  maxBindingBytes;
+  empty = null;
+  words = new Uint32Array(P_HEADER_WORDS);
+  constructor(device, queue, scratch) {
+    this.device = device;
+    this.queue = queue;
+    this.scratch = scratch;
+    this.alignment = device.limits.minStorageBufferOffsetAlignment;
+    this.maxBindingBytes = device.limits.maxStorageBufferBindingSize;
+  }
+  destroy() {
+    this.pipelines.clear();
+    this.reducePipelines.clear();
+    this.empty = null;
+  }
+  pipeline(entryPoint, constants) {
+    const key = `${entryPoint}:${Object.keys(constants).sort().map((name) => `${name}=${constants[name]}`).join(",")}`;
+    let pipeline = this.pipelines.get(key);
+    if (!pipeline) {
+      const entries = [
+        storageBufferLayout({ binding: 0, readOnly: true }),
+        storageBufferLayout({ binding: 1, readOnly: false }),
+        storageBufferLayout({ binding: 2, readOnly: true })
+      ];
+      if (entryPoint === "affine") entries.push(storageBufferLayout({ binding: 3, readOnly: true }), storageBufferLayout({ binding: 4, readOnly: true }));
+      pipeline = new ComputePipeline(this.device, {
+        label: `compute.ndarray:${key}`,
+        code: entryPoint === "affine" || entryPoint === "zscore" ? NDARRAY_AFFINE_WGSL : entryPoint === "gather" || entryPoint === "resize" ? ndarray_default : NDARRAY_REDUCE_WGSL,
+        entryPoint,
+        constants,
+        bindGroups: [{ label: "compute.ndarray:bg0", entries }]
+      });
+      this.pipelines.set(key, pipeline);
+    }
+    return pipeline;
+  }
+  assertArray(a, op, label = "array") {
+    a[ndarrayAssertAlive]();
+    assert(a.buffer.device === this.device, () => `${qualifiedName(op)}: ${label} belongs to a different GPUDevice`);
+  }
+  binding(a, op) {
+    return this.rangeBinding(a.buffer, a.baseOffsetBytes, a.byteLength, op);
+  }
+  rangeBinding(storage, baseOffsetBytes, byteLength, op) {
+    if (byteLength === 0) {
+      this.empty ??= new StorageBuffer(this.device, this.queue, { label: "compute.ndarray:empty", byteLength: 4, copyDst: false });
+      return { resource: { buffer: this.empty, offset: 0, size: 4 }, delta: 0 };
+    }
+    const alignment = this.device.limits.minStorageBufferOffsetAlignment;
+    const absolute = storage.offsetBytes + baseOffsetBytes;
+    const start = absolute - absolute % alignment;
+    const delta = absolute - start;
+    const offset = start - storage.offsetBytes;
+    const size = alignTo(delta + byteLength, 4);
+    try {
+      validateStorageBufferRange(storage, offset, delta + byteLength, true);
+    } catch {
+      throw new Error(`${qualifiedName(op)}: the 4-byte-aligned binding range of an array extends past its StorageBuffer's logical range (odd-length external wrappers cannot be bound)`);
+    }
+    assert(size <= this.device.limits.maxStorageBufferBindingSize, () => `${qualifiedName(op)}: a ${size}-byte binding exceeds device.limits.maxStorageBufferBindingSize (${this.device.limits.maxStorageBufferBindingSize}); request larger maxStorageBufferBindingSize and maxBufferSize limits through the renderer's device descriptor`);
+    return { resource: { buffer: storage, offset, size }, delta };
+  }
+  bindable(a) {
+    if (a.numel === 0 || !a.isContiguousC) return false;
+    const offset = a.baseOffsetBytes + a.offsetBytes;
+    if ((a.buffer.offsetBytes + offset) % this.alignment !== 0) return false;
+    const size = alignTo(a.numel * a.bytesPerElement, 4);
+    if (size > this.maxBindingBytes) return false;
+    if (offset + size <= a.buffer.byteLength) return true;
+    try {
+      validateStorageBufferRange(a.buffer, offset, a.numel * a.bytesPerElement, true);
+    } catch {
+      return false;
+    }
+    return true;
+  }
+  direct(a) {
+    return { buffer: a.buffer, offset: a.baseOffsetBytes + a.offsetBytes, size: alignTo(a.numel * a.bytesPerElement, 4) };
+  }
+  output(dtype, shape, options, op) {
+    const info = dtypeInfo(dtype);
+    const bytes = alignTo(numelFromShape(shape) * info.bytesPerElement, 4);
+    assert(bytes <= this.device.limits.maxBufferSize, () => `${qualifiedName(op)}: a ${bytes}-byte output exceeds device.limits.maxBufferSize (${this.device.limits.maxBufferSize}); request larger maxStorageBufferBindingSize and maxBufferSize limits through the renderer's device descriptor`);
+    return GPUndarray.empty({ device: this.device, queue: this.queue }, dtype, { shape }, { label: options.label ?? qualifiedName(op), copySrc: options.copySrc ?? true, copyDst: options.copyDst ?? true, usage: options.usage });
+  }
+  tempStorage(byteLength, op) {
+    const bytes = alignTo(byteLength, 4);
+    return wrapStorageBuffer(this.device, this.queue, this.scratch.acquire(bytes, `${qualifiedName(op)}:staging`), { byteLength: bytes });
+  }
+  temp(dtype, shape, op) {
+    return GPUndarray.wrap(this.tempStorage(numelFromShape(shape) * dtypeInfo(dtype).bytesPerElement, op), dtype, { shape });
+  }
+  stage(src, commands, encoder, op) {
+    const temp = this.temp(src.dtype, src.shape, op);
+    this.copy(src, temp, commands, encoder, op);
+    return temp;
+  }
+  copy(src, dst, commands, encoder, op) {
+    this.gather(commands, encoder, { dst, src, entryPoint: "gather", constants: castConstants(src.dtype, dst.dtype, ARITHMETIC_MODE), srcStrides: src.stridesBytes }, op);
+  }
+  gather(commands, encoder, spec, op) {
+    const { dst, src } = spec;
+    if (dst.numel === 0) return;
+    const c = coalesceDims(dst.shape, [spec.srcStrides, dst.stridesBytes], spec.keep);
+    assertRank(c.shape.length, GPU_MAX_RANK, "GPU", op);
+    const kept = new Map(c.axes.flatMap((index, axis) => index >= 0 ? [[index, axis]] : []));
+    const srcBinding = this.binding(src, op);
+    const dstBinding = this.binding(dst, op);
+    const size = dst.bytesPerElement;
+    const dstOffset = dstBinding.delta + dst.offsetBytes;
+    const count = size < 4 ? Math.floor((dstOffset + dst.numel * size - 1) / 4) - Math.floor(dstOffset / 4) + 1 : dst.numel;
+    const levels = spec.resizeLevels, tables = levels?.tables ?? [];
+    let length = P_HEADER_WORDS;
+    for (const table of tables) length += table.length;
+    const words = this.header(length);
+    words[P_COUNT] = count;
+    words[P_NDIM] = c.shape.length;
+    words[P_NUMEL] = dst.numel;
+    words[P_SRC_OFFSET] = srcBinding.delta + src.offsetBytes;
+    words[P_DST_OFFSET] = dstOffset;
+    words[P_VALUE_LO] = spec.valueBits?.[0] ?? 0;
+    words[P_VALUE_HI] = spec.valueBits?.[1] ?? 0;
+    words[P_VALUE_2] = spec.valueBits?.[2] ?? 0;
+    words[P_VALUE_3] = spec.valueBits?.[3] ?? 0;
+    words[P_LEVEL_COUNT] = levels ? levels.axes.length : 0;
+    for (let i = 0; i < c.shape.length; i++) {
+      const axis = kept.get(i);
+      words[P_SHAPE + i] = c.shape[i];
+      words[P_SRC_STRIDE + i] = c.strides[0][i] >>> 0;
+      words[P_DST_STRIDE + i] = c.strides[1][i] >>> 0;
+      words[P_SRC_SHAPE + i] = axis !== void 0 && spec.srcShape ? spec.srcShape[axis] : c.shape[i];
+      words[P_BEFORE + i] = axis !== void 0 && spec.before ? spec.before[axis] : 0;
+    }
+    for (let l = 0, at = P_HEADER_WORDS; l < tables.length; at += tables[l].length, l++) {
+      if (levels) {
+        words[P_LEVEL_DIM + l] = c.axes[levels.axes[l]];
+        words[P_LEVEL_TABLE + l] = at;
+      }
+      words.set(tables[l], at);
+    }
+    const params = this.scratch.params(words, encoder);
+    const pipeline = this.pipeline(spec.entryPoint, spec.constants);
+    const bindGroup = pipeline.createBindGroup(0, { 0: srcBinding.resource, 1: dstBinding.resource, 2: params }, `${qualifiedName(op)}:bg`);
+    commands.push({ pipeline, bindGroups: [bindGroup], workgroups: workgroupsFolded(count, 256, this.device.limits.maxComputeWorkgroupsPerDimension), label: qualifiedName(op) });
+  }
+  header(length) {
+    if (length > this.words.length && length <= PARAM_WORDS_RETAINED) this.words = new Uint32Array(Math.max(length, 2 * this.words.length));
+    const words = length <= this.words.length ? this.words.subarray(0, length) : new Uint32Array(length);
+    words.fill(0, 0, P_HEADER_WORDS);
+    return words;
+  }
+  affine(commands, encoder, spec, op) {
+    const { dst, src, params: [q0, q1] } = spec;
+    if (dst.numel === 0) return;
+    assert(dst.isContiguousC, "internal error: affine maps write C-contiguous outputs, addressed as offset + index \xD7 size");
+    const c = coalesceDims(dst.shape, [spec.srcStrides, dst.stridesBytes, q0.strides, q1.strides]);
+    assertRank(c.shape.length, GPU_MAX_RANK, "GPU", op);
+    const srcBinding = this.binding(src, op);
+    const dstBinding = this.binding(dst, op);
+    const arrays = [q0, q1].flatMap((q) => "array" in q ? [q.array] : []);
+    const paramDType = arrays[0]?.dtype ?? "f32";
+    assert(arrays.every((a) => a.dtype === paramDType) && (paramDType === "f32" || dtypeInfo(paramDType).bytesPerElement < 4), "internal error: affine parameter bindings need one f32, 8-bit, or 16-bit dtype");
+    const size = dst.bytesPerElement;
+    const dstOffset = dstBinding.delta + dst.offsetBytes;
+    const count = size < 4 ? Math.floor((dstOffset + dst.numel * size - 1) / 4) - Math.floor(dstOffset / 4) + 1 : dst.numel;
+    const tableLength = ("values" in q0 ? q0.values.length : 0) + ("values" in q1 ? q1.values.length : 0);
+    const words = this.header(P_HEADER_WORDS + tableLength);
+    words[P_COUNT] = count;
+    words[P_NDIM] = c.shape.length;
+    words[P_NUMEL] = dst.numel;
+    words[P_SRC_OFFSET] = srcBinding.delta + src.offsetBytes;
+    words[P_DST_OFFSET] = dstOffset;
+    words[P_VALUE_LO] = f32Bits(spec.range?.[0] ?? 0);
+    words[P_VALUE_HI] = f32Bits(spec.range?.[1] ?? 1);
+    words[P_EPSILON] = f32Bits(spec.epsilon ?? 0);
+    const table = new Float32Array(words.buffer, words.byteOffset + 4 * P_HEADER_WORDS, tableLength);
+    const sources = [0, 0];
+    const resources = [null, null];
+    const [a0, a1] = ["array" in q0 ? q0.array : null, "array" in q1 ? q1.array : null];
+    let shared = null;
+    if (a0 && a1 && a0.buffer === a1.buffer) {
+      const start = Math.min(a0.baseOffsetBytes, a1.baseOffsetBytes), end = Math.max(a0.baseOffsetBytes + a0.byteLength, a1.baseOffsetBytes + a1.byteLength);
+      if (alignTo(end - start + this.alignment, 4) <= this.maxBindingBytes) {
+        const binding = this.rangeBinding(a0.buffer, start, end - start, op);
+        resources[0] = binding.resource;
+        shared = { start, delta: binding.delta };
+      }
+    }
+    let tableAt = P_HEADER_WORDS * 4;
+    [q0, q1].forEach((q, i) => {
+      if ("values" in q) {
+        table.set(q.values, tableAt / 4 - P_HEADER_WORDS);
+        words[P_P0_OFFSET + i] = tableAt;
+        tableAt += 4 * q.values.length;
+        return;
+      }
+      if (shared) {
+        sources[i] = 1;
+        words[P_P0_OFFSET + i] = shared.delta + q.array.baseOffsetBytes - shared.start + q.array.offsetBytes;
+        return;
+      }
+      const binding = this.binding(q.array, op);
+      sources[i] = i + 1;
+      resources[i] = binding.resource;
+      words[P_P0_OFFSET + i] = binding.delta + q.array.offsetBytes;
+    });
+    for (let i = 0; i < c.shape.length; i++) {
+      words[P_SHAPE + i] = c.shape[i];
+      words[P_SRC_STRIDE + i] = c.strides[0][i] >>> 0;
+      words[P_P0_STRIDE + i] = c.strides[2][i] >>> 0;
+      words[P_P1_STRIDE + i] = c.strides[3][i] >>> 0;
+    }
+    const params = this.scratch.params(words, encoder);
+    const pipeline = this.pipeline("affine", { SRC_DTYPE: DTYPE_CODE[src.dtype], DST_DTYPE: DTYPE_CODE[dst.dtype], AFFINE_FORM: spec.form, AFFINE_P0: sources[0], AFFINE_P1: sources[1], PARAM_DTYPE: DTYPE_CODE[paramDType], OVERFLOW: 1, ROUNDING: 1 });
+    const bindGroup = pipeline.createBindGroup(0, { 0: srcBinding.resource, 1: dstBinding.resource, 2: params, 3: resources[0] ?? params, 4: resources[1] ?? params }, `${qualifiedName(op)}:bg`);
+    commands.push({ pipeline, bindGroups: [bindGroup], workgroups: workgroupsFolded(count, 256, this.device.limits.maxComputeWorkgroupsPerDimension), label: qualifiedName(op) });
+  }
+  zscore(commands, encoder, stats, out, epsilon, op) {
+    const K = stats.count;
+    assert(out.dtype === "f32" && out.numel === 2 * K && out.isContiguousC, "internal error: z-score parameters need a contiguous f32 [2, K] output");
+    const srcBinding = this.rangeBinding(stats.storage, 0, stats.storage.byteLength, op);
+    const dstBinding = this.binding(out, op);
+    const words = this.header(P_HEADER_WORDS), delta = srcBinding.delta;
+    words[P_COUNT] = K;
+    words[P_SRC_OFFSET] = delta + stats.std;
+    words[P_P0_OFFSET] = delta + stats.mean;
+    words[P_VALUE_2] = delta + stats.min;
+    words[P_VALUE_3] = delta + stats.max;
+    words[P_DST_OFFSET] = dstBinding.delta + out.offsetBytes;
+    words[P_EPSILON] = f32Bits(epsilon);
+    const params = this.scratch.params(words, encoder);
+    const pipeline = this.pipeline("zscore", { SRC_DTYPE: DTYPE_CODE[stats.dtype] });
+    const bindGroup = pipeline.createBindGroup(0, { 0: srcBinding.resource, 1: dstBinding.resource, 2: params }, `${qualifiedName(op)}:bg`);
+    commands.push({ pipeline, bindGroups: [bindGroup], workgroups: workgroupsFolded(K, 256, this.device.limits.maxComputeWorkgroupsPerDimension), label: qualifiedName(op) });
+  }
+  fill(commands, encoder, dst, src, bits, op) {
+    const count = dst.numel, size = dst.bytesPerElement, code = DTYPE_CODE[dst.dtype];
+    for (let base = 0, batch = this.outputWindow(dst); base < count; base += batch) {
+      const flat = dst[ndarrayView]([Math.min(batch, count - base)], [size], dst.offsetBytes + base * size);
+      this.gather(commands, encoder, { dst: flat, src, entryPoint: "gather", constants: { SRC_DTYPE: code, DST_DTYPE: code, OPERATION: 1, PAD_MODE: 0 }, srcStrides: [0], keep: [true], srcShape: [0], before: [0], valueBits: bits }, op);
+    }
+  }
+  outputWindow(out) {
+    const absolute = out.buffer.offsetBytes + out.baseOffsetBytes, limit = this.maxBindingBytes;
+    if (alignTo(absolute % this.alignment + out.byteLength, 4) <= limit) return out.numel;
+    return Math.max(1, Math.floor((limit - this.alignment) / out.bytesPerElement));
+  }
+  reducePipeline(entryPoint, c) {
+    const key = REDUCE_ENTRY_CODE[entryPoint] | c.src << 2 | (c.dst ?? 0) << 6 | c.op << 10 | c.omit << 14 | c.write << 15 | (c.output ?? 0) << 16 | (c.overflow ?? 0) << 20;
+    let pipeline = this.reducePipelines.get(key);
+    if (!pipeline) {
+      const constants = { SRC_DTYPE: c.src, REDUCE_OP: c.op, REDUCE_OMIT: c.omit, REDUCE_WRITE: c.write };
+      if (c.write === 1) {
+        constants.DST_DTYPE = c.dst;
+        constants.REDUCE_OUTPUT = c.output;
+        constants.OVERFLOW = c.overflow;
+      }
+      pipeline = this.pipeline(entryPoint, constants);
+      this.reducePipelines.set(key, pipeline);
+    }
+    return pipeline;
+  }
+  reduceDispatch(commands, encoder, entryPoint, constants, srcResource, dstResource, params, invocations, op) {
+    const pipeline = this.reducePipeline(entryPoint, constants);
+    const bindGroup = pipeline.createBindGroup(0, { 0: srcResource, 1: dstResource, 2: this.scratch.params(params, encoder) }, `${qualifiedName(op)}:bg`);
+    commands.push({ pipeline, bindGroups: [bindGroup], workgroups: workgroupsFolded(invocations, 256, this.device.limits.maxComputeWorkgroupsPerDimension), label: qualifiedName(op) });
+  }
+  reduceFinish(commands, encoder, target, op) {
+    if (target.array.dtype !== target.out.dtype) this.gather(commands, encoder, { dst: target.out, src: target.array, entryPoint: "gather", constants: castConstants("u32", target.out.dtype, { saturate: false, nearest: false }), srcStrides: target.array.stridesBytes }, op);
+  }
+  reduceTemp(bytes, op) {
+    const storage = this.tempStorage(bytes, op);
+    return { buffer: storage, offset: 0, size: storage.byteLength };
+  }
+  reduceBatch(K, bytesPerOutput, outs, op) {
+    const bindable = this.reduceBindable();
+    assert(bytesPerOutput <= bindable, () => `${qualifiedName(op)}: a ${bytesPerOutput}-byte temporary for one output exceeds device.limits.maxStorageBufferBindingSize (${this.maxBindingBytes}) or device.limits.maxBufferSize (${this.device.limits.maxBufferSize}); request larger maxStorageBufferBindingSize and maxBufferSize limits through the renderer's device descriptor`);
+    let batch = bytesPerOutput > 0 ? Math.min(K, Math.floor(bindable / bytesPerOutput)) : K;
+    for (const out of outs) batch = Math.min(batch, this.outputWindow(out));
+    return batch;
+  }
+  reduceBindable() {
+    return Math.min(this.device.limits.maxBufferSize, this.maxBindingBytes);
+  }
+  reduce(commands, encoder, spec, src, outs, op) {
+    const first = outs[0], K = first.numel;
+    if (K === 0) return;
+    if (spec.empty) {
+      for (const out of outs) this.fill(commands, encoder, out, src, reduceIdentityBits(out === first ? spec.op : "mean", out.dtype), op);
+      return;
+    }
+    const axes = coalesceReduce(src, spec.axes, GPU_MAX_RANK, "GPU", op);
+    const plan = planReduce(axes, K), C = plan.chunks, kept = axes.keptShape.length, reduced = axes.reducedShape.length;
+    const words = reduceStateWords(spec.op, spec.src, spec.omit), stateBytes = 4 * words;
+    const variance = spec.op === "var" || spec.op === "std" || spec.op === "varMean" || spec.op === "stdMean", both = spec.op === "minMax";
+    const narrow = outs.some((out) => out.bytesPerElement < 4);
+    const stateful = variance || both || C > 1;
+    const batch = this.reduceBatch(K, Math.max(variance ? (1 + C) * stateBytes : stateful ? C * stateBytes : 0, narrow ? 4 : 0), outs, op);
+    const srcBinding = this.binding(src, op);
+    const params = new Uint32Array(REDUCE_PARAM_WORDS);
+    params[R_CHUNK] = plan.chunk;
+    params[R_COUNT] = axes.count;
+    params[R_SRC_OFFSET] = srcBinding.delta + src.offsetBytes;
+    params[R_KEPT] = kept;
+    params[R_REDUCED] = reduced;
+    params[R_SWAP] = plan.swap ? 1 : 0;
+    params[R_WALK_COUNT] = plan.walkCount;
+    params[R_WALK_STEP] = batch === K ? plan.walkStep : 1;
+    for (let i = 0; i < kept; i++) {
+      params[P_SHAPE + i] = axes.keptShape[i];
+      params[P_SRC_STRIDE + i] = axes.keptStrides[i] >>> 0;
+    }
+    for (let i = 0; i < reduced; i++) {
+      params[P_SHAPE + kept + i] = axes.reducedShape[i];
+      params[P_SRC_STRIDE + kept + i] = axes.reducedStrides[i] >>> 0;
+    }
+    if (variance) {
+      const ddofHi = Math.fround(spec.ddof), bits = new Uint32Array(new Float32Array([ddofHi, Math.fround(spec.ddof - ddofHi)]).buffer);
+      params[R_DDOF_HI] = bits[0];
+      params[R_DDOF_LO] = bits[1];
+    }
+    const entry = plan.shared ? "reduceShared" : "reduce", perOutput = plan.shared ? C * 256 : C;
+    const code = DTYPE_CODE[spec.src], omit = spec.omit ? 1 : 0, opCode = REDUCE_OP_CODE[spec.op], overflow = spec.saturate && INTEGER_RANGE[spec.src] !== null ? 1 : 0;
+    const dispatch = (entryPoint, c, from, to, invocations) => this.reduceDispatch(commands, encoder, entryPoint, c, from, to, params, invocations, op);
+    const final = (target, reduceOp) => ({ src: code, op: reduceOp, omit, write: 1, dst: DTYPE_CODE[target.array.dtype], output: DTYPE_CODE[target.out.dtype], overflow });
+    const states = variance ? this.reduceTemp((batch + batch * C) * stateBytes, op) : stateful ? this.reduceTemp(batch * C * stateBytes, op) : null;
+    const partials = variance && C > 1 ? this.reduceTemp(batch * C * stateBytes, op) : both && C > 1 ? this.reduceTemp(batch * stateBytes, op) : null;
+    const narrowStorage = narrow ? this.tempStorage(batch * 4, op) : null;
+    const center = spec.op === "var" || spec.op === "varMean" ? REDUCE_OP_CODE.var : REDUCE_OP_CODE.std, meanCode = REDUCE_OP_CODE.mean;
+    for (let base = 0; base < K; base += batch) {
+      const count = Math.min(batch, K - base);
+      const targetOf = (out) => {
+        const window2 = count === K ? out : out[ndarrayView]([count], [out.bytesPerElement], out.offsetBytes + base * out.bytesPerElement);
+        const array = out.bytesPerElement < 4 ? GPUndarray.wrap(narrowStorage, "u32", { shape: window2.shape }) : window2;
+        const binding = this.binding(array, op);
+        params[R_DST_OFFSET] = binding.delta + array.offsetBytes;
+        return { out: window2, array, resource: binding.resource };
+      };
+      params[R_BASE] = base;
+      params[R_OUTPUTS] = count;
+      params[R_CHUNKS] = C;
+      params[R_STATE_SRC] = 0;
+      params[R_STATE_DST] = 0;
+      if (variance) {
+        if (C === 1) dispatch(entry, { src: code, op: meanCode, omit, write: 0 }, srcBinding.resource, states, count * perOutput);
+        else {
+          dispatch(entry, { src: code, op: meanCode, omit, write: 0 }, srcBinding.resource, partials, count * perOutput);
+          dispatch("reducePartials", { src: code, op: meanCode, omit, write: 0 }, partials, states, count);
+        }
+        params[R_STATE_DST] = count * words;
+        dispatch(entry, { src: code, op: center, omit, write: 0 }, srcBinding.resource, states, count * perOutput);
+        params[R_STATE_SRC] = count * words;
+        const target = targetOf(first);
+        dispatch("reducePartials", final(target, center), states, target.resource, count);
+        this.reduceFinish(commands, encoder, target, op);
+        if (outs[1]) {
+          const meanTarget = targetOf(outs[1]);
+          params[R_STATE_SRC] = 0;
+          params[R_CHUNKS] = 1;
+          dispatch("reducePartials", final(meanTarget, meanCode), states, meanTarget.resource, count);
+          this.reduceFinish(commands, encoder, meanTarget, op);
+        }
+      } else if (both) {
+        dispatch(entry, { src: code, op: opCode, omit, write: 0 }, srcBinding.resource, states, count * perOutput);
+        if (C > 1) {
+          dispatch("reducePartials", { src: code, op: opCode, omit, write: 0 }, states, partials, count);
+          params[R_CHUNKS] = 1;
+        }
+        for (let select = 0; select < 2; select++) {
+          const target = targetOf(outs[select]);
+          params[R_SELECT] = select;
+          dispatch("reducePartials", final(target, opCode), C > 1 ? partials : states, target.resource, count);
+          this.reduceFinish(commands, encoder, target, op);
+        }
+      } else {
+        const target = targetOf(first);
+        if (C === 1) dispatch(entry, final(target, opCode), srcBinding.resource, target.resource, count * perOutput);
+        else {
+          dispatch(entry, { src: code, op: opCode, omit, write: 0 }, srcBinding.resource, states, count * perOutput);
+          dispatch("reducePartials", final(target, opCode), states, target.resource, count);
+        }
+        this.reduceFinish(commands, encoder, target, op);
+      }
+    }
+  }
+  submit(commands, encoder, label, op) {
+    const target = encoder ?? this.device.createCommandEncoder({ label: label ?? qualifiedName(op) });
+    if (commands.length > 0) encodeDispatchBatchWithLimit(target, commands, label ?? qualifiedName(op), this.device.limits.maxComputeWorkgroupsPerDimension);
+    if (!encoder) this.queue.submit([target.finish()]);
+  }
+};
+var castConstants = (src, dst, mode) => {
+  const integerDestination = INTEGER_RANGE[dst] !== null && src !== dst;
+  return { SRC_DTYPE: DTYPE_CODE[src], DST_DTYPE: DTYPE_CODE[dst], OPERATION: 0, OVERFLOW: integerDestination && !mode.saturate ? 0 : 1, ROUNDING: integerDestination && mode.nearest ? 1 : 0 };
+};
+var assertCast = (src, dst, residency, op) => {
+  assert(!isComplexDType(src) || isComplexDType(dst), `${opName(op)}: casting ${src} to ${dst} would discard imaginary parts; take compute.ndarray.real() or compute.ndarray.imag() first, then cast()`);
+  if (residency === "cpu") return;
+  const integers = INTEGER_RANGE[src] !== null || INTEGER_RANGE[dst] !== null;
+  assert(!(src === "f64" !== (dst === "f64") && integers), `${opName(op)}: f64 <-> integer casts are not supported on the GPU; cast through f32 or use a CPU array`);
+  assert(!(src === "c128" !== (dst === "c128") && integers), `${opName(op)}: c128 <-> integer casts are not supported on the GPU; cast through f32 or c64, or use a CPU array`);
+};
+var assertRealOperation = (dtypes, op) => {
+  assert(!dtypes.some(isComplexDType), `${opName(op)}: complex dtypes (c64, c128) are not supported`);
+};
+var assertCPUOptions = (options, op) => {
+  assert(!hasGPUOptions(options), `${opName(op)}: GPU options (encoder, out, label, copySrc, copyDst, usage) are not supported for CPU arrays`);
+};
+var normalizePadWidth = (width, ndim, op) => {
+  const integer = (value) => {
+    assert(Number.isInteger(value) && value >= 0, `${opName(op)}: pad widths must be integers >= 0 (got ${String(value)}); use compute.ndarray.slice() to crop`);
+    return value;
+  };
+  const pair = (value) => {
+    if (typeof value === "number") return [integer(value), integer(value)];
+    assert(Array.isArray(value) && value.length === 2, `${opName(op)}: each pad width must be an integer or a [before, after] pair`);
+    return [integer(value[0]), integer(value[1])];
+  };
+  let pairs;
+  if (typeof width === "number") pairs = new Array(ndim).fill(pair(width));
+  else if (Array.isArray(width) && width.length === 2 && typeof width[0] === "number" && typeof width[1] === "number") pairs = new Array(ndim).fill(pair(width));
+  else {
+    assert(Array.isArray(width) && width.length === ndim, `${opName(op)}: width must be an integer, a [before, after] pair, or an array with one entry per axis (${ndim})`);
+    pairs = width.map((entry) => pair(entry));
+  }
+  return { before: pairs.map((p) => p[0]), after: pairs.map((p) => p[1]) };
+};
+var normalizeParameter = (value, label, op) => {
+  const values = typeof value === "number" ? [value] : Array.from(value);
+  assert(values.length > 0, `${opName(op)}: ${label} must not be empty`);
+  for (const v of values) assert(typeof v === "number" && Number.isFinite(v), `${opName(op)}: ${label} values must be finite numbers (got ${String(v)})`);
+  return values;
+};
+var resolveNormalize = (a, options, assertArray, op) => {
+  const name = opName(op), ndim = a.ndim, gpu = a instanceof GPUndarray;
+  const method = options.method;
+  const meanStd = options.mean !== void 0 || options.std !== void 0;
+  const scaleOffset = options.scale !== void 0 || options.offset !== void 0;
+  if (method !== void 0) {
+    assert(!meanStd && !scaleOffset, `${name}: method computes its own parameters; do not also pass scale, offset, mean, or std`);
+    assert(method !== "percentile" && method !== "robust", `${name}: method "${String(method)}" is not supported yet; use "minmax" or "zscore"`);
+    assert(method === "minmax" || method === "zscore", `${name}: method must be "minmax" or "zscore" (got ${String(method)})`);
+  } else {
+    assert(!(meanStd && scaleOffset), `${name}: use either { scale, offset } or { mean, std }, not both`);
+    assert(meanStd || scaleOffset, `${name}: provide scale and/or offset, or mean and std`);
+    if (meanStd) assert(options.mean !== void 0 && options.std !== void 0, `${name}: { mean, std } requires both mean and std`);
+  }
+  for (const key of ["axes", "nan", "epsilon"]) assert(method !== void 0 || options[key] === void 0, `${name}: ${key} applies only to the statistics methods ("minmax" and "zscore")`);
+  assert(options.ddof === void 0 || method === "zscore", `${name}: ddof applies only to method "zscore"`);
+  assert(options.range === void 0 || method === "minmax", `${name}: range applies only to method "minmax"`);
+  assert(options.axis === void 0 || options.axes === void 0, `${name}: use either axis (the one axis the statistics vary along) or axes (the axes they are computed over), not both`);
+  const dtype = options.dtype ?? (isFloatDType(a.dtype) ? a.dtype : "f32");
+  dtypeInfo(dtype);
+  const plan = { method: method ?? null, meanStd, params: null, axes: [], omit: false, ddof: 0, epsilon: 0, range: [0, 1], dtype };
+  if (plan.method) {
+    const axes = options.axis !== void 0 ? a.shape.map((_, i) => i).filter((i) => i !== normalizeAxis(options.axis, ndim, name)) : options.axes !== void 0 ? normalizeAxes(options.axes, ndim, name) : a.shape.map((_, i) => i);
+    plan.axes = axes.sort((x, y) => x - y);
+    assert(options.nan === void 0 || options.nan === "propagate" || options.nan === "omit", `${name}: nan must be "propagate" or "omit" (got ${String(options.nan)})`);
+    plan.omit = options.nan === "omit" && INTEGER_RANGE[a.dtype] === null;
+    const ddof = options.ddof ?? 0;
+    assert(typeof ddof === "number" && Number.isFinite(ddof) && ddof >= 0, `${name}: ddof must be a finite number >= 0 (got ${String(ddof)})`);
+    const epsilon = options.epsilon ?? 0;
+    assert(typeof epsilon === "number" && Number.isFinite(epsilon) && epsilon >= 0, `${name}: epsilon must be a finite number >= 0 (got ${String(epsilon)})`);
+    const range = options.range ?? [0, 1];
+    assert(Array.isArray(range) && range.length === 2 && range.every((v) => typeof v === "number" && Number.isFinite(v)), `${name}: range must be a [min, max] pair of finite numbers`);
+    const [r0, r1] = range;
+    assert(r0 < r1, `${name}: range[0] must be less than range[1] (got [${r0}, ${r1}])`);
+    Object.assign(plan, { ddof, epsilon, range: [r0, r1] });
+    if (gpu) {
+      const [f0, f1] = [Math.fround(r0), Math.fround(r1)], width = Math.fround(f1 - f0);
+      assert(Number.isFinite(width) && f0 < f1 && Number.isFinite(Math.fround(epsilon)), `${name}: range and epsilon must stay finite when rounded to f32 for the GPU, with range[0] < range[1] (got [${f0}, ${f1}] and ${Math.fround(epsilon)})`);
+    }
+    return plan;
+  }
+  const labels = meanStd ? ["mean", "std"] : ["scale", "offset"];
+  const raw = meanStd ? [options.mean, options.std] : [options.scale ?? 1, options.offset ?? 0];
+  const axis = options.axis === void 0 ? -1 : normalizeAxis(options.axis, ndim, name);
+  const isArray = (v) => v instanceof CPUndarray || v instanceof GPUndarray;
+  const params = raw.map((value, i) => {
+    if (!isArray(value)) return { values: normalizeParameter(value, labels[i], op), axis: -1 };
+    const label = labels[i], kind = gpu ? "GPUndarray" : "CPUndarray";
+    assert(value.residency === a.residency, `${name}: ${label} must be a ${kind} like the input array (got a ${gpu ? "CPUndarray" : "GPUndarray"}); ndarray parameters keep the input's residency, so move them with compute.ndarray.${gpu ? "toGPU" : "toCPU"}() first`);
+    assertArray(value, label);
+    assertRealOperation([value.dtype], op);
+    assert(!gpu || value.dtype !== "f64", `${name}: GPU normalize computes in f32 and does not support f64 parameters; cast() ${label} to f32 or use CPU arrays`);
+    assert(axis < 0, `${name}: axis applies only to number-array parameters; ndarray parameters broadcast against the input, so reshape() or expandDims() ${label}, or compute it with keepDims: true`);
+    return { array: value, strides: broadcastStrides(value.shape, value.stridesBytes, a.shape, `${name}: ${label}`) };
+  });
+  const numbers = params.flatMap((q) => "values" in q ? [q] : []);
+  const vector = numbers.some((q) => q.values.length > 1);
+  assert(!vector || axis >= 0, `${name}: axis is required when a parameter has more than one value`);
+  const length = vector ? a.shape[axis] : 1;
+  params.forEach((q, i) => {
+    if (!("values" in q)) return;
+    assert(q.values.length === 1 || q.values.length === length, `${name}: ${labels[i]} must have 1 or ${length} values (got ${q.values.length})`);
+    if (q.values.length > 1) q.axis = axis;
+  });
+  if (meanStd && "values" in params[1]) assert(params[1].values.every((v) => v !== 0), `${name}: std must be nonzero`);
+  if (gpu) {
+    let finite = true;
+    for (const q of numbers) for (const v of q.values) finite &&= Number.isFinite(Math.fround(v));
+    const std = "values" in params[1] ? params[1].values : [];
+    let nonzero = true;
+    if (meanStd) for (const v of std) nonzero &&= Math.fround(v) !== 0;
+    assert(finite && nonzero, `${name}: parameters must stay finite (and std nonzero) when rounded to f32 for the GPU`);
+  }
+  plan.params = params;
+  return plan;
+};
+var statisticsSpec = (a, op, plan, dtype, name) => {
+  const shape = a.shape.map((n, i) => plan.axes.includes(i) ? 1 : n);
+  const count = plan.axes.reduce((n, i) => n * a.shape[i], 1), outputs = numelFromShape(shape);
+  assert(count <= 4294967295 && outputs <= 4294967295 && outputs * count <= 4294967295, `${name}: statistics support at most 2^32 - 1 input elements`);
+  return { op, src: a.dtype, dtypes: op === "minMax" ? [a.dtype, a.dtype] : [dtype, dtype], omit: plan.omit, saturate: false, ddof: plan.ddof, axes: plan.axes, shape, empty: count === 0 };
+};
+var valueStrides = (q, ndim, bytes) => Array.from({ length: ndim }, (_, i) => i === q.axis ? bytes : 0);
+var NdarrayNamespace = class {
+  device;
+  queue;
+  readback;
+  scratch;
+  ownsScratch;
+  gpu;
+  ownsEngine;
+  maxCPUIntermediateBytes;
+  destroyed = false;
+  constructor(device, queue, readback = null, scratch, engine, desc = {}) {
+    assert(!engine || scratch, "NdarrayNamespace: an injected engine requires the scratch allocator it was created with");
+    const maxCPUIntermediateBytes = desc.maxCPUIntermediateBytes ?? CPU_INTERMEDIATE_BYTES;
+    assert(Number.isSafeInteger(maxCPUIntermediateBytes) && maxCPUIntermediateBytes >= 0, `ndarray.maxCPUIntermediateBytes must be a safe integer >= 0 (got ${maxCPUIntermediateBytes})`);
+    this.maxCPUIntermediateBytes = maxCPUIntermediateBytes;
+    this.device = device;
+    this.queue = queue;
+    this.readback = readback;
+    this.scratch = scratch ?? new ScratchAllocator(device, queue);
+    this.ownsScratch = !scratch;
+    this.gpu = engine ?? new NdarrayGPUEngine(device, queue, this.scratch);
+    this.ownsEngine = !engine;
+  }
+  [Symbol.hasInstance](value) {
+    return value instanceof Ndarray;
+  }
+  destroy() {
+    if (this.destroyed) return;
+    this.destroyed = true;
+    if (this.ownsEngine) this.gpu.destroy();
+    if (this.ownsScratch) this.scratch.destroy();
+  }
+  assertGPUArray(a, op, label = "array") {
+    a[ndarrayAssertAlive]();
+    assert(a.buffer.device === this.device, `${opName(op)}: ${label} belongs to a different GPUDevice`);
+  }
+  gpuOutput(dtype, shape, options, op) {
+    if (options.out === void 0) return { out: this.gpu.output(dtype, shape, options, op), owned: true };
+    const out = options.out;
+    assert(out instanceof GPUndarray, `${opName(op)}: out must be a GPUndarray`);
+    this.assertGPUArray(out, op, "out");
+    assert(options.copySrc === void 0 && options.copyDst === void 0 && options.usage === void 0, `${opName(op)}: copySrc, copyDst, and usage apply only to newly created outputs`);
+    assert(out.dtype === dtype, `${opName(op)}: out must have dtype ${dtype} (got ${out.dtype})`);
+    assert(sameShape(out.shape, shape), `${opName(op)}: out must have shape [${shape}] (got [${out.shape}])`);
+    assert(out.isContiguousC, `${opName(op)}: out must be C-contiguous`);
+    return { out, owned: false };
+  }
+  gpuRun(src, dtype, shape, options, op, encode) {
+    this.assertGPUArray(src, op);
+    const { out, owned } = this.gpuOutput(dtype, shape, options, op);
+    const commands = [];
+    try {
+      const input = out.buffer.buffer === src.buffer.buffer && out.numel > 0 ? this.gpu.stage(src, commands, options.encoder, op) : src;
+      encode(commands, out, input);
+      this.gpu.submit(commands, options.encoder, options.label, op);
+      return out;
+    } catch (error) {
+      if (owned) out.destroy();
+      throw error;
+    } finally {
+      this.scratch.reset(options.encoder);
+    }
+  }
+  castImpl(a, dtype, options, op) {
+    this.assertAlive(op);
+    assertNdarray(a, op);
+    dtypeInfo(dtype);
+    assertCast(a.dtype, dtype, a.residency, op);
+    const mode = resolveIntMode(a.dtype, options, op);
+    if (a instanceof CPUndarray) {
+      assertCPUOptions(options, op);
+      a[ndarrayAssertAlive]();
+      const out = CPUndarray.empty(dtype, { shape: a.shape });
+      try {
+        cpuCopy(out, a, a.stridesBytes, mode, op);
+        return out;
+      } catch (error) {
+        out.destroy();
+        throw error;
+      }
+    }
+    return this.gpuRun(a, dtype, a.shape, options, op, (commands, out, src) => {
+      this.gpu.gather(commands, options.encoder, { dst: out, src, entryPoint: "gather", constants: castConstants(src.dtype, dtype, mode), srcStrides: src.stridesBytes }, op);
+    });
+  }
+  contiguous(a, options = {}) {
+    return this.castImpl(a, a.dtype, options, "contiguous");
+  }
+  cast(a, dtype, options = {}) {
+    return this.castImpl(a, dtype, options, "cast");
+  }
+  copyInto(dst, src, options = {}) {
+    const op = "copyInto";
+    this.assertAlive(op);
+    assertNdarray(dst, op, "destination");
+    assertNdarray(src, op, "source");
+    dst[ndarrayAssertAlive]();
+    src[ndarrayAssertAlive]();
+    assert(dst.residency === src.residency, `${opName(op)}: destination and source must have the same residency (got ${dst.residency} and ${src.residency}); use compute.ndarray.toGPU() or compute.ndarray.toCPU() first`);
+    const srcStrides = broadcastStrides(src.shape, src.stridesBytes, dst.shape, opName(op));
+    assert(!mayAddressTwice(dst.shape, dst.stridesBytes, dst.bytesPerElement), `${opName(op)}: the destination may address the same memory more than once (broadcast or overlapping strides)`);
+    assertCast(src.dtype, dst.dtype, dst.residency, op);
+    const mode = resolveIntMode(src.dtype, options, op);
+    if (dst instanceof CPUndarray) {
+      assert(options.encoder === void 0 && options.label === void 0, `${opName(op)}: GPU options (encoder, label) are not supported for CPU arrays`);
+      const source2 = src;
+      if (dst.numel === 0) return;
+      if (!cpuMayOverlap(dst, source2)) {
+        cpuCopy(dst, source2, srcStrides, mode, op);
+        return;
+      }
+      const temp = CPUndarray.empty(source2.dtype, { shape: source2.shape });
+      try {
+        cpuCopy(temp, source2, source2.stridesBytes, mode, op);
+        cpuCopy(dst, temp, broadcastStrides(temp.shape, temp.stridesBytes, dst.shape, opName(op)), mode, op);
+      } finally {
+        temp.destroy();
+      }
+      return;
+    }
+    const target = dst;
+    const source = src;
+    this.assertGPUArray(target, op, "destination");
+    this.assertGPUArray(source, op, "source");
+    assert(target.bytesPerElement >= 4 || target.isContiguousC, `${opName(op)}: GPU destinations with 8-bit or 16-bit dtypes must be C-contiguous`);
+    if (target.numel === 0) return;
+    const commands = [];
+    try {
+      const input = target.buffer.buffer === source.buffer.buffer ? this.gpu.stage(source, commands, options.encoder, op) : source;
+      const strides = input === source ? srcStrides : broadcastStrides(input.shape, input.stridesBytes, target.shape, opName(op));
+      this.gpu.gather(commands, options.encoder, { dst: target, src: input, entryPoint: "gather", constants: castConstants(input.dtype, target.dtype, mode), srcStrides: strides }, op);
+      this.gpu.submit(commands, options.encoder, options.label, op);
+    } finally {
+      this.scratch.reset(options.encoder);
+    }
+  }
+  pad(a, options) {
+    const op = "pad";
+    this.assertAlive(op);
+    assertNdarray(a, op);
+    assert(typeof options === "object" && options !== null, `${opName(op)}: options with a width are required`);
+    const mode = options.mode ?? "constant";
+    assert(PAD_MODE_CODE[mode] !== void 0, `${opName(op)}: mode must be "constant", "edge", "reflect", "symmetric", or "wrap" (got ${String(mode)})`);
+    assert(mode === "constant" || options.value === void 0, `${opName(op)}: value applies only to mode "constant"`);
+    const value = options.value ?? 0;
+    validateElementValue(a.dtype, value, op);
+    const { before, after } = normalizePadWidth(options.width, a.ndim, op);
+    const shape = a.shape.map((n, i) => n + before[i] + after[i]);
+    for (let i = 0; i < a.ndim; i++) {
+      assert(shape[i] <= 4294967295, `${opName(op)}: padded shape[${i}] must fit in u32 (got ${shape[i]})`);
+      assert(a.shape[i] > 0 || shape[i] === 0 || mode === "constant", `${opName(op)}: cannot pad an empty axis (${i}) with mode "${mode}"`);
+    }
+    assert(numelFromShape(shape) <= 4294967295, `${opName(op)}: the number of padded elements must fit in u32`);
+    const keep = a.shape.map((_, i) => before[i] + after[i] > 0);
+    const bits = elementBits(a.dtype, value);
+    if (a instanceof CPUndarray) {
+      assertCPUOptions(options, op);
+      a[ndarrayAssertAlive]();
+      const out = CPUndarray.empty(a.dtype, { shape });
+      try {
+        cpuPad(out, a, before, keep, mode, bits, op);
+        return out;
+      } catch (error) {
+        out.destroy();
+        throw error;
+      }
+    }
+    for (let i = 0; i < a.ndim; i++) assert(shape[i] <= 2147483647, `${opName(op)}: GPU padding supports padded axes up to 2^31 - 1 elements (axis ${i} has ${shape[i]})`);
+    return this.gpuRun(a, a.dtype, shape, options, op, (commands, out, src) => {
+      this.gpu.gather(commands, options.encoder, { dst: out, src, entryPoint: "gather", constants: { SRC_DTYPE: DTYPE_CODE[a.dtype], DST_DTYPE: DTYPE_CODE[a.dtype], OPERATION: 1, PAD_MODE: PAD_MODE_CODE[mode] }, srcStrides: src.stridesBytes, keep, srcShape: src.shape, before, valueBits: bits }, op);
+    });
+  }
+  normalize(a, options) {
+    const op = "normalize", name = opName(op);
+    this.assertAlive(op);
+    assertNdarray(a, op);
+    assert(typeof options === "object" && options !== null, `${name}: options are required`);
+    assertRealOperation([a.dtype, options.dtype ?? a.dtype], op);
+    const plan = resolveNormalize(a, options, (p, label) => {
+      if (p instanceof GPUndarray) this.assertGPUArray(p, op, label);
+      else p[ndarrayAssertAlive]();
+    }, op);
+    const dtype = plan.dtype;
+    if (a instanceof CPUndarray) {
+      assertCPUOptions(options, op);
+      a[ndarrayAssertAlive]();
+      const out = CPUndarray.empty(dtype, { shape: a.shape });
+      try {
+        if (a.numel > 0) this.cpuNormalize(out, a, plan, op);
+        return out;
+      } catch (error) {
+        out.destroy();
+        throw error;
+      }
+    }
+    assert(a.dtype !== "f64" && dtype !== "f64", `${name}: GPU normalize computes in f32 and does not support f64 inputs or outputs; use a CPU array`);
+    const gpu = a;
+    if (gpu.numel === 0) {
+      this.assertGPUArray(gpu, op);
+      return this.gpuOutput(dtype, gpu.shape, options, op).out;
+    }
+    if (plan.method) this.assertStatisticsBindings(gpu, plan, name);
+    return this.gpuRun(gpu, dtype, gpu.shape, options, op, (commands, out, src) => this.gpuNormalize(commands, options.encoder, out, src, plan, op));
+  }
+  cpuNormalize(out, a, plan, op) {
+    const name = opName(op), temps = [];
+    const f64 = (x) => {
+      if (x.dtype === "f64") return x;
+      const temp = CPUndarray.empty("f64", { shape: x.shape });
+      temps.push(temp);
+      cpuCopy(temp, x, x.stridesBytes, ARITHMETIC_MODE, op);
+      return temp;
+    };
+    const broadcast = (x) => ({ array: x, strides: broadcastStrides(x.shape, x.stridesBytes, a.shape, name) });
+    try {
+      if (!plan.method) {
+        const params = plan.params.map((q) => "values" in q ? { values: q.values, strides: valueStrides(q, a.ndim, 8) } : broadcast(f64(q.array)));
+        cpuAffine(out, a, plan.meanStd ? 1 : 0, params, 0, [0, 1], op);
+        return;
+      }
+      const [min, max] = cpuReduce(a, statisticsSpec(a, "minMax", plan, a.dtype, name));
+      temps.push(min, max);
+      const bounds = [broadcast(f64(min)), broadcast(f64(max))];
+      if (plan.method === "minmax") {
+        cpuAffine(out, a, 3, bounds, plan.epsilon, plan.range, op);
+        return;
+      }
+      const [std, mean] = cpuReduce(a, statisticsSpec(a, "stdMean", plan, "f64", name));
+      temps.push(std, mean);
+      cpuAffine(out, a, 2, [broadcast(mean), broadcast(std), ...bounds], plan.epsilon, [0, 1], op);
+    } finally {
+      for (const temp of temps) temp.destroy();
+    }
+  }
+  assertStatisticsBindings(a, plan, name) {
+    const K = a.shape.reduce((n, d, i) => plan.axes.includes(i) ? n : n * d, 1), region = alignTo(K * a.bytesPerElement, 4);
+    const bytes = plan.method === "zscore" ? 8 * K + 2 * region : Math.max(2 * region, a.bytesPerElement === 4 && a.dtype !== "f32" ? 8 * K : 0);
+    const limit = Math.min(this.device.limits.maxStorageBufferBindingSize, this.device.limits.maxBufferSize);
+    assert(bytes <= limit, `${name}: a ${bytes}-byte statistics temporary exceeds device.limits.maxStorageBufferBindingSize (${this.device.limits.maxStorageBufferBindingSize}) or device.limits.maxBufferSize (${this.device.limits.maxBufferSize}); request larger maxStorageBufferBindingSize and maxBufferSize limits through the renderer's device descriptor`);
+  }
+  gpuNormalize(commands, encoder, out, src, plan, op) {
+    const name = opName(op), gpu = this.gpu;
+    const broadcast = (x) => ({ array: x, strides: broadcastStrides(x.shape, x.stridesBytes, src.shape, name) });
+    gpu.binding(src, op);
+    gpu.binding(out, op);
+    if (!plan.method) {
+      const params = plan.params.map((q) => {
+        if ("values" in q) return { values: q.values, strides: valueStrides(q, src.ndim, 4) };
+        const array = q.array;
+        if (array.dtype !== "f32") {
+          const temp = gpu.temp("f32", array.shape, op);
+          gpu.copy(array, temp, commands, encoder, op);
+          return broadcast(temp);
+        }
+        return broadcast(array.buffer.buffer === out.buffer.buffer ? gpu.stage(array, commands, encoder, op) : array);
+      });
+      gpu.affine(commands, encoder, { dst: out, src, srcStrides: src.stridesBytes, form: plan.meanStd ? 1 : 0, params }, op);
+      return;
+    }
+    const shape = src.shape.map((n, i) => plan.axes.includes(i) ? 1 : n), K = numelFromShape(shape);
+    const size = src.bytesPerElement, region = alignTo(K * size, 4), zscore = plan.method === "zscore";
+    const base = zscore ? 8 * K : 0;
+    const storage = gpu.tempStorage(base + 2 * region, op);
+    const view = (dtype, offset) => GPUndarray.wrap(storage, dtype, { shape }, offset);
+    const [min, max] = [view(src.dtype, base), view(src.dtype, base + region)];
+    gpu.reduce(commands, encoder, statisticsSpec(src, "minMax", plan, src.dtype, name), src, [min, max], op);
+    const epsilon = Math.fround(plan.epsilon);
+    if (zscore) {
+      gpu.reduce(commands, encoder, statisticsSpec(src, "stdMean", plan, "f32", name), src, [view("f32", 0), view("f32", 4 * K)], op);
+      const prepared = gpu.temp("f32", [2, K], op);
+      gpu.zscore(commands, encoder, { storage, count: K, dtype: src.dtype, std: 0, mean: 4 * K, min: base, max: base + region }, prepared, epsilon, op);
+      const [center, denom] = [0, 4 * K].map((offset) => GPUndarray.wrap(prepared.buffer, "f32", { shape }, offset));
+      gpu.affine(commands, encoder, { dst: out, src, srcStrides: src.stridesBytes, form: 1, params: [broadcast(center), broadcast(denom)] }, op);
+      return;
+    }
+    let bounds = [min, max];
+    if (size === 4 && src.dtype !== "f32") {
+      const cast = gpu.temp("f32", [2 * K], op);
+      gpu.copy(GPUndarray.wrap(storage, src.dtype, { shape: [2 * K] }), cast, commands, encoder, op);
+      bounds = [0, 4 * K].map((offset) => GPUndarray.wrap(cast.buffer, "f32", { shape }, offset));
+    }
+    const [r0, r1] = plan.range.map(Math.fround);
+    const unit = r0 === 0 && r1 === 1;
+    gpu.affine(commands, encoder, { dst: out, src, srcStrides: src.stridesBytes, form: unit ? 2 : 3, params: [broadcast(bounds[0]), broadcast(bounds[1])], epsilon, range: [r0, Math.fround(r1 - r0)] }, op);
+  }
+  resize(a, options) {
+    return this.resizeImpl(a, options, "resize");
+  }
+  resample(a, options) {
+    return this.resizeImpl(a, options, "resample");
+  }
+  resizeImpl(a, options, op) {
+    this.assertAlive(op);
+    assertNdarray(a, op);
+    const resample = op === "resample", verb = resample ? "resampl" : "resiz";
+    assert(typeof options === "object" && options !== null, `${opName(op)}: options with ${resample ? "axes, size, and scale" : "axes and size"} are required`);
+    assert(typeof options.axes === "number" || Array.isArray(options.axes) && options.axes.length > 0, `${opName(op)}: axes must be a non-empty list of distinct axes`);
+    const axes = normalizeAxes(options.axes, a.ndim, opName(op));
+    const count = axes.length;
+    const perAxis = (value2, label) => {
+      if (!Array.isArray(value2)) return new Array(count).fill(value2);
+      assert(value2.length === count, `${opName(op)}: ${label} must be a single value or have one entry per axis (${count} axes, got ${value2.length} entries)`);
+      return value2.slice();
+    };
+    const sizes = perAxis(options.size, "size");
+    for (const n of sizes) assert(Number.isInteger(n) && n >= 0 && n <= 4294967295, `${opName(op)}: size entries must be integers >= 0 that fit in u32 (got ${n})`);
+    const method = options.method ?? "linear";
+    assert(method === "nearest" || method === "linear" || method === "cubic", `${opName(op)}: method must be "nearest", "linear", or "cubic" (got ${String(method)})`);
+    const weighted = method !== "nearest";
+    const alignCorners = options.alignCorners ?? false;
+    if (resample) assert(options.alignCorners === void 0, `${opName(op)}: alignCorners is not a resample option; express the alignment through scale and offset (corner alignment is scale (nIn - 1) / (nOut - 1) with offset 0)`);
+    assert(typeof alignCorners === "boolean", `${opName(op)}: alignCorners must be a boolean`);
+    assert(!(alignCorners && !weighted), `${opName(op)}: alignCorners applies only to methods "linear" and "cubic"`);
+    const antialias = options.antialias ?? false;
+    assert(typeof antialias === "boolean", `${opName(op)}: antialias must be a boolean`);
+    assert(!(antialias && !weighted), `${opName(op)}: antialias applies only to methods "linear" and "cubic"`);
+    assert(!(antialias && alignCorners), `${opName(op)}: antialias cannot be combined with alignCorners`);
+    assert(options.cubicCoefficient === void 0 || method === "cubic", `${opName(op)}: cubicCoefficient applies only to method "cubic"`);
+    const cubicCoefficient = options.cubicCoefficient ?? -0.75;
+    assert(typeof cubicCoefficient === "number" && Number.isFinite(cubicCoefficient), `${opName(op)}: cubicCoefficient must be a finite number (got ${String(cubicCoefficient)})`);
+    if (resample) assert(options.scale !== void 0, `${opName(op)}: scale is required`);
+    const scales = resample ? perAxis(options.scale, "scale") : [];
+    const offsets = resample ? perAxis(options.offset ?? 0, "offset") : [];
+    for (const [label, values] of [["scale", scales], ["offset", offsets]]) for (const v of values) assert(typeof v === "number" && Number.isFinite(v), `${opName(op)}: ${label} values must be finite numbers (got ${String(v)})`);
+    const boundaries = perAxis(options.boundary ?? "edge", "boundary");
+    for (const boundary of boundaries) assert(RESIZE_BOUNDARIES.includes(boundary), `${opName(op)}: boundary must be "edge", "constant", "reflect", "symmetric", "wrap", or "renormalize" (got ${String(boundary)})`);
+    if (resample) assert(boundaries.some((b) => b === "constant" || b === "renormalize") || options.value === void 0, `${opName(op)}: value applies only to boundaries "constant" and "renormalize"`);
+    else assert(boundaries.includes("constant") || options.value === void 0, `${opName(op)}: value applies only to boundary "constant"`);
+    const complex = isComplexDType(a.dtype);
+    const dtype = options.dtype ?? a.dtype;
+    const raw = options.value ?? 0;
+    if (resample && !weighted) {
+      dtypeInfo(dtype);
+      validateElementValue(dtype, raw, op);
+    } else if (complex) validateElementValue(a.dtype, raw, op);
+    else {
+      assert(!Array.isArray(raw), `${opName(op)}: a [re, im] value requires a complex input (got ${a.dtype})`);
+      assert(typeof raw === "number", `${opName(op)}: value must be a number`);
+    }
+    const value = typeof raw === "number" ? [raw, 0] : [raw[0], raw[1]];
+    const order = axes.map((_, k) => k).sort((i, j) => axes[i] - axes[j]);
+    const shape = a.shape.slice();
+    const resized = order.map((k) => {
+      const axis = axes[k], nIn = a.shape[axis], nOut = sizes[k];
+      assert(nIn > 0 || nOut === 0, `${opName(op)}: cannot ${verb}e empty axis ${axis} to ${nOut}`);
+      assert(nIn <= 2147483647, `${opName(op)}: ${verb}ed axes support at most 2^31 - 1 input elements (axis ${axis} has ${nIn})`);
+      shape[axis] = nOut;
+      if (!resample) return { axis, nIn, nOut, boundary: boundaries[k], grid: { alignCorners } };
+      const scale = scales[k], offset = offsets[k];
+      const reach = (method === "nearest" ? 0.5 : method === "cubic" ? 2 : 1) * (antialias ? Math.max(1, Math.abs(scale)) : 1);
+      if (nOut > 0) for (const x of [offset, (nOut - 1) * scale + offset]) assert(Math.abs(x) + reach < 2147483647, `${opName(op)}: axis ${axis} samples the source coordinate ${x}, and |x| + ${reach} (the filter reach) must stay below 2^31 - 1`);
+      return { axis, nIn, nOut, boundary: boundaries[k], grid: { scale, offset } };
+    });
+    assert(numelFromShape(shape) <= 4294967295, `${opName(op)}: the number of output elements must fit in u32`);
+    dtypeInfo(dtype);
+    assert(!complex || isComplexDType(dtype), `${opName(op)}: ${verb}ing ${a.dtype} into ${dtype} would discard imaginary parts; ${verb}e compute.ndarray.real() or compute.ndarray.imag() views instead`);
+    const gpu = a instanceof GPUndarray;
+    if (a instanceof CPUndarray) {
+      assertCPUOptions(options, op);
+      a[ndarrayAssertAlive]();
+    } else if (weighted) assert(a.dtype !== "f64" && a.dtype !== "c128" && dtype !== "f64" && dtype !== "c128", `${opName(op)}: GPU linear and cubic ${verb}ing computes in f32 and does not support f64 or c128 inputs or outputs; use method "nearest" or a CPU array`);
+    else assertCast(a.dtype, dtype, "gpu", op);
+    const empty = numelFromShape(shape) === 0;
+    const limit = this.device.limits.maxStorageBufferBindingSize;
+    const sampling = { method, antialias, cubicCoefficient };
+    const levels = [];
+    if (!empty) {
+      for (const axis of resized) {
+        if (isIdentityAxis(axis)) continue;
+        if (gpu) assertResizeParams(3 * axis.nOut + 1, limit, op);
+        const table = buildResizeTable(axis, sampling, gpu, op);
+        if (!isIdentityTable(table, axis.nIn)) levels.push({ ...axis, table });
+      }
+      if (levels.length === 0) levels.push({ ...resized[count - 1], table: buildResizeTable(resized[count - 1], sampling, gpu, op) });
+    }
+    const midDType = !weighted ? dtype : gpu ? complex ? "c64" : "f32" : complex ? "c128" : "f64";
+    const midBytes = dtypeInfo(midDType).bytesPerElement;
+    const constant = elementBits(dtype, weighted ? 0 : value);
+    if (a instanceof CPUndarray) {
+      const plan2 = empty ? { passes: [] } : planResize(levels, a.shape, RESIZE_WRITE_COST.cpu, midBytes, (mid2) => numelFromShape(mid2) * midBytes <= 4294967295, this.maxCPUIntermediateBytes);
+      if ("blocked" in plan2) throw new Error(`${opName(op)}: a ${numelFromShape(plan2.blocked) * midBytes}-byte ${midDType} resize intermediate of shape [${plan2.blocked}] exceeds the wasm32 address space, and its passes cannot be merged`);
+      const passes2 = plan2.passes;
+      const shapes2 = resizeShapes(a.shape, passes2);
+      let out = null, mid = null;
+      try {
+        let input = a;
+        for (let p = 0; p < passes2.length; p++) {
+          const last = p === passes2.length - 1;
+          const target = CPUndarray.empty(last ? dtype : midDType, { shape: last ? shape : shapes2[p] });
+          if (last) out = target;
+          try {
+            cpuResize(target, input, passes2[p], weighted, value, constant, op);
+          } catch (error) {
+            if (!last) target.destroy();
+            throw error;
+          }
+          mid?.destroy();
+          mid = last ? null : target;
+          input = target;
+        }
+        return out ?? CPUndarray.empty(dtype, { shape });
+      } catch (error) {
+        mid?.destroy();
+        out?.destroy();
+        throw error;
+      }
+    }
+    const bindable = Math.min(this.device.limits.maxBufferSize, limit);
+    const fits = (mid) => {
+      const n = numelFromShape(mid);
+      return n <= 4294967295 && alignTo(n * midBytes, 4) <= bindable;
+    };
+    const plan = empty ? { passes: [] } : planResize(levels, a.shape, RESIZE_WRITE_COST.gpu, midBytes, fits);
+    if ("blocked" in plan) {
+      const widest = plan.blocked;
+      throw new Error(`${opName(op)}: a ${numelFromShape(widest) * midBytes}-byte ${midDType} resize intermediate of shape [${widest}] exceeds device.limits.maxStorageBufferBindingSize (${limit}) or device.limits.maxBufferSize (${this.device.limits.maxBufferSize}), and its passes cannot be merged; request larger maxStorageBufferBindingSize and maxBufferSize limits through the renderer's device descriptor`);
+    }
+    const passes = plan.passes;
+    for (const pass of passes) assertResizeParams(pass.reduce((words, level) => words + level.table.words.length, 0), limit, op);
+    const shapes = resizeShapes(a.shape, passes);
+    const slots = [0, 0];
+    for (let p = 0; p < passes.length - 1; p++) slots[p % 2] = Math.max(slots[p % 2], numelFromShape(shapes[p]) * midBytes);
+    const valueBits = !weighted ? constant : complex ? elementBits("c64", value) : elementBits("f32", value[0]);
+    return this.gpuRun(a, dtype, shape, options, op, (commands, out, src) => {
+      const temps = slots.map((bytes) => bytes > 0 ? this.gpu.tempStorage(bytes, op) : null);
+      let input = src;
+      for (let p = 0; p < passes.length; p++) {
+        const pass = passes[p], last = p === passes.length - 1;
+        const dst = last ? out : GPUndarray.wrap(temps[p % 2], midDType, { shape: shapes[p] });
+        const constants = { SRC_DTYPE: DTYPE_CODE[input.dtype], DST_DTYPE: DTYPE_CODE[dst.dtype], OPERATION: 3, RESIZE_METHOD: weighted ? 1 : 0, RESIZE_LEVELS: pass.length, OVERFLOW: 1, ROUNDING: 1 };
+        const keep = dst.shape.map((_, i) => pass.some((level) => level.axis === i));
+        this.gpu.gather(commands, options.encoder, { dst, src: input, entryPoint: "resize", constants, srcStrides: input.stridesBytes, keep, valueBits, resizeLevels: { axes: pass.map((level) => level.axis), tables: pass.map((level) => level.table.words) } }, op);
+        input = dst;
+      }
+    });
+  }
+  sum(a, options = {}) {
+    return this.reduceImpl(a, "sum", options)[0];
+  }
+  prod(a, options = {}) {
+    return this.reduceImpl(a, "prod", options)[0];
+  }
+  mean(a, options = {}) {
+    return this.reduceImpl(a, "mean", options)[0];
+  }
+  var(a, options = {}) {
+    return this.reduceImpl(a, "var", options)[0];
+  }
+  std(a, options = {}) {
+    return this.reduceImpl(a, "std", options)[0];
+  }
+  min(a, options = {}) {
+    return this.reduceImpl(a, "min", options)[0];
+  }
+  max(a, options = {}) {
+    return this.reduceImpl(a, "max", options)[0];
+  }
+  argmin(a, options = {}) {
+    return this.reduceImpl(a, "argmin", options)[0];
+  }
+  argmax(a, options = {}) {
+    return this.reduceImpl(a, "argmax", options)[0];
+  }
+  minMax(a, options = {}) {
+    const [min, max] = this.reduceImpl(a, "minMax", options);
+    return { min, max };
+  }
+  varMean(a, options = {}) {
+    const [variance, mean] = this.reduceImpl(a, "varMean", options);
+    return { var: variance, mean };
+  }
+  stdMean(a, options = {}) {
+    const [std, mean] = this.reduceImpl(a, "stdMean", options);
+    return { std, mean };
+  }
+  reduceImpl(a, op, options) {
+    this.assertAlive(op);
+    assertNdarray(a, op);
+    const spec = resolveReduce(a, op, options);
+    if (a instanceof CPUndarray) {
+      assertCPUOptions(options, op);
+      a[ndarrayAssertAlive]();
+      return cpuReduce(a, spec);
+    }
+    return this.gpuReduce(a, spec, options);
+  }
+  gpuReduce(a, spec, options) {
+    const op = spec.op, name = opName(op);
+    this.assertGPUArray(a, op);
+    assertReduceGPU(spec);
+    const names = REDUCE_OUTPUT_NAMES[op];
+    if (names) {
+      assert(options.out === void 0 || typeof options.out === "object" && options.out !== null && !(options.out instanceof GPUndarray) && !Array.isArray(options.out), `${name}: out must be an object with optional ${names[0]} and ${names[1]} arrays`);
+      for (const key in options.out ?? {}) assert(key === names[0] || key === names[1], `${name}: out has no ${key} output; use ${names[0]} and ${names[1]}`);
+    }
+    const requested = (i) => names ? options.out?.[names[i]] : options.out;
+    const made = [], outs = [];
+    const commands = [];
+    try {
+      spec.dtypes.forEach((dtype, i) => {
+        const { out, owned } = this.gpuOutput(dtype, spec.shape, { ...options, out: requested(i) }, op);
+        outs.push(out);
+        if (owned) made.push(out);
+      });
+      if (outs.length === 2) assert(!gpuRangesOverlap(outs[0], outs[1]), `${name}: the ${names[0]} and ${names[1]} outputs must not overlap`);
+      const shared = outs.some((out) => out.buffer.buffer === a.buffer.buffer && out.numel > 0);
+      const input = shared && !spec.empty ? this.gpu.stage(a, commands, options.encoder, op) : a;
+      this.gpu.reduce(commands, options.encoder, spec, input, outs, op);
+      this.gpu.submit(commands, options.encoder, options.label, op);
+      return outs;
+    } catch (error) {
+      for (const out of made) out.destroy();
+      throw error;
+    } finally {
+      this.scratch.reset(options.encoder);
+    }
+  }
+  assertAlive(op) {
+    assert(!this.destroyed, `${opName(op)}: compute.ndarray has been destroyed`);
+  }
+  resolveResidency(options, op) {
+    const residency = options.residency ?? "cpu";
+    assert(residency === "cpu" || residency === "gpu", `${opName(op)}: residency must be "cpu" or "gpu" (got ${String(residency)})`);
+    if (residency === "cpu") assert(!hasGPUOptions(options), `${opName(op)}: GPU buffer options (label, copySrc, copyDst, usage) require residency: "gpu"`);
+    return residency;
+  }
+  gpuDescriptor(options) {
+    return { label: options.label, copySrc: options.copySrc ?? true, copyDst: options.copyDst ?? true, usage: options.usage };
+  }
+  empty(dtype, layout, options = {}) {
+    this.assertAlive("empty");
+    if (this.resolveResidency(options, "empty") === "cpu") return CPUndarray.empty(dtype, layout);
+    return GPUndarray.empty({ device: this.device, queue: this.queue }, dtype, layout, this.gpuDescriptor(options));
+  }
+  zeros(dtype, layout, options = {}) {
+    this.assertAlive("zeros");
+    if (this.resolveResidency(options, "zeros") === "cpu") return CPUndarray.zeros(dtype, layout);
+    return GPUndarray.empty({ device: this.device, queue: this.queue }, dtype, layout, this.gpuDescriptor(options));
+  }
+  fromArray(dtype, shape, src, options = {}) {
+    this.assertAlive("fromArray");
+    if (this.resolveResidency(options, "fromArray") === "cpu") return CPUndarray.fromArray(dtype, shape, src);
+    const info = dtypeInfo(dtype);
+    const dims = validateShape(shape);
+    const stridesBytes = defaultRowMajorStridesBytes(dims, info.bytesPerElement);
+    const byteLength = requiredBackingBytes(dims, stridesBytes, 0, info.bytesPerElement);
+    const count = assertSourceLength(dtype, numelFromShape(dims), src.length);
+    const data = new info.ctor(new ArrayBuffer(byteLength));
+    for (let i = 0; i < count; i++) data[i] = src[i];
+    const sb = new StorageBuffer(this.device, this.queue, { ...this.gpuDescriptor(options), data });
+    return new GPUndarray(dtype, dims, stridesBytes, 0, byteLength, sb, 0, true);
+  }
+  wrap(buffer, dtype, layout, baseOffsetBytes = 0) {
+    this.assertAlive("wrap");
+    assert(buffer instanceof StorageBuffer, `${opName("wrap")}: buffer must be a StorageBuffer`);
+    assert(buffer.device === this.device, `${opName("wrap")}: buffer belongs to a different GPUDevice`);
+    return GPUndarray.wrap(buffer, dtype, layout, baseOffsetBytes);
+  }
+  toGPU(src, options = {}) {
+    this.assertAlive("toGPU");
+    assert(src instanceof CPUndarray, `${opName("toGPU")}: source must be a CPUndarray`);
+    const bytes = src.backingBytes();
+    const sb = new StorageBuffer(this.device, this.queue, { ...this.gpuDescriptor(options), byteLength: src.byteLength, data: bytes });
+    return new GPUndarray(src.dtype, src.shape.slice(), src.stridesBytes.slice(), src.offsetBytes, src.byteLength, sb, 0, true);
+  }
+  async toCPU(src) {
+    this.assertAlive("toCPU");
+    assert(src instanceof GPUndarray, `${opName("toCPU")}: source must be a GPUndarray`);
+    src[ndarrayAssertAlive]();
+    assert(src.buffer.canReadback, "compute.ndarray.toCPU() requires the underlying StorageBuffer to be created with copySrc: true");
+    const cpu = CPUndarray.empty(src.dtype, { shape: src.shape, stridesBytes: src.stridesBytes, offsetBytes: src.offsetBytes });
     try {
       if (this.readback && !this.readback.isDestroyed) {
-        await this.readback.readIntoWasmMemory(wasm.memory(), cpu.basePtrBytes, this.buffer, this.baseOffsetBytes, this.byteLength, { label: "GPUndarray:readbackToCPU" });
+        await this.readback.snapshot(src.buffer, src.baseOffsetBytes, src.byteLength, (bytes) => cpu.backingBytes().set(bytes, 0), { label: "compute.ndarray.toCPU" });
       } else {
-        const bytes = await this.buffer.read(this.baseOffsetBytes, this.byteLength);
+        const bytes = await src.buffer.read(src.baseOffsetBytes, src.byteLength);
         cpu.backingBytes().set(new Uint8Array(bytes), 0);
       }
       return cpu;
@@ -1695,8 +4720,219 @@ var GPUndarray = class _GPUndarray extends Ndarray {
       throw error;
     }
   }
-  destroy() {
-    if (this.owned) this.buffer.destroy();
+  slice(a, spec) {
+    const op = "slice";
+    this.assertAlive(op);
+    assertNdarray(a, op);
+    const entries = typeof spec === "string" ? sliceSpecEntries(spec, opName(op)) : spec;
+    if (!Array.isArray(entries)) throw new Error(`${opName(op)}: spec must be a string or an array (got ${spec === null ? "null" : typeof spec}); from Python, pass a NumPy-style string such as "1:3, ::2"`);
+    let consumed = 0;
+    let ellipsis = -1;
+    for (let i = 0; i < entries.length; i++) {
+      const entry = entries[i];
+      if (entry === null || typeof entry === "number" || Array.isArray(entry)) consumed++;
+      else if (entry === "...") {
+        assert(ellipsis < 0, `${opName(op)}: at most one ellipsis ("...") is allowed`);
+        ellipsis = i;
+      } else if (entry !== "newaxis") throw new Error(sliceEntryError(entry, i, opName(op)));
+    }
+    if (consumed > a.ndim) throw new Error(`${opName(op)}: too many indices: ${consumed} indexed for an array with ${a.ndim} dimensions`);
+    const shape = [];
+    const strides = [];
+    let newAxes = null;
+    let offset = a.offsetBytes;
+    let axis = 0;
+    for (let i = 0; i < entries.length; i++) {
+      const entry = entries[i];
+      if (typeof entry === "string") {
+        if (entry === "newaxis") {
+          (newAxes ??= []).push(shape.length);
+          shape.push(1);
+          strides.push(0);
+        } else for (const end = axis + a.ndim - consumed; axis < end; axis++) {
+          shape.push(a.shape[axis]);
+          strides.push(a.stridesBytes[axis]);
+        }
+        continue;
+      }
+      const n = a.shape[axis];
+      const stride = a.stridesBytes[axis];
+      if (entry === null) {
+        shape.push(n);
+        strides.push(stride);
+      } else if (typeof entry === "number") {
+        assert(Number.isInteger(entry), `${opName(op)}: index for axis ${axis} must be an integer (got ${entry})`);
+        const index = entry < 0 ? entry + n : entry;
+        assert(index >= 0 && index < n, `${opName(op)}: index ${entry} is out of bounds for axis ${axis} with size ${n}`);
+        offset += index * stride;
+      } else {
+        const { start, length, step } = sliceIndices(n, entry, axis, opName(op));
+        if (length > 0) offset += start * stride;
+        const stepped = stride * step;
+        shape.push(length);
+        strides.push(length <= 1 && (stepped < -2147483648 || stepped > 2147483647) ? stride : stepped);
+      }
+      axis++;
+    }
+    for (; axis < a.ndim; axis++) {
+      shape.push(a.shape[axis]);
+      strides.push(a.stridesBytes[axis]);
+    }
+    if (newAxes !== null) fillNewAxisStrides(shape, strides, newAxes, a.bytesPerElement);
+    return a[ndarrayView](shape, validateStridesBytes(strides, shape.length, a.bytesPerElement, `${opName(op)}: `), offset);
+  }
+  transpose(a, axes) {
+    const op = "transpose";
+    this.assertAlive(op);
+    assertNdarray(a, op);
+    const order = axes === void 0 ? a.shape.map((_, i) => a.ndim - 1 - i) : normalizeAxes(axes, a.ndim, opName(op));
+    assert(order.length === a.ndim, `${opName(op)}: axes must list all ${a.ndim} dimensions (got ${order.length})`);
+    return a[ndarrayView](order.map((i) => a.shape[i]), order.map((i) => a.stridesBytes[i]), a.offsetBytes);
+  }
+  swapAxes(a, axis1, axis2) {
+    const op = "swapAxes";
+    this.assertAlive(op);
+    assertNdarray(a, op);
+    const i = normalizeAxis(axis1, a.ndim, opName(op));
+    const j = normalizeAxis(axis2, a.ndim, opName(op));
+    const order = a.shape.map((_, k) => k === i ? j : k === j ? i : k);
+    return a[ndarrayView](order.map((k) => a.shape[k]), order.map((k) => a.stridesBytes[k]), a.offsetBytes);
+  }
+  moveAxis(a, source, destination) {
+    const op = "moveAxis";
+    this.assertAlive(op);
+    assertNdarray(a, op);
+    const from = normalizeAxis(source, a.ndim, opName(op));
+    const to = normalizeAxis(destination, a.ndim, opName(op));
+    const order = a.shape.map((_, k) => k).filter((k) => k !== from);
+    order.splice(to, 0, from);
+    return a[ndarrayView](order.map((k) => a.shape[k]), order.map((k) => a.stridesBytes[k]), a.offsetBytes);
+  }
+  flip(a, axes) {
+    const op = "flip";
+    this.assertAlive(op);
+    assertNdarray(a, op);
+    const list = axes === void 0 ? a.shape.map((_, i) => i) : normalizeAxes(axes, a.ndim, opName(op));
+    const strides = a.stridesBytes.slice();
+    let offset = a.offsetBytes;
+    for (const axis of list) {
+      if (a.shape[axis] > 0) offset += (a.shape[axis] - 1) * strides[axis];
+      strides[axis] = -strides[axis];
+    }
+    return a[ndarrayView](a.shape.slice(), validateStridesBytes(strides, a.ndim, a.bytesPerElement, `${opName(op)}: `), offset);
+  }
+  reshape(a, shape) {
+    const op = "reshape";
+    this.assertAlive(op);
+    assertNdarray(a, op);
+    assert(Array.isArray(shape), `${opName(op)}: shape must be an array of dimension sizes`);
+    let inferred = -1;
+    let known = 1;
+    for (let i = 0; i < shape.length; i++) {
+      if (shape[i] === -1) {
+        assert(inferred < 0, `${opName(op)}: at most one dimension may be -1`);
+        inferred = i;
+      } else {
+        assert(Number.isInteger(shape[i]) && shape[i] >= 0, `${opName(op)}: shape[${i}] must be an integer >= 0 or -1 (got ${shape[i]})`);
+        known *= shape[i];
+      }
+    }
+    const dims = shape.slice();
+    if (inferred >= 0) {
+      assert(known > 0 && a.numel % known === 0, `${opName(op)}: cannot infer dimension ${inferred} when reshaping [${a.shape}] into [${shape}]`);
+      dims[inferred] = a.numel / known;
+    }
+    const target = validateShape(dims, `${opName(op)}: `);
+    assert(numelFromShape(target) === a.numel, `${opName(op)}: cannot reshape [${a.shape}] (${a.numel} elements) into [${target}]`);
+    let strides;
+    if (a.numel === 0) strides = defaultRowMajorStridesBytes(target.map((d) => Math.max(d, 1)), a.bytesPerElement);
+    else strides = nocopyReshapeStrides(a.shape, a.stridesBytes, target, a.bytesPerElement);
+    assert(strides !== null, `${opName(op)}: reshaping [${a.shape}] with strides [${a.stridesBytes}] into [${target}] requires a copy; call compute.ndarray.contiguous() first`);
+    return a[ndarrayView](target, validateStridesBytes(strides, target.length, a.bytesPerElement, `${opName(op)}: `), a.offsetBytes);
+  }
+  squeeze(a, axes) {
+    const op = "squeeze";
+    this.assertAlive(op);
+    assertNdarray(a, op);
+    const drop = new Set(axes === void 0 ? a.shape.flatMap((d, i) => d === 1 ? [i] : []) : normalizeAxes(axes, a.ndim, opName(op)));
+    for (const axis of drop) assert(a.shape[axis] === 1, `${opName(op)}: cannot squeeze axis ${axis} with size ${a.shape[axis]}`);
+    const keep = a.shape.map((_, i) => i).filter((i) => !drop.has(i));
+    return a[ndarrayView](keep.map((i) => a.shape[i]), keep.map((i) => a.stridesBytes[i]), a.offsetBytes);
+  }
+  expandDims(a, axis) {
+    const op = "expandDims";
+    this.assertAlive(op);
+    assertNdarray(a, op);
+    const count = typeof axis === "number" ? 1 : Array.isArray(axis) ? axis.length : 0;
+    const inserted = normalizeAxes(axis, a.ndim + count, opName(op)).sort((x, y) => x - y);
+    const ndim = a.ndim + inserted.length;
+    const shape = new Array(ndim);
+    const strides = new Array(ndim);
+    for (let i = 0, j = 0, k = 0; i < ndim; i++) {
+      if (i === inserted[k]) {
+        shape[i] = 1;
+        k++;
+        continue;
+      }
+      shape[i] = a.shape[j];
+      strides[i] = a.stridesBytes[j];
+      j++;
+    }
+    fillNewAxisStrides(shape, strides, inserted, a.bytesPerElement);
+    return a[ndarrayView](shape, strides, a.offsetBytes);
+  }
+  broadcastTo(a, shape) {
+    const op = "broadcastTo";
+    this.assertAlive(op);
+    assertNdarray(a, op);
+    const target = validateShape(shape, `${opName(op)}: `);
+    assert(numelFromShape(target) <= 4294967295, `${opName(op)}: the number of elements of [${target}] must fit in u32`);
+    return a[ndarrayView](target, broadcastStrides(a.shape, a.stridesBytes, target, opName(op)), a.offsetBytes);
+  }
+  real(a) {
+    const info = this.complexInput(a, "real");
+    return a[ndarrayView](a.shape.slice(), a.stridesBytes.slice(), a.offsetBytes, info.componentDType);
+  }
+  imag(a) {
+    const info = this.complexInput(a, "imag");
+    return a[ndarrayView](a.shape.slice(), a.stridesBytes.slice(), a.offsetBytes + info.ctor.BYTES_PER_ELEMENT, info.componentDType);
+  }
+  viewAsReal(a) {
+    const info = this.complexInput(a, "viewAsReal");
+    return a[ndarrayView]([...a.shape, 2], [...a.stridesBytes, info.ctor.BYTES_PER_ELEMENT], a.offsetBytes, info.componentDType);
+  }
+  viewAsComplex(a) {
+    const op = "viewAsComplex";
+    this.assertAlive(op);
+    assertNdarray(a, op);
+    assert(a.dtype === "f32" || a.dtype === "f64", `${opName(op)}: expected an f32 or f64 array (got ${a.dtype})`);
+    const dtype = a.dtype === "f32" ? "c64" : "c128";
+    const size = dtypeInfo(dtype).bytesPerElement;
+    const hint = "; call compute.ndarray.contiguous() first";
+    assert(a.ndim >= 1 && a.shape[a.ndim - 1] === 2, `${opName(op)}: the last axis must have length 2 (got shape [${a.shape}])`);
+    assert(a.stridesBytes[a.ndim - 1] === a.bytesPerElement, `${opName(op)}: the last axis must have a stride of ${a.bytesPerElement} bytes (got ${a.stridesBytes[a.ndim - 1]})${hint}`);
+    const shape = a.shape.slice(0, -1);
+    const strides = a.stridesBytes.slice(0, -1);
+    for (let i = shape.length - 1; i >= 0; i--) {
+      if (shape[i] > 1) {
+        assert(strides[i] % size === 0, `${opName(op)}: the stride of axis ${i} (${strides[i]} bytes) must be a multiple of the ${dtype} element size (${size} bytes)${hint}`);
+        continue;
+      }
+      if (strides[i] % size === 0) continue;
+      const stride = i === shape.length - 1 ? size : strides[i + 1] * Math.max(shape[i + 1], 1);
+      strides[i] = stride >= -2147483648 && stride <= 2147483647 && stride !== 0 ? stride : size;
+    }
+    if (numelFromShape(shape) > 0) {
+      const address = a instanceof CPUndarray ? a.basePtrBytes + a.offsetBytes : a.buffer.offsetBytes + a.baseOffsetBytes + a.offsetBytes;
+      assert(address % size === 0, `${opName(op)}: the first element must be aligned to the ${dtype} element size (${size} bytes)${hint}`);
+    }
+    return a[ndarrayView](shape, validateStridesBytes(strides, shape.length, size, `${opName(op)}: `), a.offsetBytes, dtype);
+  }
+  complexInput(a, op) {
+    this.assertAlive(op);
+    assertNdarray(a, op);
+    assert(isComplexDType(a.dtype), `${opName(op)}: expected a c64 or c128 array (got ${a.dtype})`);
+    return dtypeInfo(a.dtype);
   }
 };
 
@@ -1811,6 +5047,7 @@ var checkedMul = (a, b, label) => {
 };
 var resolveTypedArrayCtor = (dtype) => {
   const info = dtypeInfo(dtype);
+  assert(info.components === 1, `WasmMemoryView dtype '${dtype}' is not supported; external WebAssembly views are real-only, so view complex data as its f32 or f64 components.`);
   return info.ctor;
 };
 var WasmModule = class _WasmModule {
@@ -1895,11 +5132,12 @@ var WasmModule = class _WasmModule {
     const name = normalizeName(descriptor.name);
     const label = describeLabel("WasmMemoryView", name);
     const dtype = descriptor.dtype;
-    const bytesPerElement2 = dtypeInfo(dtype).bytesPerElement >>> 0;
+    resolveTypedArrayCtor(dtype);
+    const bytesPerElement = dtypeInfo(dtype).bytesPerElement >>> 0;
     const length = this.resolveValue(descriptor.length, `${label} length`);
-    const byteLength = checkedMul(length, bytesPerElement2, `${label} byteLength`);
+    const byteLength = checkedMul(length, bytesPerElement, `${label} byteLength`);
     const resolved = this.resolveByteRange(descriptor.memory, descriptor.ptr, descriptor.byteOffset, byteLength, label);
-    assert(resolved.ptr % bytesPerElement2 === 0, `${label} ptr ${resolved.ptr} is not aligned for dtype '${dtype}' (${bytesPerElement2} bytes).`);
+    assert(resolved.ptr % bytesPerElement === 0, `${label} ptr ${resolved.ptr} is not aligned for dtype '${dtype}' (${bytesPerElement} bytes).`);
     return { memory: resolved.memory, ptr: resolved.ptr >>> 0, length: length >>> 0, byteLength: byteLength >>> 0, dtype, name };
   }
   _resolveBytes(descriptor) {
@@ -2802,6 +6040,488 @@ var Transform = class _Transform {
   }
 };
 
+// typescript/graphics/color.ts
+var BUILTIN_RESOLUTION = 256;
+var MAX_RESOLUTION = 8192;
+var BUILTIN_COLORMAP_NAMES = ["grayscale", "turbo", "viridis", "magma", "plasma", "inferno", "cividis", "coolwarm", "twilight", "hsv"];
+var BUILTIN_PALETTE_NAMES = ["tab10", "okabeito", "chartjs"];
+var BUILTIN_RGBA8_BASE64 = {
+  turbo: "MBI7/zEVQv8yGEr/NBtR/zUeWP82IV//NyNl/zgmbP85KXL/Oix5/zsvf/88MoX/PDWL/z03kf8+Opb/Pz2c/0BAof9AQ6b/QUWr/0FIsP9CS7X/Q066/0NQvv9DU8L/RFbH/0RYy/9FW87/RV7S/0Vg1v9FY9n/Rmbd/0Zo4P9Ga+P/Rm3m/0Zw6P9Gc+v/RnXt/0Z48P9GevL/Rn30/0Z/9v9Ggvj/RYT5/0WH+/9Fifz/RIz9/0OO/f9Ckf7/QZP+/0CW/v8/mP7/Ppv+/zyd/f87oPz/OaL8/zil+/82qPn/NKr4/zOs9v8xr/X/L7Hz/y208f8rtu//Krnt/yi76/8mven/JcDm/yPC5P8hxOH/IMbf/x7J3P8dy9r/HM3X/xvP1P8a0dL/GdPP/xjVzP8Y18r/F9nH/xfaxP8X3ML/F96//xjgvf8Y4br/GeO4/xrktv8b5bT/Heex/x7or/8g6az/Iuup/yTspv8n7aP/Ke6g/yzvnf8v8Jr/MvGX/zXzlP849JH/O/SN/z/1iv9C9of/RveD/0r4gP9N+Xz/Ufl5/1X6dv9Z+3L/Xftv/2H8bP9l/Gj/af1l/239Yv9x/V//dP5c/3j+Wf98/lb/gP5T/4T+UP+H/k3/i/5L/47+SP+S/kb/lf5E/5j+Qv+b/UD/nv0+/6H8Pf+k/Dv/pvs6/6n7Of+s+jf/rvk3/7H4Nv+z+DX/tvc1/7n1NP+79DT/vvM0/8DyM//D8TP/xe8z/8juM//K7TP/zes0/8/qNP/R6DT/1Oc1/9blNf/Y4zX/2uI2/93gNv/f3jb/4dw3/+PaN//l2Dj/59c4/+jVOP/q0zn/7NE5/+3POf/vzTn/8Ms6//LIOv/zxjr/9MQ6//bCOv/3wDn/+L45//m8Of/5ujj/+rc3//u1N//7szb//LA1//yuNP/9qzP//aky//2mMf/9ozD//qEv//6eLv/+my3//pgs//2VK//9kin//Y8o//2MJ//8iSb//IYk//uDI//7gCL/+n0g//p6H//5dx7/+HQc//dxG//3bhr/9msY//VoF//0ZRb/82MV//JgFP/xXRP/71oR/+5YEP/tVQ//7FIO/+pQDf/pTQ3/6EsM/+ZJC//lRgr/40QK/+JCCf/gQAj/3j4I/908B//bOgf/2TgG/9c2Bv/WNAX/1DIF/9IwBf/QLwT/zi0E/8srA//JKQP/xygD/8UmAv/DJAL/wCMC/74hAv+7HwH/uR4B/7YcAf+0GwH/sRkB/64YAf+sFgH/qRUB/6YUAf+jEgH/oBEB/50QAf+aDgH/lw0B/5QMAf+RCwH/jgoB/4sJAf+HCAH/hAcB/4EGAv99BQL/egQC/w==",
+  viridis: "RAFU/0QCVf9EA1f/RQVY/0UGWv9FCFv/Rglc/0YLXv9GDF//Rg5h/0cPYv9HEWP/RxJl/0cUZv9HFWf/RxZp/0cYav9IGWv/SBps/0gcbv9IHW//SB5w/0ggcf9IIXL/SCJz/0gjdP9HJXX/RyZ2/0cnd/9HKHj/Ryp5/0crev9HLHv/Ri18/0YvfP9GMH3/RjF+/0Uyf/9FNH//RTWA/0U2gf9EN4H/RDmC/0M6g/9DO4P/QzyE/0I9hP9CPoX/QkCF/0FBhv9BQob/QEOH/0BEh/8/RYf/P0eI/z5IiP8+SYn/PUqJ/z1Lif89TIn/PE2K/zxOiv87UIr/O1GK/zpSi/86U4v/OVSL/zlVi/84Vov/OFeM/zdYjP83WYz/NlqM/zZbjP81XIz/NV2M/zRejf80X43/M2CN/zNhjf8yYo3/MmON/zFkjf8xZY3/MWaN/zBnjf8waI3/L2mN/y9qjf8ua47/LmyO/y5tjv8tbo7/LW+O/yxwjv8scY7/LHKO/ytzjv8rdI7/KnWO/yp2jv8qd47/KXiO/yl5jv8oeo7/KHqO/yh7jv8nfI7/J32O/yd+jv8mf47/JoCO/yaBjv8lgo7/JYON/ySEjf8khY3/JIaN/yOHjf8jiI3/I4mN/yKJjf8iio3/IouN/yGMjf8hjYz/IY6M/yCPjP8gkIz/IJGM/x+SjP8fk4v/H5SL/x+Vi/8flov/HpeK/x6Yiv8emYr/HpmK/x6aif8em4n/HpyJ/x6diP8enoj/Hp+I/x6gh/8foYf/H6KG/x+jhv8gpIX/IKWF/yGmhf8hp4T/IqeE/yOog/8jqYL/JKqC/yWrgf8mrIH/J62A/yiuf/8pr3//KrB+/yuxff8ssX3/LrJ8/y+ze/8wtHr/MrV6/zO2ef81t3j/Nrh3/zi5dv85uXb/O7p1/z27dP8+vHP/QL1y/0K+cf9EvnD/Rb9v/0fAbv9JwW3/S8Js/03Ca/9Pw2n/UcRo/1PFZ/9Vxmb/V8Zl/1nHZP9byGL/Xslh/2DJYP9iyl//ZMtd/2fMXP9pzFv/a81Z/23OWP9wzlb/cs9V/3TQVP930FL/edFR/3zST/9+0k7/gdNM/4PTS/+G1En/iNVH/4vVRv+N1kT/kNZD/5LXQf+V1z//l9g+/5rYPP+d2Tr/n9k4/6LaN/+l2jX/p9sz/6rbMv+t3DD/r9wu/7LdLP+13Sv/t90p/7reJ/+93ib/v98k/8LfIv/F3yH/x+Af/8rgHv/N4B3/z+Ec/9LhG//U4Rr/1+IZ/9riGP/c4hj/3+MY/+HjGP/k4xj/5+QZ/+nkGf/s5Br/7uUb//HlHP/z5R7/9uYf//jmIf/65iL//eck/w==",
+  magma: "AAAD/wAABP8AAAb/AQAH/wEBCf8BAQv/AgIN/wICD/8DAxH/BAMT/wQEFf8FBBf/BgUZ/wcFG/8IBh3/CQcf/woHIv8LCCT/DAkm/w0KKP8OCir/Dwss/xAML/8RDDH/Eg0z/xQNNf8VDjj/Fg46/xcPPP8YDz//GhBB/xsQRP8cEEb/HhBJ/x8RS/8gEU3/IhFQ/yMRUv8lEVX/JhFX/ygRWf8qEVz/KxFe/y0QYP8vEGL/MBBl/zIQZ/80EGj/NQ9q/zcPbP85D27/Ow9v/zwPcf8+D3L/QA9z/0IPdP9DD3X/RQ92/0cPd/9IEHj/ShB5/0sQef9NEXr/TxF7/1ASe/9SEnz/UxN8/1UTff9XFH3/WBV+/1oVfv9bFn7/XRd+/14Xf/9gGH//YRh//2MZf/9lGoD/ZhqA/2gbgP9pHID/axyA/2wdgP9uHoH/bx6B/3Efgf9zH4H/dCCB/3Yhgf93IYH/eSKB/3oigf98I4H/fiSB/38kgf+BJYH/giWB/4Qmgf+FJoH/hyeB/4kogf+KKIH/jCmA/40pgP+PKoD/kSqA/5IrgP+UK4D/lSyA/5csf/+ZLX//mi1//5wuf/+eLn7/ny9+/6Evfv+jMH7/pDB9/6Yxff+nMX3/qTJ8/6szfP+sM3v/rjR7/7A0e/+xNXr/szV6/7U2ef+2Nnn/uDd4/7k3eP+7OHf/vTl3/745dv/AOnX/wjp1/8M7dP/FPHT/xjxz/8g9cv/KPnL/yz5x/80/cP/OQHD/0EFv/9FCbv/TQm3/1ENt/9ZEbP/XRWv/2UZq/9pHaf/cSGn/3Ulo/95KZ//gS2b/4Uxm/+JNZf/kTmT/5VBj/+ZRYv/nUmL/6FRh/+pVYP/rVmD/7Fhf/+1ZX//uW17/7l1d/+9eXf/wYF3/8WFc//JjXP/zZVz/82db//RoW//1alv/9Wxb//ZuW//2cFv/93Fb//dzXP/4dVz/+Hdc//l5XP/5e13/+X1d//p/Xv/6gF7/+oJf//uEYP/7hmD/+4hh//uKYv/8jGP//I5j//yQZP/8kmX//JNm//2VZ//9l2j//Zlp//2bav/9nWv//Z9s//2hbv/9om///aRw//6mcf/+qHP//qp0//6sdf/+rnb//q94//6xef/+s3v//rV8//63ff/+uX///ruA//68gv/+voP//sCF//7Chv/+xIj//saJ//7Hi//+yY3//suO//3NkP/9z5L//dGT//3Slf/91Jf//daY//3Ymv/92pz//dyd//3dn//936H//eGj//zjpf/85ab//Oao//zoqv/86qz//Oyu//zusP/88LH//PGz//zztf/89bf/+/e5//v5u//7+r3/+/y//w==",
+  plasma: "DAeG/xAHh/8TBon/FQaK/xgGi/8bBoz/HQaN/x8Fjv8hBY//IwWQ/yUFkf8nBZL/KQWT/ysFlP8tBJT/LwSV/zEElv8zBJf/NASY/zYEmP84BJn/OgSa/zsDmv89A5v/PwOc/0ADnP9CA53/RAOe/0UDnv9HAp//SQKf/0oCoP9MAqH/TgKh/08Cov9RAaL/UgGj/1QBo/9WAaP/VwGk/1kBpP9aAKX/XACl/14Apf9fAKb/YQCm/2IApv9kAKf/ZQCn/2cAp/9oAKf/agCn/2wAqP9tAKj/bwCo/3AAqP9yAKj/cwCo/3UAqP92Aaj/eAGo/3kBqP97Aqj/fAKn/34Dp/9/A6f/gQSn/4IEp/+EBab/hQam/4YHpv+IB6X/iQil/4sJpP+MCqT/jgyk/48No/+QDqP/kg+i/5MQof+VEaH/lhKg/5cToP+ZFJ//mhWe/5sXnv+dGJ3/nhmc/58am/+gG5v/ohya/6Mdmf+kHpj/pR+X/6chl/+oIpb/qSOV/6oklP+sJZP/rSaS/64nkf+vKJD/sCqP/7Erj/+yLI7/tC2N/7UujP+2L4v/tzCK/7gyif+5M4j/ujSH/7s1hv+8NoX/vTeE/744g/+/OYL/wDuB/8E8gP/CPYD/wz5//8Q/fv/FQH3/xkF8/8dCe//IRHr/yUV5/8pGeP/LR3f/zEh2/81Jdf/OSnX/z0t0/9BNc//RTnL/0U9x/9JQcP/TUW//1FJu/9VTbf/WVW3/11Zs/9dXa//YWGr/2Vlp/9paaP/bW2f/3F1m/9xeZv/dX2X/3mBk/99hY//fYmL/4GRh/+FlYP/iZmD/42df/+NoXv/kal3/5Wtc/+VsW//mbVr/525a/+hwWf/ocVj/6XJX/+pzVv/qdFX/63ZU/+x3VP/seFP/7XlS/+17Uf/ufFD/731P/+9+Tv/wgE3/8IFN//GCTP/yhEv/8oVK//OGSf/zh0j/9IlH//SKR//1i0b/9Y1F//aORP/2j0P/9pFC//eSQf/3k0H/+JVA//iWP//4mD7/+Zk9//maPP/6nDv/+p06//qfOv/6oDn/+6I4//ujN//7pDb//KY1//ynNf/8qTT//Koz//ysMv/8rTH//a8x//2wMP/9si///bMu//21Lf/9ti3//bgs//25K//9uyv//bwq//2+Kf/9wCn//cEo//3DKP/9xCf//cYm//zHJv/8ySb//Msl//zMJf/8ziX/+9Ak//vRJP/70yT/+tUk//rWJP/62CT/+dkk//nbJP/43ST/+N8k//fgJP/34iX/9uQl//blJf/15yb/9ekm//TqJv/z7Cb/8+4m//LwJv/y8Sb/8fMm//D1Jf/w9iP/7/gh/w==",
+  inferno: "AAAD/wAABP8AAAb/AQAH/wEBCf8BAQv/AgEO/wICEP8DAhL/BAMU/wQDFv8FBBj/BgQb/wcFHf8IBh//CQYh/woHI/8LByb/DQgo/w4IKv8PCS3/EAkv/xIKMv8TCjT/FAs2/xYLOf8XCzv/GQs+/xoLQP8cDEP/HQxF/x8MR/8gDEr/IgtM/yQLTv8mC1D/JwtS/ykLVP8rClb/LQpY/y4KWv8wClz/Mgld/zQJX/81CWD/Nwlh/zkJYv87CWT/PAll/z4JZv9ACWb/QQln/0MKaP9FCmn/Rgpp/0gLav9KC2r/Swxr/00Ma/9PDWz/UA1s/1IObP9TDm3/VQ9t/1cPbf9YEG3/WhFt/1sRbv9dEm7/XxJu/2ATbv9iFG7/YxRu/2UVbv9mFW7/aBZu/2oXbv9rF27/bRhu/24Ybv9wGW7/chlt/3Mabf91G23/dhtt/3gcbf96HG3/ex1s/30dbP9+Hmz/gB9r/4Efa/+DIGv/hSBq/4Yhav+IIWr/iSJp/4siaf+NI2n/jiRo/5AkaP+RJWf/kyVn/5UmZv+WJmb/mCdl/5koZP+bKGT/nClj/54pY/+gKmL/oSth/6MrYf+kLGD/pixf/6ctX/+pLl7/qy5d/6wvXP+uMFv/rzFb/7ExWv+yMln/tDNY/7UzV/+3NFb/uDVW/7o2Vf+7N1T/vTdT/744Uv+/OVH/wTpQ/8I7T//EPE7/xT1N/8c+TP/IPkv/yT9K/8tASf/MQUj/zUJH/89ERv/QRUT/0UZD/9JHQv/USEH/1UlA/9ZKP//XSz7/2U09/9pOO//bTzr/3FA5/91SOP/eUzf/31Q2/+BWNP/iVzP/41gy/+RaMf/lWzD/5lwu/+ZeLf/nXyz/6GEr/+liKv/qZCj/62Un/+xnJv/taCX/7Woj/+5sIv/vbSH/8G8f//BwHv/xch3/8nQc//J1Gv/zdxn/83kY//R6Fv/1fBX/9X4U//aAEv/2gRH/94MQ//eFDv/4hw3/+IgM//iKC//5jAn/+Y4I//mQCP/6kQf/+pMG//qVBv/6lwb/+5kG//ubBv/7nQb/+54H//ugB//7ogj/+6QK//umC//7qA3/+6oO//usEP/7rhL/+7AU//uxFv/7sxj/+7Ua//u3HP/7uR7/+rsh//q9I//6vyX/+sEo//nDKv/5xSz/+ccv//jJMf/4yzT/+M03//fPOv/30Tz/9tM///bVQv/110X/9dlI//TbS//03E//895S//PgVv/z4ln/8uRd//LmYP/x6GT/8elo//HrbP/x7XD/8e50//Hwef/x8n3/8vOB//L0hf/z9on/9PeN//X4kf/2+pX/9/uZ//n8nf/6/aD//P6k/w==",
+  cividis: "ACJO/wAjT/8AJFH/ACVT/wAlVP8AJlb/ACdY/wAoWf8AKFv/ACld/wAqX/8AKmH/ACti/wAsZP8ALGb/AC1o/wAuav8ALmz/AC9t/wAwb/8AMHD/ADFw/wAxcf8BMnH/BTNx/wgzcP8MNHD/DzVw/xI1cP8UNnD/Fjdw/xg3b/8aOG//HDlv/x46b/8gOm//ITtu/yM8bv8kPG7/Jj1u/yc+bv8pP27/Kj9t/ytAbf8tQW3/LkFt/y9Cbf8xQ23/MkNt/zNEbf80RWz/NUVs/zZGbP84R2z/OUhs/zpIbP87SWz/PEps/z1KbP8+S2z/P0xs/0BMbP9BTWz/Qk5s/0NObP9ET2z/RVBs/0ZRbP9HUWz/SFJs/0lTbP9KU2z/S1Rs/0xVbP9NVWz/TlZs/09XbP9QV2z/UVht/1JZbf9TWm3/VFpt/1Vbbf9VXG3/Vlxt/1ddbf9YXm3/WV5u/1pfbv9bYG7/XGFu/11hbv9eYm7/XmNv/19jb/9gZG//YWVv/2Jlb/9jZnD/ZGdw/2VocP9laHD/Zmlw/2dqcf9oanH/aWtx/2pscf9rbXL/bG1y/2xucv9tb3L/bm9z/29wc/9wcXP/cXJ0/3JydP9yc3T/c3R1/3R0df91dXX/dnZ2/3d3dv93d3f/eHh3/3l5d/96enj/e3p4/3x7eP99fHj/fnx4/359eP9/fnj/gH94/4F/eP+CgHn/g4F5/4SCef+Fgnn/hoN5/4eEeP+IhXj/iYV4/4qGeP+Lh3j/jIh4/42IeP+OiXj/j4p4/5CLeP+Ri3j/kox4/5KNeP+Tjnj/lI53/5WPd/+WkHf/l5F3/5iSd/+Zknf/mpN2/5uUdv+clXb/nZV2/56Wdv+fl3X/oJh1/6GZdf+imXX/o5p0/6SbdP+lnHT/ppx0/6edc/+onnP/qZ9z/6qgc/+roHL/rKFy/62icv+uo3H/r6Rx/7Clcf+xpXD/s6Zw/7Snb/+1qG//tqlv/7epbv+4qm7/uatt/7qsbf+7rW3/vK5s/72ubP++r2v/v7Br/8Cxav/Bsmr/wrNp/8Ozaf/EtGj/xbVo/8a2Z//Ht2f/yLhm/8m5Zf/LuWX/zLpk/827Y//OvGP/z71i/9C+Yv/Rv2H/0sBg/9PAX//UwV//1cJe/9bDXf/XxFz/2cVc/9rGW//bx1r/3MhZ/93IWP/eyVj/38pX/+DLVv/hzFX/4s1U/+TOU//lz1L/5tBR/+fRUP/o0k//6dNO/+rTTP/r1Ev/7dVK/+7WSf/v10j/8NhG//HZRf/y2kT/89tC//XcQf/23T//994+//jfPP/54Dr/++E4//ziNv/94zT//uQ0//7lNf/+5jb//ug4/w==",
+  coolwarm: "O0zA/zxOwv89UMP/PlHF/z9Txv9AVcj/QlfJ/0NYy/9EWsz/RVzO/0Zez/9IX9H/SWHS/0pj0/9LZNX/TGbW/05o2P9Padn/UGva/1Ft2/9Tbt3/VHDe/1Vy3/9Wc+D/WHXh/1l34/9aeOT/W3rl/1185v9efef/X3/o/2GA6f9igur/Y4Tr/2SF7P9mh+3/Z4ju/2iK7/9qi+//a43w/2yP8f9ukPL/b5Lz/3CT8/9ylfT/c5b1/3WX9v92mfb/d5r3/3mc+P96nfj/e5/5/32g+f9+ofr/gKP6/4Gk+/+Cpvv/hKf8/4Wo/P+Gqfz/iKv9/4ms/f+Lrf3/jK/+/42w/v+Psf7/kLL+/5K0/v+Ttf7/lLb//5a3//+XuP//mLn//5q7//+bvP//nb3//56+//+fv///ocD//6LB//+jwv7/pcP+/6bE/v+nxf7/qcb9/6rH/f+ryP3/rcn9/67J/P+vyvz/scv8/7LM+/+zzfv/tc36/7bO+v+3z/n/udD5/7rQ+P+70fj/vNL3/77S9v+/0/b/wNT1/8HU9P/D1fT/xNXz/8XW8v/G1vH/x9fw/8nX8P/K2O//y9ju/8zZ7f/N2ez/ztrr/8/a6v/R2un/0tvo/9Pb5//U2+b/1dvl/9bc5P/X3OP/2Nzi/9nc4f/a3OD/29ze/9zd3f/d3Nz/3tzb/9/b2f/g29j/4drW/+La1f/j2dP/5NnS/+XY0f/m18//59fO/+jWzP/p1cv/6tXJ/+rUyP/r08b/7NPF/+3Sw//t0cL/7tDA/+/Pv//vzr3/8M27//HNuv/xzLj/8su3//LKtf/yybT/88iy//PHsf/0xq//9MWt//XErP/1wqr/9cGp//XAp//2v6b/9r6k//a9ov/3vKH/97qf//e5nv/3uJz/97eb//e1mf/3tJf/97OW//exlP/3sJP/96+R//etkP/3rI7/96qM//epi//3qIn/96aI//alhv/2o4X/9qKD//Wggf/1n4D/9Z1+//Wcff/0mnv/9Jh6//OXeP/zlXf/85R1//KSdP/ykHL/8Y9x//GNb//wi27/8Ips/++Ia//uhmn/7oRo/+2DZv/sgWX/7H9j/+t9Yv/qe2D/6Xpf/+l4Xf/odlz/53Rb/+ZyWf/lcFj/5G5W/+NsVf/ja1T/4mlS/+FnUf/gZU//32NO/95hTf/dX0v/3F1K/9paSf/ZWEf/2FZG/9dURf/WUkT/1VBC/9ROQf/SS0D/0Uk//9BHPf/PRTz/zUI7/8xAOv/LPjj/yjs3/8g4Nv/HNjX/xTM0/8QwMv/DLjH/wSsw/8AoL/++JC7/vR8t/7sbLP+6Fiv/uBIq/7cNKP+1CSf/tAQm/w==",
+  twilight: "4tni/+HZ4v/g2eL/3tnh/93Z4P/c2d//2tjf/9jY3v/W193/1Nbc/9LV2//Q1Nn/zdPY/8vS1//I0Nb/xc/V/8LO1P+/zNP/vMvR/7nJ0P+2yM//s8bO/7DFzf+tw83/qsLM/6fAy/+kvsr/ob3J/567yf+cucj/mbjI/5a2x/+TtMb/krPG/46xxf+Mr8X/ia3F/4isxP+FqcT/gqfD/4Clw/9/pcP/fKLC/3qgwv94nsL/d53C/3Wawf9zmMH/cZbB/3GVwP9uksD/bZDA/2yOv/9rjb//aYq//2iIvv9nhr7/Z4W+/2aCvf9lf73/ZH28/2R8vP9jebv/Yne7/2J1uv9hcrr/YXG5/2BuuP9gbLj/YGm3/2Bntv9fZbX/X2K0/19gtP9fX7P/X1uy/19Zsf9fV7D/XlSu/15Srf9eT6z/Xk2r/15Mqv9eSKj/Xkam/15Dpf9dQaP/XT6h/108oP9dOp7/XDid/1w1mv9bMpj/WzCV/1ouk/9aK5D/WSmO/1gni/9YJor/VyOF/1Yhgv9VH3//Ux58/1Icef9RGnX/Txly/08ZcP9MF2v/SxZo/0kVZP9HFGH/RhRe/0QTWv9CElf/QRJW/z8SUf89EU7/PBFL/zoRSf85EUb/NxFE/zYRQv82EUH/NBE+/zMRPP8yEjr/MRM5/zAUN/8wFDf/MRM3/zMSN/80Ejj/NBI4/zYROf84ETn/OhE6/zsRO/89ETz/PxI9/0ESPf9DEj7/RhJA/0gTQf9KE0L/TRRD/08URP9SFUX/VBVG/1YVRv9ZFkj/XBdJ/18XSv9hGEv/ZBlL/2cZTP9pGk3/bBtO/28cTv9xHU//dB5P/3YfT/95IFD/eyFQ/34iUP9/I1D/gyVQ/4UmUP+HJ1D/iilQ/4wqUP+OLFD/kC5Q/5IvUP+UMVD/ljNQ/5g1UP+aN1D/nDlQ/547UP+gPVD/oD5Q/6NBUP+lQ1D/pkVQ/6hHUP+pSVD/q0tQ/6xNUf+uUFH/r1JR/7FUUv+yVlL/s1lT/7VbU/+2XVT/t19V/7hhVf+5ZFb/umZX/7tpWP+8a1n/vW5a/75wW/+/cl3/wHVe/8F3X//CemH/wnxj/8N/ZP/EgWb/xYRo/8WGav/Gh2v/xotu/8eOcf/IkHP/yJJ1/8mVeP/Jl3v/ypp9/8qcgP/Ln4P/zKGG/8yjif/Npoz/zaiP/86rkv/PrZb/z66X/9CynP/RtKD/0baj/9K4p//Tuqr/1L2t/9W/sf/WwbT/18O4/9jFu//Yx77/2cnC/9rLxf/bzMj/3M7L/9zPzf/d0dH/3tPT/9/U1v/f1dj/4Nba/+DX2//h2N3/4djf/+LZ4P/i2eH/4tni/w=="
+};
+var BUILTIN_PALETTE_HEX = {
+  tab10: ["#1f77b4", "#ff7f0e", "#2ca02c", "#d62728", "#9467bd", "#8c564b", "#e377c2", "#7f7f7f", "#bcbd22", "#17becf"],
+  okabeito: ["#000000", "#e69f00", "#56b4e9", "#009e73", "#f0e442", "#0072b2", "#d55e00", "#cc79a7"],
+  chartjs: ["#36a2eb", "#ff6384", "#ff9f40", "#ffcd56", "#4bc0c0", "#9966ff", "#c9cbcf"]
+};
+var srgbToLinearChannel = (c) => {
+  if (c <= 0.04045) return c / 12.92;
+  return Math.pow((c + 0.055) / 1.055, 2.4);
+};
+var linearToSrgbChannel = (c) => {
+  if (c <= 31308e-7) return c * 12.92;
+  return 1.055 * Math.pow(c, 1 / 2.4) - 0.055;
+};
+var SRGB_BYTE_TO_LINEAR = (() => {
+  const out = new Float64Array(256);
+  for (let i = 0; i < 256; i++) out[i] = srgbToLinearChannel(i / 255);
+  return out;
+})();
+var toByte = (x) => Math.max(0, Math.min(255, Math.round(clamp01(x) * 255)));
+var isColor4 = (c) => Array.isArray(c) && c.length === 4 && c.every((x) => typeof x === "number" && Number.isFinite(x));
+var decodeBase64ToU8 = (b64) => {
+  if (typeof globalThis.atob === "function") {
+    const bin = globalThis.atob(b64);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i) & 255;
+    return out;
+  }
+  const B = globalThis.Buffer;
+  if (B && typeof B.from === "function") return Uint8Array.from(B.from(b64, "base64"));
+  throw new Error("Colormap: No base64 decoder available (expected atob() or Buffer).");
+};
+var createBuiltinLUT = (name) => {
+  if (name === "grayscale") {
+    const out = new Uint8Array(BUILTIN_RESOLUTION * 4);
+    for (let i = 0; i < BUILTIN_RESOLUTION; i++) out.set([i, i, i, 255], i * 4);
+    return out;
+  }
+  if (name === "hsv") {
+    const out = new Uint8Array(BUILTIN_RESOLUTION * 4);
+    for (let i = 0; i < BUILTIN_RESOLUTION; i++) {
+      const h = i / (BUILTIN_RESOLUTION - 1) * 6;
+      const channel = (n) => {
+        const k = (n + h) % 6;
+        return 1 - Math.max(0, Math.min(k, 4 - k, 1));
+      };
+      out.set([toByte(channel(5)), toByte(channel(3)), toByte(channel(1)), 255], i * 4);
+    }
+    return out;
+  }
+  const decoded = decodeBase64ToU8(BUILTIN_RGBA8_BASE64[name]);
+  assert(decoded.length === BUILTIN_RESOLUTION * 4, `Colormap.builtin: table '${name}' has an unexpected length.`);
+  return decoded;
+};
+var parseColorSrgb = (css, label) => {
+  const fail = () => {
+    throw new Error(`${label}: unsupported color ${JSON.stringify(css)} (expected #rgb, #rgba, #rrggbb, #rrggbbaa, rgb(r, g, b), or rgba(r, g, b, a) with integer channels 0-255 and alpha 0-1).`);
+  };
+  if (typeof css !== "string") return fail();
+  const s = css.trim();
+  const hex = /^#([0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i.exec(s);
+  if (hex) {
+    const h = hex[1];
+    const short = h.length <= 4;
+    const n = short ? h.length : h.length / 2;
+    const out2 = [0, 0, 0, 1];
+    for (let i = 0; i < n; i++) {
+      const part = short ? h[i] + h[i] : h.slice(i * 2, i * 2 + 2);
+      out2[i] = parseInt(part, 16) / 255;
+    }
+    return out2;
+  }
+  const fn = /^(rgba?)\(\s*([^)]*?)\s*\)$/i.exec(s);
+  if (!fn) return fail();
+  const isRgba = fn[1].toLowerCase() === "rgba";
+  const args = fn[2].split(",").map((x) => x.trim());
+  if (args.length !== (isRgba ? 4 : 3)) return fail();
+  const out = [0, 0, 0, 1];
+  for (let i = 0; i < 3; i++) {
+    if (!/^\d{1,3}$/.test(args[i])) return fail();
+    const v = Number(args[i]);
+    if (v > 255) return fail();
+    out[i] = v / 255;
+  }
+  if (isRgba) {
+    if (!/^[+]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?$/i.test(args[3])) return fail();
+    const a = Number(args[3]);
+    if (!Number.isFinite(a) || a < 0 || a > 1) return fail();
+    out[3] = a;
+  }
+  return out;
+};
+var encodeLUT = (colors, colorSpace) => {
+  const out = new Uint8Array(colors.length * 4);
+  for (let i = 0; i < colors.length; i++) {
+    const c = colors[i];
+    for (let k = 0; k < 3; k++) {
+      const v = clamp01(c[k]);
+      out[i * 4 + k] = toByte(colorSpace === "linear" ? linearToSrgbChannel(v) : v);
+    }
+    out[i * 4 + 3] = toByte(c[3]);
+  }
+  return out;
+};
+var normalizeStops = (stops) => {
+  assert(Array.isArray(stops) && stops.length >= 2, "Colormap.fromStops: expected at least 2 stops.");
+  const out = [];
+  let implicitIndex = 0;
+  for (let i = 0; i < stops.length; i++) {
+    const s = stops[i];
+    if (Array.isArray(s)) {
+      assert(isColor4(s), `Colormap.fromStops: stop ${i} must be a length-4 array of finite numbers.`);
+      out.push({ t: implicitIndex / (stops.length - 1), color: [s[0], s[1], s[2], s[3]] });
+      implicitIndex++;
+    } else {
+      assert(s !== null && typeof s === "object", `Colormap.fromStops: stop ${i} must be a color or { t, color }.`);
+      assert(typeof s.t === "number" && Number.isFinite(s.t), `Colormap.fromStops: stop ${i} has a non-finite t.`);
+      assert(isColor4(s.color), `Colormap.fromStops: stop ${i} color must be a length-4 array of finite numbers.`);
+      out.push({ t: s.t, color: [s.color[0], s.color[1], s.color[2], s.color[3]] });
+    }
+  }
+  out.sort((a, b) => a.t - b.t);
+  for (const s of out) s.t = clamp01(s.t);
+  if (out[0].t > 0) out.unshift({ t: 0, color: out[0].color });
+  const last = out.length - 1;
+  if (out[last].t < 1) out.push({ t: 1, color: out[last].color });
+  return out;
+};
+var sampleStopsLinear = (stops, t) => {
+  const x = clamp01(t);
+  if (x <= stops[0].t) return stops[0].color;
+  const last = stops.length - 1;
+  if (x >= stops[last].t) return stops[last].color;
+  for (let i = 0; i < last; i++) {
+    const a = stops[i];
+    const b = stops[i + 1];
+    if (x >= a.t && x <= b.t) {
+      const denom = b.t - a.t || 1e-6;
+      const u = (x - a.t) / denom;
+      return [lerp(a.color[0], b.color[0], u), lerp(a.color[1], b.color[1], u), lerp(a.color[2], b.color[2], u), lerp(a.color[3], b.color[3], u)];
+    }
+  }
+  return stops[last].color;
+};
+var createTexture1DFromRGBA8 = (device, queue, rgba8, width, label) => {
+  assert(width > 0, "Colormap: width must be > 0.");
+  assert(rgba8.length >>> 0 === width * 4, "Colormap: rgba8 length must be width*4.");
+  const texture = device.createTexture({
+    label,
+    size: { width, height: 1, depthOrArrayLayers: 1 },
+    dimension: "1d",
+    format: "rgba8unorm-srgb",
+    usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST
+  });
+  queue.writeTexture({ texture }, new Uint8Array(rgba8), { bytesPerRow: width * 4, rowsPerImage: 1 }, { width, height: 1, depthOrArrayLayers: 1 });
+  return texture;
+};
+var createSampler = (device, filter) => device.createSampler({
+  addressModeU: "clamp-to-edge",
+  addressModeV: "clamp-to-edge",
+  addressModeW: "clamp-to-edge",
+  magFilter: filter === "linear" ? "linear" : "nearest",
+  minFilter: filter === "linear" ? "linear" : "nearest",
+  mipmapFilter: "nearest"
+});
+var BUILTIN_CACHE = /* @__PURE__ */ new Map();
+var PALETTE_CACHE = /* @__PURE__ */ new Map();
+var PALETTE_LINEAR_CACHE = /* @__PURE__ */ new Map();
+var _nextColormapId = 1;
+var Colormap = class _Colormap {
+  id = _nextColormapId++;
+  _label;
+  _filter;
+  _width;
+  _lut;
+  _external;
+  _gpuByDevice = /* @__PURE__ */ new WeakMap();
+  _reversed = null;
+  constructor(opts) {
+    this._label = opts.label;
+    this._width = opts.width;
+    this._filter = opts.filter;
+    this._lut = opts.lut ?? null;
+    this._external = opts.external ?? null;
+    assert(Number.isInteger(this._width) && this._width > 0, "Colormap: width must be a positive integer.");
+    assert(this._lut === null || this._lut.length === this._width * 4, "Colormap: lut length must be width*4.");
+  }
+  static builtin(name) {
+    const cached = BUILTIN_CACHE.get(name);
+    if (cached) return cached;
+    assert(BUILTIN_COLORMAP_NAMES.includes(name), () => `Colormap.builtin: unknown colormap ${JSON.stringify(name)} (expected one of ${BUILTIN_COLORMAP_NAMES.join(", ")}).`);
+    const colormap = new _Colormap({ label: `Colormap.${name}`, width: BUILTIN_RESOLUTION, filter: "linear", lut: createBuiltinLUT(name) });
+    BUILTIN_CACHE.set(name, colormap);
+    return colormap;
+  }
+  static palette(name) {
+    const cached = PALETTE_CACHE.get(name);
+    if (cached) return cached;
+    assert(BUILTIN_PALETTE_NAMES.includes(name), () => `Colormap.palette: unknown palette ${JSON.stringify(name)} (expected one of ${BUILTIN_PALETTE_NAMES.join(", ")}).`);
+    const colors = BUILTIN_PALETTE_HEX[name].map((hex) => parseColorSrgb(hex, "Colormap.palette"));
+    const colormap = new _Colormap({ label: `Colormap.${name}`, width: colors.length, filter: "nearest", lut: encodeLUT(colors, "srgb") });
+    PALETTE_CACHE.set(name, colormap);
+    return colormap;
+  }
+  static fromStops(stops, desc = {}) {
+    const resolution = desc.resolution ?? BUILTIN_RESOLUTION;
+    assert(Number.isInteger(resolution) && resolution >= 2 && resolution <= MAX_RESOLUTION, `Colormap.fromStops: resolution must be an integer in [2, ${MAX_RESOLUTION}].`);
+    const filter = desc.filter ?? "linear";
+    const colorSpace = desc.colorSpace ?? "srgb";
+    const interpolation = desc.interpolation ?? "srgb";
+    assert(filter === "linear" || filter === "nearest", "Colormap.fromStops: filter must be 'linear' or 'nearest'.");
+    assert(colorSpace === "srgb" || colorSpace === "linear", "Colormap.fromStops: colorSpace must be 'srgb' or 'linear'.");
+    assert(interpolation === "srgb" || interpolation === "linear" || interpolation === "oklab", "Colormap.fromStops: interpolation must be 'srgb', 'linear', or 'oklab'.");
+    const normalized = normalizeStops(stops);
+    for (const s of normalized) {
+      const c = [clamp01(s.color[0]), clamp01(s.color[1]), clamp01(s.color[2]), clamp01(s.color[3])];
+      if (interpolation === "srgb") s.color = colorSpace === "srgb" ? c : linearToSrgb(c);
+      else {
+        const linear = colorSpace === "linear" ? c : srgbToLinear(c);
+        s.color = interpolation === "linear" ? linear : toOklab(linear);
+      }
+    }
+    const samples = new Array(resolution);
+    for (let i = 0; i < resolution; i++) {
+      const c = sampleStopsLinear(normalized, i / (resolution - 1));
+      if (interpolation === "srgb") samples[i] = c;
+      else samples[i] = linearToSrgb(interpolation === "linear" ? c : fromOklab(c));
+    }
+    return new _Colormap({ label: "Colormap.customStops", width: resolution, filter, lut: encodeLUT(samples, "srgb") });
+  }
+  static fromPalette(colors, desc = {}) {
+    assert(Array.isArray(colors) && colors.length >= 1, "Colormap.fromPalette: expected at least 1 color.");
+    assert(colors.length <= MAX_RESOLUTION, `Colormap.fromPalette: expected at most ${MAX_RESOLUTION} colors.`);
+    for (let i = 0; i < colors.length; i++) assert(isColor4(colors[i]), `Colormap.fromPalette: color ${i} must be a length-4 array of finite numbers.`);
+    const filter = desc.filter ?? "nearest";
+    const colorSpace = desc.colorSpace ?? "srgb";
+    assert(filter === "linear" || filter === "nearest", "Colormap.fromPalette: filter must be 'linear' or 'nearest'.");
+    assert(colorSpace === "srgb" || colorSpace === "linear", "Colormap.fromPalette: colorSpace must be 'srgb' or 'linear'.");
+    return new _Colormap({ label: "Colormap.palette", width: colors.length, filter, lut: encodeLUT(colors, colorSpace) });
+  }
+  static fromGPUTextureView(device, view, sampler, width, filter = "linear") {
+    assert(width > 0, "Colormap.fromGPUTextureView: width must be > 0.");
+    return new _Colormap({ label: "Colormap.external", width, filter, external: { device, view, sampler, width, filter } });
+  }
+  get width() {
+    return this._width;
+  }
+  get filter() {
+    return this._filter;
+  }
+  get canSampleCPU() {
+    return this._lut !== null;
+  }
+  getLUT(colorSpace = "srgb") {
+    const lut = this._lut;
+    if (!lut) throw new Error("Colormap: CPU sampling is unavailable for external GPU-only colormaps.");
+    if (colorSpace === "srgb") return lut.slice();
+    const out = new Uint8Array(lut.length);
+    for (let i = 0; i < lut.length; i += 4) {
+      out[i + 0] = Math.round(SRGB_BYTE_TO_LINEAR[lut[i + 0]] * 255);
+      out[i + 1] = Math.round(SRGB_BYTE_TO_LINEAR[lut[i + 1]] * 255);
+      out[i + 2] = Math.round(SRGB_BYTE_TO_LINEAR[lut[i + 2]] * 255);
+      out[i + 3] = lut[i + 3];
+    }
+    return out;
+  }
+  sampleCPU(t, colorSpace = "linear") {
+    const lut = this._lut;
+    if (!lut) throw new Error("Colormap: CPU sampling is unavailable for external GPU-only colormaps.");
+    const w = this._width;
+    const u = Number.isNaN(t) ? 0 : clamp01(t);
+    let out;
+    if (this._filter === "nearest") {
+      const o = Math.min(w - 1, Math.floor(u * w)) * 4;
+      out = [SRGB_BYTE_TO_LINEAR[lut[o + 0]], SRGB_BYTE_TO_LINEAR[lut[o + 1]], SRGB_BYTE_TO_LINEAR[lut[o + 2]], lut[o + 3] / 255];
+    } else {
+      const x = clamp(u * w - 0.5, 0, w - 1);
+      const i0 = Math.floor(x);
+      const i1 = Math.min(i0 + 1, w - 1);
+      const f = x - i0;
+      const o0 = i0 * 4;
+      const o1 = i1 * 4;
+      out = [
+        lerp(SRGB_BYTE_TO_LINEAR[lut[o0 + 0]], SRGB_BYTE_TO_LINEAR[lut[o1 + 0]], f),
+        lerp(SRGB_BYTE_TO_LINEAR[lut[o0 + 1]], SRGB_BYTE_TO_LINEAR[lut[o1 + 1]], f),
+        lerp(SRGB_BYTE_TO_LINEAR[lut[o0 + 2]], SRGB_BYTE_TO_LINEAR[lut[o1 + 2]], f),
+        lerp(lut[o0 + 3] / 255, lut[o1 + 3] / 255, f)
+      ];
+    }
+    return colorSpace === "srgb" ? linearToSrgb(out) : out;
+  }
+  reversed() {
+    if (this._reversed) return this._reversed;
+    const lut = this._lut;
+    if (!lut) throw new Error("Colormap.reversed: unavailable for external GPU-only colormaps.");
+    const w = this._width;
+    const out = new Uint8Array(lut.length);
+    for (let i = 0; i < w; i++) out.set(lut.subarray((w - 1 - i) * 4, (w - i) * 4), i * 4);
+    const reversed = new _Colormap({ label: `${this._label}.reversed`, width: w, filter: this._filter, lut: out });
+    reversed._reversed = this;
+    this._reversed = reversed;
+    return reversed;
+  }
+  getGPUResources(device, queue) {
+    if (this._external) {
+      assert(this._external.device === device, "Colormap: external texture was created with a different GPUDevice.");
+      return { texture: null, view: this._external.view, sampler: this._external.sampler, width: this._external.width, filter: this._external.filter };
+    }
+    const cached = this._gpuByDevice.get(device);
+    if (cached) return cached;
+    const lut = this._lut ?? (() => {
+      throw new Error("Colormap: no LUT data to upload.");
+    })();
+    const texture = createTexture1DFromRGBA8(device, queue, lut, this._width, this._label);
+    const view = texture.createView({ dimension: "1d" });
+    const sampler = createSampler(device, this._filter);
+    const res = { texture, view, sampler, width: this._width, filter: this._filter };
+    this._gpuByDevice.set(device, res);
+    return res;
+  }
+};
+var srgbToLinear = (color2) => [srgbToLinearChannel(color2[0]), srgbToLinearChannel(color2[1]), srgbToLinearChannel(color2[2]), color2[3]];
+var linearToSrgb = (color2) => [linearToSrgbChannel(color2[0]), linearToSrgbChannel(color2[1]), linearToSrgbChannel(color2[2]), color2[3]];
+var parseColor = (css) => srgbToLinear(parseColorSrgb(css, "parseColor"));
+var toOklab = (color2) => {
+  const [r, g, b, a] = color2;
+  const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
+  const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
+  const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+  return [
+    0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s,
+    1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s,
+    0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s,
+    a
+  ];
+};
+var fromOklab = (lab) => {
+  const [L, A, B, alpha] = lab;
+  const l = L + 0.3963377774 * A + 0.2158037573 * B;
+  const m = L - 0.1055613458 * A - 0.0638541728 * B;
+  const s = L - 0.0894841775 * A - 1.291485548 * B;
+  const l3 = l * l * l;
+  const m3 = m * m * m;
+  const s3 = s * s * s;
+  return [
+    4.0767416621 * l3 - 3.3077115913 * m3 + 0.2309699292 * s3,
+    -1.2684380046 * l3 + 2.6097574011 * m3 - 0.3413193965 * s3,
+    -0.0041960863 * l3 - 0.7034186147 * m3 + 1.707614701 * s3,
+    alpha
+  ];
+};
+var paletteSwatch = (palette, index, alpha = 1) => {
+  assert(Number.isInteger(index), "paletteSwatch: index must be an integer.");
+  assert(typeof alpha === "number" && alpha >= 0 && alpha <= 1, "paletteSwatch: alpha must be in [0, 1].");
+  let colors;
+  if (typeof palette === "string") {
+    const cached = PALETTE_LINEAR_CACHE.get(palette);
+    if (cached) colors = cached;
+    else {
+      assert(BUILTIN_PALETTE_NAMES.includes(palette), () => `paletteSwatch: unknown palette ${JSON.stringify(palette)} (expected one of ${BUILTIN_PALETTE_NAMES.join(", ")}).`);
+      colors = BUILTIN_PALETTE_HEX[palette].map((hex) => srgbToLinear(parseColorSrgb(hex, "paletteSwatch")));
+      PALETTE_LINEAR_CACHE.set(palette, colors);
+    }
+  } else {
+    assert(Array.isArray(palette) && palette.length >= 1, "paletteSwatch: expected a palette name or a non-empty array of colors.");
+    colors = palette;
+  }
+  const n = colors.length;
+  const c = colors[(index % n + n) % n];
+  assert(isColor4(c), "paletteSwatch: palette colors must be length-4 arrays of finite numbers.");
+  return [c[0], c[1], c[2], c[3] * alpha];
+};
+var domainColor = (re, im, desc = {}) => {
+  const mode = desc.mode ?? "domain";
+  assert(mode === "domain" || mode === "argument" || mode === "modulus", "domainColor: mode must be 'domain', 'argument', or 'modulus'.");
+  const source = desc.colormap ?? (mode === "modulus" ? "viridis" : "hsv");
+  const colormap = typeof source === "string" ? Colormap.builtin(source) : source;
+  assert(colormap instanceof Colormap, "domainColor: colormap must be a built-in colormap name or a Colormap.");
+  if (!Number.isFinite(re) || !Number.isFinite(im)) return [1, 1, 1, 1];
+  const modulus = Math.hypot(re, im);
+  if (!Number.isFinite(modulus)) return [1, 1, 1, 1];
+  if (mode === "modulus") {
+    const range = desc.range ?? [0, 1];
+    assert(Array.isArray(range) && range.length === 2 && Number.isFinite(range[0]) && Number.isFinite(range[1]), "domainColor: range must be two finite numbers.");
+    const span = range[1] - range[0];
+    return colormap.sampleCPU(span === 0 ? 0.5 : (modulus - range[0]) / span, "linear");
+  }
+  const turns = Math.atan2(im, re) / (2 * Math.PI);
+  const t = (turns % 1 + 1) % 1;
+  if (mode === "argument") return colormap.sampleCPU(t, "linear");
+  if (re === 0 && im === 0) return [0, 0, 0, 1];
+  const c = colormap.sampleCPU(t, "srgb");
+  const L = 2 / Math.PI * Math.atan(modulus);
+  const shade = (x) => L < 0.5 ? x * 2 * L : x + (1 - x) * (2 * L - 1);
+  return srgbToLinear([shade(c[0]), shade(c[1]), shade(c[2]), c[3]]);
+};
+var color = Object.freeze({
+  map: Object.freeze({
+    builtin: (name) => {
+      return Colormap.builtin(name);
+    },
+    grayscale: () => {
+      return Colormap.builtin("grayscale");
+    },
+    turbo: () => {
+      return Colormap.builtin("turbo");
+    },
+    viridis: () => {
+      return Colormap.builtin("viridis");
+    },
+    magma: () => {
+      return Colormap.builtin("magma");
+    },
+    plasma: () => {
+      return Colormap.builtin("plasma");
+    },
+    inferno: () => {
+      return Colormap.builtin("inferno");
+    },
+    cividis: () => {
+      return Colormap.builtin("cividis");
+    },
+    coolwarm: () => {
+      return Colormap.builtin("coolwarm");
+    },
+    twilight: () => {
+      return Colormap.builtin("twilight");
+    },
+    hsv: () => {
+      return Colormap.builtin("hsv");
+    },
+    fromStops: (stops, desc = {}) => {
+      return Colormap.fromStops(stops, desc);
+    },
+    fromPalette: (colors, desc = {}) => {
+      return Colormap.fromPalette(colors, desc);
+    },
+    fromGPUTextureView: (device, view, sampler, width, filter) => {
+      return Colormap.fromGPUTextureView(device, view, sampler, width, filter);
+    }
+  }),
+  palette: Object.freeze({
+    builtin: (name) => {
+      return Colormap.palette(name);
+    },
+    tab10: () => {
+      return Colormap.palette("tab10");
+    },
+    okabeito: () => {
+      return Colormap.palette("okabeito");
+    },
+    chartjs: () => {
+      return Colormap.palette("chartjs");
+    },
+    swatch: (palette, index, alpha) => {
+      return paletteSwatch(palette, index, alpha);
+    }
+  }),
+  parse: parseColor,
+  srgbToLinear,
+  linearToSrgb,
+  toOklab,
+  fromOklab,
+  domain: (re, im, desc) => {
+    return domainColor(re, im, desc);
+  }
+});
+
 // typescript/graphics/geometry.ts
 var allocGeometryScratchF32 = (allocations, len, label) => {
   const length = len >>> 0;
@@ -3030,6 +6750,77 @@ var createFallbackColors = (vertexCount) => {
   out.fill(1);
   return out;
 };
+var resolveCurveSides = (label, profile, profileSides) => {
+  const resolved = profile ?? "3d";
+  assert(resolved === "2d" || resolved === "3d", `${label}: profile must be '2d' or '3d'.`);
+  if (profileSides !== void 0) assert(Number.isInteger(profileSides) && profileSides >= 1, `${label}: profileSides must be an integer >= 1.`);
+  if (resolved === "2d") {
+    assert(profileSides === void 0 || profileSides === 2, `${label}: profile '2d' is a flat ribbon, so profileSides must be 2 or omitted.`);
+    return 2;
+  }
+  assert(profileSides !== 2, `${label}: profileSides 2 is a flat ribbon; use profile '2d' instead.`);
+  return profileSides ?? 1;
+};
+var resolveRange = (label, range) => {
+  if (range === void 0) return null;
+  assert(Array.isArray(range) && range.length === 2 && Number.isFinite(range[0]) && Number.isFinite(range[1]), `${label} must be two finite numbers.`);
+  return [range[0], range[1]];
+};
+var resolveColormapSource = (label, source) => {
+  const colormap = typeof source === "string" ? Colormap.builtin(source) : source;
+  assert(colormap instanceof Colormap, `${label} must be a built-in colormap name or a Colormap.`);
+  return colormap;
+};
+var resolveGeometryColor = (label, color2, keys, defaultKey) => {
+  if (color2 === void 0) return null;
+  assert(color2 !== null && typeof color2 === "object", `${label}: color must be an object.`);
+  const by = color2.by ?? defaultKey;
+  let value;
+  if (typeof by === "function") value = (args) => by(...args);
+  else {
+    const k = keys.indexOf(by);
+    assert(k >= 0, `${label}: color.by must be a function or one of ${keys.map((key) => `'${key}'`).join(", ")}.`);
+    value = (args) => args[k];
+  }
+  return {
+    colormap: resolveColormapSource(`${label}: color.colormap`, color2.colormap ?? "viridis"),
+    range: resolveRange(`${label}: color.range`, color2.range),
+    value
+  };
+};
+var finiteRange = (values, stride = 1, offset = 0) => {
+  let lo = Infinity;
+  let hi = -Infinity;
+  for (let i = offset; i < values.length; i += stride) {
+    const v = values[i];
+    if (!Number.isFinite(v)) continue;
+    if (v < lo) lo = v;
+    if (v > hi) hi = v;
+  }
+  return lo <= hi ? [lo, hi] : [0, 0];
+};
+var bakeGeometryColors = (values, colormap, range) => {
+  const [lo, hi] = range ?? finiteRange(values);
+  const span = hi - lo;
+  const out = new Float32Array(values.length * 4);
+  for (let i = 0; i < values.length; i++) {
+    const v = values[i];
+    if (!Number.isFinite(v)) continue;
+    const c = colormap.sampleCPU(span === 0 ? 0.5 : (v - lo) / span, "linear");
+    out.set(c, i * 4);
+  }
+  return out;
+};
+var mapPlanePoint = (plane, x, y, z) => {
+  switch (plane) {
+    case "xy":
+      return [x, y, z];
+    case "xz":
+      return [x, z, y];
+    case "yz":
+      return [z, x, y];
+  }
+};
 var Geometry = class _Geometry {
   positions;
   normals;
@@ -3047,6 +6838,8 @@ var Geometry = class _Geometry {
   _weights1Buffer = null;
   _skinInfluenceBuffer = null;
   indices = null;
+  values = null;
+  valueComponents = 0;
   morphTargets;
   authoredNormals = false;
   vertexCount = 0;
@@ -3172,6 +6965,16 @@ var Geometry = class _Geometry {
       colors = createFallbackColors(this.vertexCount);
     } else if (descriptor.colors) this._cpuProvided.colors = true;
     this.colors = colors;
+    if (descriptor.values) {
+      const valueComponents = descriptor.valueComponents ?? 1;
+      const expectedValueLength = this.vertexCount * valueComponents;
+      if (!Number.isInteger(valueComponents) || valueComponents < 1 || valueComponents > 4) console.warn(`[Geometry] valueComponents must be an integer from 1 to 4 (got ${valueComponents}). Values dropped.`);
+      else if (descriptor.values.length !== expectedValueLength) console.warn(`[Geometry] values length mismatch (got ${descriptor.values.length}, expected ${expectedValueLength}). Values dropped.`);
+      else {
+        this.values = descriptor.values;
+        this.valueComponents = valueComponents;
+      }
+    }
     let uvs1 = descriptor.uvs1 ?? (descriptor.wasmUvs1 ? new Float32Array(0) : new Float32Array(expectedUvLength));
     if (descriptor.uvs1 && uvs1.length !== expectedUvLength) {
       console.warn(`[Geometry] uvs1 length mismatch (got ${uvs1.length}, expected ${expectedUvLength}). TEXCOORD_1 disabled.`);
@@ -3591,6 +7394,8 @@ var Geometry = class _Geometry {
     this.validateNonWasmVertexChannels(count);
     if (count !== this.vertexCount) {
       this.vertexCount = count;
+      this.values = null;
+      this.valueComponents = 0;
       this.resizeFallbackVertexChannels(count);
       if (!this.indices && !this._wasm.indices.source) this.indexCount = count;
       for (const channel of GEOMETRY_WASM_VERTEX_CHANNELS) if (this.wasmState(channel).source) this.wasmState(channel).dirty = true;
@@ -4814,97 +8619,255 @@ var Geometry = class _Geometry {
     });
   }
   static cartesianCurve(descriptor) {
+    const label = "Geometry.cartesianCurve";
     const f = descriptor.f;
     const xMin = descriptor.xMin ?? -1;
     const xMax = descriptor.xMax ?? 1;
     const segments = Math.max(2, Math.floor(descriptor.segments ?? 256));
-    const radius = descriptor.radius ?? 0.01;
-    const radialSegments = Math.max(3, Math.floor(descriptor.radialSegments ?? 8));
     const closed = descriptor.closed ?? false;
     const plane = descriptor.plane ?? "xy";
     const upLocal = descriptor.up ?? [0, 0, 1];
-    let up;
-    switch (plane) {
-      case "xy":
-        up = upLocal;
-        break;
-      case "xz":
-        up = [upLocal[0], upLocal[2], upLocal[1]];
-        break;
-      case "yz":
-        up = [upLocal[2], upLocal[0], upLocal[1]];
-        break;
-    }
-    const breakOnInvalid = descriptor.breakOnInvalid ?? true;
-    const positions = [];
-    const normals = [];
-    const uvs = [];
-    const indices = [];
-    let vertexOffset = 0;
+    const up = mapPlanePoint(plane, upLocal[0], upLocal[1], upLocal[2]);
+    const color2 = resolveGeometryColor(label, descriptor.color, ["x", "y"], "y");
     const sampleCount = closed ? segments : segments + 1;
-    let segmentPoints = [];
-    let anyInvalid = false;
-    const flushSegment = (close) => {
-      const pointCount = segmentPoints.length / 3;
-      if (pointCount >= 2) {
-        vertexOffset = _Geometry._appendTubeSegment(new Float32Array(segmentPoints), radius, radialSegments, close, up, positions, normals, uvs, indices, vertexOffset);
-      }
-      segmentPoints = [];
-    };
+    const points = new Array(sampleCount);
+    const values = color2 ? new Float64Array(sampleCount) : null;
     const range = xMax - xMin;
     for (let i = 0; i < sampleCount; i++) {
       const u = segments > 0 ? i / segments : 0;
       const x = xMin + range * u;
       const y = f(x);
       if (!Number.isFinite(y)) {
-        anyInvalid = true;
-        if (breakOnInvalid) flushSegment(false);
+        points[i] = null;
         continue;
       }
-      let wx;
-      let wy;
-      let wz;
       switch (plane) {
         case "xy":
-          wx = x;
-          wy = y;
-          wz = 0;
+          points[i] = [x, y, 0];
           break;
         case "xz":
-          wx = x;
-          wy = 0;
-          wz = y;
+          points[i] = [x, 0, y];
           break;
         case "yz":
-          wx = 0;
-          wy = x;
-          wz = y;
+          points[i] = [0, x, y];
           break;
       }
-      segmentPoints.push(wx, wy, wz);
+      if (values) values[i] = color2.value([x, y]);
     }
-    flushSegment(closed && !anyInvalid);
-    if (positions.length === 0) return new _Geometry({ positions: new Float32Array(0) });
-    return new _Geometry({
-      positions: new Float32Array(positions),
-      normals: new Float32Array(normals),
-      uvs: new Float32Array(uvs),
-      indices: new Uint32Array(indices)
-    });
+    return _Geometry._curveGeometry(label, descriptor, points, values, up, color2);
   }
   static cartesianSurface(descriptor) {
+    const label = "Geometry.cartesianSurface";
     const f = descriptor.f;
-    const xMin = descriptor.xMin ?? -1;
-    const xMax = descriptor.xMax ?? 1;
-    const zMin = descriptor.zMin ?? -1;
-    const zMax = descriptor.zMax ?? 1;
     const xSegments = Math.max(1, Math.floor(descriptor.xSegments ?? 128));
     const zSegments = Math.max(1, Math.floor(descriptor.zSegments ?? 128));
+    const heightScale = descriptor.heightScale ?? 1;
+    assert(typeof heightScale === "number" && Number.isFinite(heightScale), `${label}: heightScale must be a finite number.`);
+    const color2 = resolveGeometryColor(label, descriptor.color, ["x", "z", "y"], "y");
+    const values = color2 ? new Float32Array((xSegments + 1) * (zSegments + 1)) : null;
+    const base = _Geometry._heightGrid(
+      descriptor.xMin ?? -1,
+      descriptor.xMax ?? 1,
+      descriptor.zMin ?? -1,
+      descriptor.zMax ?? 1,
+      xSegments,
+      zSegments,
+      descriptor.plane ?? "xz",
+      descriptor.skipInvalid ?? true,
+      (x, z, i) => {
+        const y = f(x, z);
+        if (values) values[i] = color2.value([x, z, y]);
+        return Number.isFinite(y) ? y * heightScale : NaN;
+      }
+    );
+    if (!base) return new _Geometry({ positions: new Float32Array(0) });
+    if (values) {
+      base.values = values;
+      base.valueComponents = 1;
+      base.colors = bakeGeometryColors(values, color2.colormap, color2.range);
+    }
+    return new _Geometry(descriptor.doubleSided ?? false ? _Geometry._makeDoubleSided(base) : base);
+  }
+  static parametricCurve(descriptor) {
+    const label = "Geometry.parametricCurve";
+    const f = descriptor.f;
+    const tMin = descriptor.tMin ?? 0;
+    const tMax = descriptor.tMax ?? 1;
+    const segments = Math.max(2, Math.floor(descriptor.segments ?? 256));
+    const closed = descriptor.closed ?? false;
+    const plane = descriptor.plane ?? "xy";
+    const color2 = resolveGeometryColor(label, descriptor.color, ["t", "x", "y", "z"], "t");
+    const sampleCount = closed ? segments : segments + 1;
+    const points = new Array(sampleCount);
+    const values = color2 ? new Float64Array(sampleCount) : null;
+    let upLocal = descriptor.up ?? null;
+    const range = tMax - tMin;
+    for (let i = 0; i < sampleCount; i++) {
+      const s = segments > 0 ? i / segments : 0;
+      const t = tMin + range * s;
+      const p = f(t);
+      const x = p[0];
+      const y = p[1];
+      const z = p.length === 2 ? 0 : p[2];
+      if (!upLocal) upLocal = p.length === 2 ? [0, 0, 1] : [0, 1, 0];
+      if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) {
+        points[i] = null;
+        continue;
+      }
+      points[i] = mapPlanePoint(plane, x, y, z);
+      if (values) values[i] = color2.value([t, x, y, z]);
+    }
+    const up = upLocal ? mapPlanePoint(plane, upLocal[0], upLocal[1], upLocal[2]) : [0, 1, 0];
+    return _Geometry._curveGeometry(label, descriptor, points, values, up, color2);
+  }
+  static parametricSurface(descriptor) {
+    const label = "Geometry.parametricSurface";
+    const f = descriptor.f;
+    const uMin = descriptor.uMin ?? 0;
+    const uMax = descriptor.uMax ?? 1;
+    const vMin = descriptor.vMin ?? 0;
+    const vMax = descriptor.vMax ?? 1;
+    const uSegments = Math.max(1, Math.floor(descriptor.uSegments ?? 128));
+    const vSegments = Math.max(1, Math.floor(descriptor.vSegments ?? 128));
     const skipInvalid = descriptor.skipInvalid ?? true;
     const doubleSided = descriptor.doubleSided ?? false;
-    const plane = descriptor.plane ?? "xz";
-    const gridX = xSegments;
-    const gridZ = zSegments;
+    const plane = descriptor.plane ?? "xy";
+    const color2 = resolveGeometryColor(label, descriptor.color, ["u", "v", "x", "y", "z"], "z");
+    const gridU = uSegments;
+    const gridV = vSegments;
+    const gridU1 = gridU + 1;
+    const gridV1 = gridV + 1;
+    const positions = new Float32Array(gridU1 * gridV1 * 3);
+    const normals = new Float32Array(gridU1 * gridV1 * 3);
+    const uvs = new Float32Array(gridU1 * gridV1 * 2);
+    const valid = new Uint8Array(gridU1 * gridV1);
+    const values = color2 ? new Float32Array(gridU1 * gridV1) : null;
+    const uRange = uMax - uMin;
+    const vRange = vMax - vMin;
+    for (let iv = 0; iv < gridV1; iv++) {
+      const vv = gridV > 0 ? iv / gridV : 0;
+      const v = vMin + vRange * vv;
+      for (let iu = 0; iu < gridU1; iu++) {
+        const uu = gridU > 0 ? iu / gridU : 0;
+        const u = uMin + uRange * uu;
+        const i = iu + gridU1 * iv;
+        const p = f(u, v);
+        const x = p[0];
+        const y = p[1];
+        const z = p.length === 2 ? 0 : p[2];
+        const ok = Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z);
+        valid[i] = ok ? 1 : 0;
+        const o = i * 3;
+        if (ok) positions.set(mapPlanePoint(plane, x, y, z), o);
+        else {
+          positions[o + 0] = 0;
+          positions[o + 1] = 0;
+          positions[o + 2] = 0;
+        }
+        if (values) values[i] = color2.value([u, v, x, y, z]);
+        const t = i * 2;
+        uvs[t + 0] = uu;
+        uvs[t + 1] = 1 - vv;
+      }
+    }
+    _Geometry._computeGridNormals(positions, valid, gridU, gridV, normals);
+    const indices = [];
+    for (let iv = 0; iv < gridV; iv++) {
+      for (let iu = 0; iu < gridU; iu++) {
+        const a = iu + gridU1 * iv;
+        const b = iu + gridU1 * (iv + 1);
+        const c = iu + 1 + gridU1 * (iv + 1);
+        const d = iu + 1 + gridU1 * iv;
+        if (skipInvalid && (!valid[a] || !valid[b] || !valid[c] || !valid[d])) continue;
+        indices.push(a, b, d, b, c, d);
+      }
+    }
+    if (indices.length === 0) return new _Geometry({ positions: new Float32Array(0) });
+    const base = {
+      positions,
+      normals,
+      uvs,
+      indices: new Uint32Array(indices)
+    };
+    if (values) {
+      base.values = values;
+      base.valueComponents = 1;
+      base.colors = bakeGeometryColors(values, color2.colormap, color2.range);
+    }
+    return new _Geometry(doubleSided ? _Geometry._makeDoubleSided(base) : base);
+  }
+  static complexSurface(descriptor) {
+    const label = "Geometry.complexSurface";
+    assert(descriptor.color === void 0, `${label}: color is not supported; use coloring, colormap, and range instead.`);
+    const f = descriptor.f;
+    const reSegments = Math.max(1, Math.floor(descriptor.reSegments ?? 256));
+    const imSegments = Math.max(1, Math.floor(descriptor.imSegments ?? 256));
+    const height = descriptor.height ?? "none";
+    assert(height === "none" || height === "modulus" || height === "logModulus" || height === "real" || height === "imaginary", `${label}: height must be 'none', 'modulus', 'logModulus', 'real', or 'imaginary'.`);
+    const heightScale = descriptor.heightScale ?? 1;
+    assert(typeof heightScale === "number" && Number.isFinite(heightScale), `${label}: heightScale must be a finite number.`);
+    const heightRange = resolveRange(`${label}: heightRange`, descriptor.heightRange);
+    if (heightRange) assert(heightRange[0] <= heightRange[1], `${label}: heightRange must satisfy min <= max.`);
+    const coloring = descriptor.coloring ?? "domain";
+    assert(coloring === "domain" || coloring === "argument" || coloring === "modulus", `${label}: coloring must be 'domain', 'argument', or 'modulus'.`);
+    const colormap = resolveColormapSource(`${label}: colormap`, descriptor.colormap ?? (coloring === "modulus" ? "viridis" : "hsv"));
+    const range = resolveRange(`${label}: range`, descriptor.range);
+    const reMin = descriptor.reMin ?? -2;
+    const reMax = descriptor.reMax ?? 2;
+    const imMin = descriptor.imMin ?? -2;
+    const imMax = descriptor.imMax ?? 2;
+    const gridRe1 = reSegments + 1;
+    const vertexCount = gridRe1 * (imSegments + 1);
+    const values = new Float32Array(vertexCount * 2);
+    const moduli = new Float64Array(vertexCount);
+    const base = _Geometry._heightGrid(
+      reMin,
+      reMax,
+      imMin,
+      imMax,
+      reSegments,
+      imSegments,
+      descriptor.plane ?? "xz",
+      descriptor.skipInvalid ?? true,
+      (re, im, i) => {
+        const w = f(re, im);
+        const wr = w[0];
+        const wi = w[1];
+        values[i * 2 + 0] = Number.isFinite(wr) ? wr : NaN;
+        values[i * 2 + 1] = Number.isFinite(wi) ? wi : NaN;
+        moduli[i] = Number.isFinite(wr) && Number.isFinite(wi) ? Math.hypot(wr, wi) : NaN;
+        let h;
+        switch (height) {
+          case "none":
+            return 0;
+          case "modulus":
+            h = Math.hypot(wr, wi);
+            break;
+          case "logModulus":
+            h = Math.log(Math.hypot(wr, wi));
+            break;
+          case "real":
+            h = wr;
+            break;
+          case "imaginary":
+            h = wi;
+            break;
+        }
+        if (!Number.isFinite(h)) return NaN;
+        if (heightRange) h = Math.min(heightRange[1], Math.max(heightRange[0], h));
+        return h * heightScale;
+      }
+    );
+    if (!base) return new _Geometry({ positions: new Float32Array(0) });
+    const modulusRange = coloring === "modulus" ? range ?? finiteRange(moduli) : void 0;
+    const colors = new Float32Array(vertexCount * 4);
+    for (let i = 0; i < vertexCount; i++) colors.set(domainColor(values[i * 2 + 0], values[i * 2 + 1], { mode: coloring, colormap, range: modulusRange }), i * 4);
+    base.values = values;
+    base.valueComponents = 2;
+    base.colors = colors;
+    return new _Geometry(descriptor.doubleSided ?? false ? _Geometry._makeDoubleSided(base) : base);
+  }
+  static _heightGrid(xMin, xMax, zMin, zMax, gridX, gridZ, plane, skipInvalid, sample) {
     const gridX1 = gridX + 1;
     const gridZ1 = gridZ + 1;
     const positions = new Float32Array(gridX1 * gridZ1 * 3);
@@ -4920,7 +8883,7 @@ var Geometry = class _Geometry {
         const ux = gridX > 0 ? ix / gridX : 0;
         const x = xMin + xRange * ux;
         const i = ix + gridX1 * iz;
-        const y = f(x, z);
+        const y = sample(x, z, i);
         const ok = Number.isFinite(y);
         valid[i] = ok ? 1 : 0;
         const p = i * 3;
@@ -4954,6 +8917,8 @@ var Geometry = class _Geometry {
       }
     }
     _Geometry._computeGridNormals(positions, valid, gridX, gridZ, normals);
+    const mirrored = plane !== "xz";
+    if (mirrored) for (let i = 0; i < normals.length; i++) normals[i] = -normals[i];
     const indices = [];
     for (let iz = 0; iz < gridZ; iz++) {
       for (let ix = 0; ix < gridX; ix++) {
@@ -4962,233 +8927,66 @@ var Geometry = class _Geometry {
         const c = ix + 1 + gridX1 * (iz + 1);
         const d = ix + 1 + gridX1 * iz;
         if (skipInvalid && (!valid[a] || !valid[b] || !valid[c] || !valid[d])) continue;
-        indices.push(a, b, d, b, c, d);
+        if (mirrored) indices.push(a, d, b, b, d, c);
+        else indices.push(a, b, d, b, c, d);
       }
     }
-    if (indices.length === 0) return new _Geometry({ positions: new Float32Array(0) });
-    const base = {
+    if (indices.length === 0) return null;
+    return {
       positions,
       normals,
       uvs,
       indices: new Uint32Array(indices)
     };
-    return new _Geometry(doubleSided ? _Geometry._makeDoubleSided(base) : base);
   }
-  static parametricCurve(descriptor) {
-    const f = descriptor.f;
-    const tMin = descriptor.tMin ?? 0;
-    const tMax = descriptor.tMax ?? 1;
-    const segments = Math.max(2, Math.floor(descriptor.segments ?? 256));
+  static _curveGeometry(label, descriptor, points, sampleValues, up, color2) {
+    const sides = resolveCurveSides(label, descriptor.profile, descriptor.profileSides);
     const radius = descriptor.radius ?? 0.01;
     const radialSegments = Math.max(3, Math.floor(descriptor.radialSegments ?? 8));
+    const rotation = descriptor.profileRotation ?? 0;
+    assert(typeof rotation === "number" && Number.isFinite(rotation), `${label}: profileRotation must be a finite number.`);
     const closed = descriptor.closed ?? false;
     const breakOnInvalid = descriptor.breakOnInvalid ?? true;
-    const plane = descriptor.plane ?? "xy";
-    const positions = [];
-    const normals = [];
-    const uvs = [];
-    const indices = [];
+    const endcaps = (descriptor.endcaps ?? true) && sides !== 2;
+    const doubleSided = (descriptor.doubleSided ?? true) && sides === 2;
+    const out = { positions: [], normals: [], uvs: [], indices: [], values: sampleValues ? [] : null };
     let vertexOffset = 0;
-    const sampleCount = closed ? segments : segments + 1;
-    let segmentPoints = [];
+    let piecePoints = [];
+    let pieceValues = [];
     let anyInvalid = false;
-    let upLocal = descriptor.up ?? null;
-    let upWorld = null;
-    if (upLocal) {
-      switch (plane) {
-        case "xy":
-          upWorld = upLocal;
-          break;
-        case "xz":
-          upWorld = [upLocal[0], upLocal[2], upLocal[1]];
-          break;
-        case "yz":
-          upWorld = [upLocal[2], upLocal[0], upLocal[1]];
-          break;
-      }
-    }
-    const flushSegment = (close) => {
-      const pointCount = segmentPoints.length / 3;
-      if (pointCount >= 2) {
-        const upVec = upWorld ?? [0, 1, 0];
-        vertexOffset = _Geometry._appendTubeSegment(new Float32Array(segmentPoints), radius, radialSegments, close, upVec, positions, normals, uvs, indices, vertexOffset);
-      }
-      segmentPoints = [];
+    const flushPiece = (close) => {
+      if (piecePoints.length / 3 >= 2) vertexOffset = _Geometry._appendCurvePiece(new Float32Array(piecePoints), sampleValues ? pieceValues : null, radius, radialSegments, sides, rotation, close, endcaps && !close, up, out, vertexOffset);
+      piecePoints = [];
+      pieceValues = [];
     };
-    const range = tMax - tMin;
-    for (let i = 0; i < sampleCount; i++) {
-      const s = segments > 0 ? i / segments : 0;
-      const t = tMin + range * s;
-      const p = f(t);
-      let x;
-      let y;
-      let z;
-      if (p.length === 2) {
-        x = p[0];
-        y = p[1];
-        z = 0;
-        if (!upLocal) {
-          upLocal = [0, 0, 1];
-          switch (plane) {
-            case "xy":
-              upWorld = upLocal;
-              break;
-            case "xz":
-              upWorld = [upLocal[0], upLocal[2], upLocal[1]];
-              break;
-            case "yz":
-              upWorld = [upLocal[2], upLocal[0], upLocal[1]];
-              break;
-          }
-        }
-      } else {
-        x = p[0];
-        y = p[1];
-        z = p[2];
-        if (!upLocal) {
-          upLocal = [0, 1, 0];
-          switch (plane) {
-            case "xy":
-              upWorld = upLocal;
-              break;
-            case "xz":
-              upWorld = [upLocal[0], upLocal[2], upLocal[1]];
-              break;
-            case "yz":
-              upWorld = [upLocal[2], upLocal[0], upLocal[1]];
-              break;
-          }
-        }
-      }
-      if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) {
+    for (let i = 0; i < points.length; i++) {
+      const p = points[i];
+      if (!p) {
         anyInvalid = true;
-        if (breakOnInvalid) flushSegment(false);
+        if (breakOnInvalid) flushPiece(false);
         continue;
       }
-      let wx;
-      let wy;
-      let wz;
-      switch (plane) {
-        case "xy":
-          wx = x;
-          wy = y;
-          wz = z;
-          break;
-        case "xz":
-          wx = x;
-          wy = z;
-          wz = y;
-          break;
-        case "yz":
-          wx = z;
-          wy = x;
-          wz = y;
-          break;
-      }
-      segmentPoints.push(wx, wy, wz);
+      piecePoints.push(p[0], p[1], p[2]);
+      if (sampleValues) pieceValues.push(sampleValues[i]);
     }
-    flushSegment(closed && !anyInvalid);
-    if (positions.length === 0) return new _Geometry({ positions: new Float32Array(0) });
-    return new _Geometry({
-      positions: new Float32Array(positions),
-      normals: new Float32Array(normals),
-      uvs: new Float32Array(uvs),
-      indices: new Uint32Array(indices)
-    });
-  }
-  static parametricSurface(descriptor) {
-    const f = descriptor.f;
-    const uMin = descriptor.uMin ?? 0;
-    const uMax = descriptor.uMax ?? 1;
-    const vMin = descriptor.vMin ?? 0;
-    const vMax = descriptor.vMax ?? 1;
-    const uSegments = Math.max(1, Math.floor(descriptor.uSegments ?? 128));
-    const vSegments = Math.max(1, Math.floor(descriptor.vSegments ?? 128));
-    const skipInvalid = descriptor.skipInvalid ?? true;
-    const doubleSided = descriptor.doubleSided ?? false;
-    const plane = descriptor.plane ?? "xy";
-    const gridU = uSegments;
-    const gridV = vSegments;
-    const gridU1 = gridU + 1;
-    const gridV1 = gridV + 1;
-    const positions = new Float32Array(gridU1 * gridV1 * 3);
-    const normals = new Float32Array(gridU1 * gridV1 * 3);
-    const uvs = new Float32Array(gridU1 * gridV1 * 2);
-    const valid = new Uint8Array(gridU1 * gridV1);
-    const uRange = uMax - uMin;
-    const vRange = vMax - vMin;
-    for (let iv = 0; iv < gridV1; iv++) {
-      const vv = gridV > 0 ? iv / gridV : 0;
-      const v = vMin + vRange * vv;
-      for (let iu = 0; iu < gridU1; iu++) {
-        const uu = gridU > 0 ? iu / gridU : 0;
-        const u = uMin + uRange * uu;
-        const i = iu + gridU1 * iv;
-        const p = f(u, v);
-        const x = p[0];
-        const y = p[1];
-        const z = p[2];
-        const ok = Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z);
-        valid[i] = ok ? 1 : 0;
-        const o = i * 3;
-        if (ok) {
-          let wx;
-          let wy;
-          let wz;
-          switch (plane) {
-            case "xy":
-              wx = x;
-              wy = y;
-              wz = z;
-              break;
-            case "xz":
-              wx = x;
-              wy = z;
-              wz = y;
-              break;
-            case "yz":
-              wx = z;
-              wy = x;
-              wz = y;
-              break;
-          }
-          positions[o + 0] = wx;
-          positions[o + 1] = wy;
-          positions[o + 2] = wz;
-        } else {
-          positions[o + 0] = 0;
-          positions[o + 1] = 0;
-          positions[o + 2] = 0;
-        }
-        const t = i * 2;
-        uvs[t + 0] = uu;
-        uvs[t + 1] = 1 - vv;
-      }
-    }
-    _Geometry._computeGridNormals(positions, valid, gridU, gridV, normals);
-    const indices = [];
-    for (let iv = 0; iv < gridV; iv++) {
-      for (let iu = 0; iu < gridU; iu++) {
-        const a = iu + gridU1 * iv;
-        const b = iu + gridU1 * (iv + 1);
-        const c = iu + 1 + gridU1 * (iv + 1);
-        const d = iu + 1 + gridU1 * iv;
-        if (skipInvalid && (!valid[a] || !valid[b] || !valid[c] || !valid[d])) continue;
-        indices.push(a, b, d, b, c, d);
-      }
-    }
-    if (indices.length === 0) return new _Geometry({ positions: new Float32Array(0) });
+    flushPiece(closed && !anyInvalid);
+    if (out.positions.length === 0) return new _Geometry({ positions: new Float32Array(0) });
     const base = {
-      positions,
-      normals,
-      uvs,
-      indices: new Uint32Array(indices)
+      positions: new Float32Array(out.positions),
+      normals: new Float32Array(out.normals),
+      uvs: new Float32Array(out.uvs),
+      indices: new Uint32Array(out.indices)
     };
+    if (color2 && out.values) {
+      const values = new Float32Array(out.values);
+      base.values = values;
+      base.valueComponents = 1;
+      base.colors = bakeGeometryColors(values, color2.colormap, color2.range);
+    }
     return new _Geometry(doubleSided ? _Geometry._makeDoubleSided(base) : base);
   }
-  static _appendTubeSegment(points, radius, radialSegments, closed, up, outPositions, outNormals, outUvs, outIndices, vertexOffset) {
+  static _computeCurveFrames(points, closed, up) {
     const pointCount = points.length / 3;
-    if (pointCount < 2) return vertexOffset;
     const tangents = new Float32Array(pointCount * 3);
     for (let i = 0; i < pointCount; i++) {
       const prev = closed ? (i - 1 + pointCount) % pointCount : Math.max(i - 1, 0);
@@ -5321,8 +9119,38 @@ var Geometry = class _Geometry {
       binormals[i * 3 + 1] = by;
       binormals[i * 3 + 2] = bz;
     }
-    const ring = radialSegments + 1;
+    return { tangents, normals, binormals };
+  }
+  static _appendCurvePiece(points, values, radius, radialSegments, sides, rotation, closed, endcaps, up, out, vertexOffset) {
+    const pointCount = points.length / 3;
+    if (pointCount < 2) return vertexOffset;
+    const { tangents, normals, binormals } = _Geometry._computeCurveFrames(points, closed, up);
     const denomU = closed ? pointCount : pointCount - 1;
+    const segmentCount = closed ? pointCount : pointCount - 1;
+    const pushVertex = (i, px, py, pz, nx, ny, nz, u, v) => {
+      out.positions.push(px, py, pz);
+      out.normals.push(nx, ny, nz);
+      out.uvs.push(u, v);
+      if (out.values && values) out.values.push(values[i]);
+    };
+    const directions = [];
+    let ring;
+    if (sides === 1) {
+      for (let j = 0; j <= radialSegments; j++) {
+        const theta = (radialSegments > 0 ? j / radialSegments : 0) * Math.PI * 2;
+        directions.push(Math.cos(theta), Math.sin(theta));
+      }
+      ring = radialSegments + 1;
+    } else if (sides === 2) {
+      directions.push(-Math.cos(rotation), -Math.sin(rotation), Math.cos(rotation), Math.sin(rotation));
+      ring = 2;
+    } else {
+      for (let k = 0; k <= sides; k++) {
+        const theta = rotation + Math.PI / 2 - Math.PI / sides + 2 * Math.PI * k / sides;
+        directions.push(Math.cos(theta), Math.sin(theta));
+      }
+      ring = sides * 2;
+    }
     for (let i = 0; i < pointCount; i++) {
       const u = denomU > 0 ? i / denomU : 0;
       const px = points[i * 3 + 0];
@@ -5334,31 +9162,103 @@ var Geometry = class _Geometry {
       const bx0 = binormals[i * 3 + 0];
       const by0 = binormals[i * 3 + 1];
       const bz0 = binormals[i * 3 + 2];
-      for (let j = 0; j <= radialSegments; j++) {
-        const v = radialSegments > 0 ? j / radialSegments : 0;
-        const theta = v * Math.PI * 2;
-        const cosT = Math.cos(theta);
-        const sinT = Math.sin(theta);
+      if (sides === 1) {
+        for (let j = 0; j <= radialSegments; j++) {
+          const cosT = directions[j * 2 + 0];
+          const sinT = directions[j * 2 + 1];
+          const rx = cosT * nx0 + sinT * bx0;
+          const ry = cosT * ny0 + sinT * by0;
+          const rz = cosT * nz0 + sinT * bz0;
+          pushVertex(i, px + radius * rx, py + radius * ry, pz + radius * rz, rx, ry, rz, u, radialSegments > 0 ? j / radialSegments : 0);
+        }
+      } else if (sides === 2) {
+        const fx = -Math.sin(rotation) * nx0 - Math.cos(rotation) * bx0;
+        const fy = -Math.sin(rotation) * ny0 - Math.cos(rotation) * by0;
+        const fz = -Math.sin(rotation) * nz0 - Math.cos(rotation) * bz0;
+        for (let j = 0; j < 2; j++) {
+          const cosT = directions[j * 2 + 0];
+          const sinT = directions[j * 2 + 1];
+          const rx = cosT * nx0 - sinT * bx0;
+          const ry = cosT * ny0 - sinT * by0;
+          const rz = cosT * nz0 - sinT * bz0;
+          pushVertex(i, px + radius * rx, py + radius * ry, pz + radius * rz, fx, fy, fz, u, j);
+        }
+      } else {
+        for (let k = 0; k < sides; k++) {
+          const phi = rotation + Math.PI / 2 + 2 * Math.PI * k / sides;
+          const fx = Math.cos(phi) * nx0 - Math.sin(phi) * bx0;
+          const fy = Math.cos(phi) * ny0 - Math.sin(phi) * by0;
+          const fz = Math.cos(phi) * nz0 - Math.sin(phi) * bz0;
+          for (let e = 0; e < 2; e++) {
+            const cosT = directions[(k + e) * 2 + 0];
+            const sinT = directions[(k + e) * 2 + 1];
+            const rx = cosT * nx0 - sinT * bx0;
+            const ry = cosT * ny0 - sinT * by0;
+            const rz = cosT * nz0 - sinT * bz0;
+            pushVertex(i, px + radius * rx, py + radius * ry, pz + radius * rz, fx, fy, fz, u, (k + e) / sides);
+          }
+        }
+      }
+    }
+    for (let i = 0; i < segmentCount; i++) {
+      const next = closed ? (i + 1) % pointCount : i + 1;
+      if (sides === 1) {
+        for (let j = 0; j < radialSegments; j++) {
+          const a = vertexOffset + ring * i + j;
+          const b = vertexOffset + ring * next + j;
+          const c = vertexOffset + ring * next + j + 1;
+          const d = vertexOffset + ring * i + j + 1;
+          out.indices.push(a, d, b, b, d, c);
+        }
+      } else if (sides === 2) {
+        const a = vertexOffset + ring * i;
+        const b = vertexOffset + ring * next;
+        out.indices.push(a, a + 1, b, b, a + 1, b + 1);
+      } else {
+        for (let k = 0; k < sides; k++) {
+          const a = vertexOffset + ring * i + k * 2;
+          const b = vertexOffset + ring * next + k * 2;
+          out.indices.push(a, b, a + 1, b, b + 1, a + 1);
+        }
+      }
+    }
+    vertexOffset += ring * pointCount;
+    if (!endcaps) return vertexOffset;
+    const corners = sides === 1 ? radialSegments : sides;
+    const flip = sides === 1 ? 1 : -1;
+    for (const end of [0, 1]) {
+      const i = end === 0 ? 0 : pointCount - 1;
+      const sign = end === 0 ? -1 : 1;
+      const px = points[i * 3 + 0];
+      const py = points[i * 3 + 1];
+      const pz = points[i * 3 + 2];
+      const cx = sign * tangents[i * 3 + 0];
+      const cy = sign * tangents[i * 3 + 1];
+      const cz = sign * tangents[i * 3 + 2];
+      const nx0 = normals[i * 3 + 0];
+      const ny0 = normals[i * 3 + 1];
+      const nz0 = normals[i * 3 + 2];
+      const bx0 = flip * binormals[i * 3 + 0];
+      const by0 = flip * binormals[i * 3 + 1];
+      const bz0 = flip * binormals[i * 3 + 2];
+      pushVertex(i, px, py, pz, cx, cy, cz, 0.5, 0.5);
+      for (let k = 0; k < corners; k++) {
+        const cosT = directions[k * 2 + 0];
+        const sinT = directions[k * 2 + 1];
         const rx = cosT * nx0 + sinT * bx0;
         const ry = cosT * ny0 + sinT * by0;
         const rz = cosT * nz0 + sinT * bz0;
-        outPositions.push(px + radius * rx, py + radius * ry, pz + radius * rz);
-        outNormals.push(rx, ry, rz);
-        outUvs.push(u, v);
+        pushVertex(i, px + radius * rx, py + radius * ry, pz + radius * rz, cx, cy, cz, 0.5 + 0.5 * cosT, 0.5 + 0.5 * sinT);
       }
-    }
-    const segmentCount = closed ? pointCount : pointCount - 1;
-    for (let i = 0; i < segmentCount; i++) {
-      const next = closed ? (i + 1) % pointCount : i + 1;
-      for (let j = 0; j < radialSegments; j++) {
-        const a = vertexOffset + ring * i + j;
-        const b = vertexOffset + ring * next + j;
-        const c = vertexOffset + ring * next + j + 1;
-        const d = vertexOffset + ring * i + j + 1;
-        outIndices.push(a, d, b, b, d, c);
+      const forward = end === 1 === (flip === 1);
+      for (let k = 0; k < corners; k++) {
+        const k1 = (k + 1) % corners;
+        if (forward) out.indices.push(vertexOffset, vertexOffset + 1 + k, vertexOffset + 1 + k1);
+        else out.indices.push(vertexOffset, vertexOffset + 1 + k1, vertexOffset + 1 + k);
       }
+      vertexOffset += 1 + corners;
     }
-    return vertexOffset + ring * pointCount;
+    return vertexOffset;
   }
   static _computeGridNormals(positions, valid, gridX, gridY, outNormals) {
     const gridX1 = gridX + 1;
@@ -5424,6 +9324,18 @@ var Geometry = class _Geometry {
     const indices = descriptor.indices;
     if (!indices) return descriptor;
     const baseVertexCount = positions.length / 3;
+    let outColors;
+    if (descriptor.colors) {
+      outColors = new Float32Array(descriptor.colors.length * 2);
+      outColors.set(descriptor.colors, 0);
+      outColors.set(descriptor.colors, descriptor.colors.length);
+    }
+    let outValues;
+    if (descriptor.values) {
+      outValues = new Float32Array(descriptor.values.length * 2);
+      outValues.set(descriptor.values, 0);
+      outValues.set(descriptor.values, descriptor.values.length);
+    }
     const outPositions = new Float32Array(positions.length * 2);
     outPositions.set(positions, 0);
     outPositions.set(positions, positions.length);
@@ -5469,9 +9381,11 @@ var Geometry = class _Geometry {
       positions: outPositions,
       normals: outNormals,
       tangents: outTangents,
+      colors: outColors,
       uvs: outUvs,
       uvs1: outUvs1,
-      indices: outIndices
+      indices: outIndices,
+      values: outValues
     };
   }
 };
@@ -5916,328 +9830,6 @@ var detachMeshFromSceneOwners = (mesh) => {
   for (const owner of [...owners]) owner.remove(mesh);
 };
 
-// typescript/graphics/colormap.ts
-var BUILTIN_RESOLUTION = 256;
-var BUILTIN_RGBA8_BASE64 = {
-  grayscale: "AAAA/wEBAf8CAgL/AwMD/wQEBP8FBQX/BgYG/wcHB/8ICAj/CQkJ/woKCv8LCwv/DAwM/w0NDf8ODg7/Dw8P/xAQEP8RERH/EhIS/xMTE/8UFBT/FRUV/xYWFv8XFxf/GBgY/xkZGf8aGhr/Gxsb/xwcHP8dHR3/Hh4e/x8fH/8gICD/ICAg/yIiIv8jIyP/JCQk/yQkJP8mJib/Jycn/ygoKP8oKCj/Kioq/ysrK/8sLCz/LCws/y4uLv8vLy//MDAw/zAwMP8yMjL/MzMz/zQ0NP80NDT/NjY2/zc3N/84ODj/ODg4/zo6Ov87Ozv/PDw8/zw8PP8+Pj7/Pz8//0BAQP9BQUH/QUFB/0NDQ/9ERET/RUVF/0ZGRv9HR0f/SEhI/0lJSf9JSUn/S0tL/0xMTP9NTU3/Tk5O/09PT/9QUFD/UVFR/1FRUf9TU1P/VFRU/1VVVf9WVlb/V1dX/1hYWP9ZWVn/WVlZ/1tbW/9cXFz/XV1d/15eXv9fX1//YGBg/2FhYf9hYWH/Y2Nj/2RkZP9lZWX/ZmZm/2dnZ/9oaGj/aWlp/2lpaf9ra2v/bGxs/21tbf9ubm7/b29v/3BwcP9xcXH/cXFx/3Nzc/90dHT/dXV1/3Z2dv93d3f/eHh4/3l5ef95eXn/e3t7/3x8fP99fX3/fn5+/39/f/+AgID/gYGB/4KCgv+Dg4P/g4OD/4WFhf+Ghob/h4eH/4iIiP+JiYn/ioqK/4uLi/+MjIz/jY2N/46Ojv+Pj4//kJCQ/5GRkf+SkpL/k5OT/5OTk/+VlZX/lpaW/5eXl/+YmJj/mZmZ/5qamv+bm5v/nJyc/52dnf+enp7/n5+f/6CgoP+hoaH/oqKi/6Ojo/+jo6P/paWl/6ampv+np6f/qKio/6mpqf+qqqr/q6ur/6ysrP+tra3/rq6u/6+vr/+wsLD/sbGx/7Kysv+zs7P/s7Oz/7W1tf+2trb/t7e3/7i4uP+5ubn/urq6/7u7u/+8vLz/vb29/76+vv+/v7//wMDA/8HBwf/CwsL/w8PD/8PDw//FxcX/xsbG/8fHx//IyMj/ycnJ/8rKyv/Ly8v/zMzM/83Nzf/Ozs7/z8/P/9DQ0P/R0dH/0tLS/9PT0//T09P/1dXV/9bW1v/X19f/2NjY/9nZ2f/a2tr/29vb/9zc3P/d3d3/3t7e/9/f3//g4OD/4eHh/+Li4v/j4+P/4+Pj/+Xl5f/m5ub/5+fn/+jo6P/p6en/6urq/+vr6//s7Oz/7e3t/+7u7v/v7+//8PDw//Hx8f/y8vL/8/Pz//Pz8//19fX/9vb2//f39//4+Pj/+fn5//r6+v/7+/v//Pz8//39/f/+/v7//////w==",
-  turbo: "MBI7/zEVQv8yGEr/NBtR/zUeWP82IV//NyNl/zgmbP85KXL/Oix5/zsvf/88MoX/PDWL/z03kf8+Opb/Pz2c/0BAof9AQ6b/QUWr/0FIsP9CS7X/Q066/0NQvv9DU8L/RFbH/0RYy/9FW87/RV7S/0Vg1v9FY9n/Rmbd/0Zo4P9Ga+P/Rm3m/0Zw6P9Gc+v/RnXt/0Z48P9GevL/Rn30/0Z/9v9Ggvj/RYT5/0WH+/9Fifz/RIz9/0OO/f9Ckf7/QZP+/0CW/v8/mP7/Ppv+/zyd/f87oPz/OaL8/zil+/82qPn/NKr4/zOs9v8xr/X/L7Hz/y208f8rtu//Krnt/yi76/8mven/JcDm/yPC5P8hxOH/IMbf/x7J3P8dy9r/HM3X/xvP1P8a0dL/GdPP/xjVzP8Y18r/F9nH/xfaxP8X3ML/F96//xjgvf8Y4br/GeO4/xrktv8b5bT/Heex/x7or/8g6az/Iuup/yTspv8n7aP/Ke6g/yzvnf8v8Jr/MvGX/zXzlP849JH/O/SN/z/1iv9C9of/RveD/0r4gP9N+Xz/Ufl5/1X6dv9Z+3L/Xftv/2H8bP9l/Gj/af1l/239Yv9x/V//dP5c/3j+Wf98/lb/gP5T/4T+UP+H/k3/i/5L/47+SP+S/kb/lf5E/5j+Qv+b/UD/nv0+/6H8Pf+k/Dv/pvs6/6n7Of+s+jf/rvk3/7H4Nv+z+DX/tvc1/7n1NP+79DT/vvM0/8DyM//D8TP/xe8z/8juM//K7TP/zes0/8/qNP/R6DT/1Oc1/9blNf/Y4zX/2uI2/93gNv/f3jb/4dw3/+PaN//l2Dj/59c4/+jVOP/q0zn/7NE5/+3POf/vzTn/8Ms6//LIOv/zxjr/9MQ6//bCOv/3wDn/+L45//m8Of/5ujj/+rc3//u1N//7szb//LA1//yuNP/9qzP//aky//2mMf/9ozD//qEv//6eLv/+my3//pgs//2VK//9kin//Y8o//2MJ//8iSb//IYk//uDI//7gCL/+n0g//p6H//5dx7/+HQc//dxG//3bhr/9msY//VoF//0ZRb/82MV//JgFP/xXRP/71oR/+5YEP/tVQ//7FIO/+pQDf/pTQ3/6EsM/+ZJC//lRgr/40QK/+JCCf/gQAj/3j4I/908B//bOgf/2TgG/9c2Bv/WNAX/1DIF/9IwBf/QLwT/zi0E/8srA//JKQP/xygD/8UmAv/DJAL/wCMC/74hAv+7HwH/uR4B/7YcAf+0GwH/sRkB/64YAf+sFgH/qRUB/6YUAf+jEgH/oBEB/50QAf+aDgH/lw0B/5QMAf+RCwH/jgoB/4sJAf+HCAH/hAcB/4EGAv99BQL/egQC/w==",
-  viridis: "RAFU/0QCVf9EA1f/RQVY/0UGWv9FCFv/Rglc/0YLXv9GDF//Rg5h/0cPYv9HEWP/RxJl/0cUZv9HFWf/RxZp/0cYav9IGWv/SBps/0gcbv9IHW//SB5w/0ggcf9IIXL/SCJz/0gjdP9HJXX/RyZ2/0cnd/9HKHj/Ryp5/0crev9HLHv/Ri18/0YvfP9GMH3/RjF+/0Uyf/9FNH//RTWA/0U2gf9EN4H/RDmC/0M6g/9DO4P/QzyE/0I9hP9CPoX/QkCF/0FBhv9BQob/QEOH/0BEh/8/RYf/P0eI/z5IiP8+SYn/PUqJ/z1Lif89TIn/PE2K/zxOiv87UIr/O1GK/zpSi/86U4v/OVSL/zlVi/84Vov/OFeM/zdYjP83WYz/NlqM/zZbjP81XIz/NV2M/zRejf80X43/M2CN/zNhjf8yYo3/MmON/zFkjf8xZY3/MWaN/zBnjf8waI3/L2mN/y9qjf8ua47/LmyO/y5tjv8tbo7/LW+O/yxwjv8scY7/LHKO/ytzjv8rdI7/KnWO/yp2jv8qd47/KXiO/yl5jv8oeo7/KHqO/yh7jv8nfI7/J32O/yd+jv8mf47/JoCO/yaBjv8lgo7/JYON/ySEjf8khY3/JIaN/yOHjf8jiI3/I4mN/yKJjf8iio3/IouN/yGMjf8hjYz/IY6M/yCPjP8gkIz/IJGM/x+SjP8fk4v/H5SL/x+Vi/8flov/HpeK/x6Yiv8emYr/HpmK/x6aif8em4n/HpyJ/x6diP8enoj/Hp+I/x6gh/8foYf/H6KG/x+jhv8gpIX/IKWF/yGmhf8hp4T/IqeE/yOog/8jqYL/JKqC/yWrgf8mrIH/J62A/yiuf/8pr3//KrB+/yuxff8ssX3/LrJ8/y+ze/8wtHr/MrV6/zO2ef81t3j/Nrh3/zi5dv85uXb/O7p1/z27dP8+vHP/QL1y/0K+cf9EvnD/Rb9v/0fAbv9JwW3/S8Js/03Ca/9Pw2n/UcRo/1PFZ/9Vxmb/V8Zl/1nHZP9byGL/Xslh/2DJYP9iyl//ZMtd/2fMXP9pzFv/a81Z/23OWP9wzlb/cs9V/3TQVP930FL/edFR/3zST/9+0k7/gdNM/4PTS/+G1En/iNVH/4vVRv+N1kT/kNZD/5LXQf+V1z//l9g+/5rYPP+d2Tr/n9k4/6LaN/+l2jX/p9sz/6rbMv+t3DD/r9wu/7LdLP+13Sv/t90p/7reJ/+93ib/v98k/8LfIv/F3yH/x+Af/8rgHv/N4B3/z+Ec/9LhG//U4Rr/1+IZ/9riGP/c4hj/3+MY/+HjGP/k4xj/5+QZ/+nkGf/s5Br/7uUb//HlHP/z5R7/9uYf//jmIf/65iL//eck/w==",
-  magma: "AAAD/wAABP8AAAb/AQAH/wEBCf8BAQv/AgIN/wICD/8DAxH/BAMT/wQEFf8FBBf/BgUZ/wcFG/8IBh3/CQcf/woHIv8LCCT/DAkm/w0KKP8OCir/Dwss/xAML/8RDDH/Eg0z/xQNNf8VDjj/Fg46/xcPPP8YDz//GhBB/xsQRP8cEEb/HhBJ/x8RS/8gEU3/IhFQ/yMRUv8lEVX/JhFX/ygRWf8qEVz/KxFe/y0QYP8vEGL/MBBl/zIQZ/80EGj/NQ9q/zcPbP85D27/Ow9v/zwPcf8+D3L/QA9z/0IPdP9DD3X/RQ92/0cPd/9IEHj/ShB5/0sQef9NEXr/TxF7/1ASe/9SEnz/UxN8/1UTff9XFH3/WBV+/1oVfv9bFn7/XRd+/14Xf/9gGH//YRh//2MZf/9lGoD/ZhqA/2gbgP9pHID/axyA/2wdgP9uHoH/bx6B/3Efgf9zH4H/dCCB/3Yhgf93IYH/eSKB/3oigf98I4H/fiSB/38kgf+BJYH/giWB/4Qmgf+FJoH/hyeB/4kogf+KKIH/jCmA/40pgP+PKoD/kSqA/5IrgP+UK4D/lSyA/5csf/+ZLX//mi1//5wuf/+eLn7/ny9+/6Evfv+jMH7/pDB9/6Yxff+nMX3/qTJ8/6szfP+sM3v/rjR7/7A0e/+xNXr/szV6/7U2ef+2Nnn/uDd4/7k3eP+7OHf/vTl3/745dv/AOnX/wjp1/8M7dP/FPHT/xjxz/8g9cv/KPnL/yz5x/80/cP/OQHD/0EFv/9FCbv/TQm3/1ENt/9ZEbP/XRWv/2UZq/9pHaf/cSGn/3Ulo/95KZ//gS2b/4Uxm/+JNZf/kTmT/5VBj/+ZRYv/nUmL/6FRh/+pVYP/rVmD/7Fhf/+1ZX//uW17/7l1d/+9eXf/wYF3/8WFc//JjXP/zZVz/82db//RoW//1alv/9Wxb//ZuW//2cFv/93Fb//dzXP/4dVz/+Hdc//l5XP/5e13/+X1d//p/Xv/6gF7/+oJf//uEYP/7hmD/+4hh//uKYv/8jGP//I5j//yQZP/8kmX//JNm//2VZ//9l2j//Zlp//2bav/9nWv//Z9s//2hbv/9om///aRw//6mcf/+qHP//qp0//6sdf/+rnb//q94//6xef/+s3v//rV8//63ff/+uX///ruA//68gv/+voP//sCF//7Chv/+xIj//saJ//7Hi//+yY3//suO//3NkP/9z5L//dGT//3Slf/91Jf//daY//3Ymv/92pz//dyd//3dn//936H//eGj//zjpf/85ab//Oao//zoqv/86qz//Oyu//zusP/88LH//PGz//zztf/89bf/+/e5//v5u//7+r3/+/y//w==",
-  plasma: "DAeG/xAHh/8TBon/FQaK/xgGi/8bBoz/HQaN/x8Fjv8hBY//IwWQ/yUFkf8nBZL/KQWT/ysFlP8tBJT/LwSV/zEElv8zBJf/NASY/zYEmP84BJn/OgSa/zsDmv89A5v/PwOc/0ADnP9CA53/RAOe/0UDnv9HAp//SQKf/0oCoP9MAqH/TgKh/08Cov9RAaL/UgGj/1QBo/9WAaP/VwGk/1kBpP9aAKX/XACl/14Apf9fAKb/YQCm/2IApv9kAKf/ZQCn/2cAp/9oAKf/agCn/2wAqP9tAKj/bwCo/3AAqP9yAKj/cwCo/3UAqP92Aaj/eAGo/3kBqP97Aqj/fAKn/34Dp/9/A6f/gQSn/4IEp/+EBab/hQam/4YHpv+IB6X/iQil/4sJpP+MCqT/jgyk/48No/+QDqP/kg+i/5MQof+VEaH/lhKg/5cToP+ZFJ//mhWe/5sXnv+dGJ3/nhmc/58am/+gG5v/ohya/6Mdmf+kHpj/pR+X/6chl/+oIpb/qSOV/6oklP+sJZP/rSaS/64nkf+vKJD/sCqP/7Erj/+yLI7/tC2N/7UujP+2L4v/tzCK/7gyif+5M4j/ujSH/7s1hv+8NoX/vTeE/744g/+/OYL/wDuB/8E8gP/CPYD/wz5//8Q/fv/FQH3/xkF8/8dCe//IRHr/yUV5/8pGeP/LR3f/zEh2/81Jdf/OSnX/z0t0/9BNc//RTnL/0U9x/9JQcP/TUW//1FJu/9VTbf/WVW3/11Zs/9dXa//YWGr/2Vlp/9paaP/bW2f/3F1m/9xeZv/dX2X/3mBk/99hY//fYmL/4GRh/+FlYP/iZmD/42df/+NoXv/kal3/5Wtc/+VsW//mbVr/525a/+hwWf/ocVj/6XJX/+pzVv/qdFX/63ZU/+x3VP/seFP/7XlS/+17Uf/ufFD/731P/+9+Tv/wgE3/8IFN//GCTP/yhEv/8oVK//OGSf/zh0j/9IlH//SKR//1i0b/9Y1F//aORP/2j0P/9pFC//eSQf/3k0H/+JVA//iWP//4mD7/+Zk9//maPP/6nDv/+p06//qfOv/6oDn/+6I4//ujN//7pDb//KY1//ynNf/8qTT//Koz//ysMv/8rTH//a8x//2wMP/9si///bMu//21Lf/9ti3//bgs//25K//9uyv//bwq//2+Kf/9wCn//cEo//3DKP/9xCf//cYm//zHJv/8ySb//Msl//zMJf/8ziX/+9Ak//vRJP/70yT/+tUk//rWJP/62CT/+dkk//nbJP/43ST/+N8k//fgJP/34iX/9uQl//blJf/15yb/9ekm//TqJv/z7Cb/8+4m//LwJv/y8Sb/8fMm//D1Jf/w9iP/7/gh/w==",
-  inferno: "AAAD/wAABP8AAAb/AQAH/wEBCf8BAQv/AgEO/wICEP8DAhL/BAMU/wQDFv8FBBj/BgQb/wcFHf8IBh//CQYh/woHI/8LByb/DQgo/w4IKv8PCS3/EAkv/xIKMv8TCjT/FAs2/xYLOf8XCzv/GQs+/xoLQP8cDEP/HQxF/x8MR/8gDEr/IgtM/yQLTv8mC1D/JwtS/ykLVP8rClb/LQpY/y4KWv8wClz/Mgld/zQJX/81CWD/Nwlh/zkJYv87CWT/PAll/z4JZv9ACWb/QQln/0MKaP9FCmn/Rgpp/0gLav9KC2r/Swxr/00Ma/9PDWz/UA1s/1IObP9TDm3/VQ9t/1cPbf9YEG3/WhFt/1sRbv9dEm7/XxJu/2ATbv9iFG7/YxRu/2UVbv9mFW7/aBZu/2oXbv9rF27/bRhu/24Ybv9wGW7/chlt/3Mabf91G23/dhtt/3gcbf96HG3/ex1s/30dbP9+Hmz/gB9r/4Efa/+DIGv/hSBq/4Yhav+IIWr/iSJp/4siaf+NI2n/jiRo/5AkaP+RJWf/kyVn/5UmZv+WJmb/mCdl/5koZP+bKGT/nClj/54pY/+gKmL/oSth/6MrYf+kLGD/pixf/6ctX/+pLl7/qy5d/6wvXP+uMFv/rzFb/7ExWv+yMln/tDNY/7UzV/+3NFb/uDVW/7o2Vf+7N1T/vTdT/744Uv+/OVH/wTpQ/8I7T//EPE7/xT1N/8c+TP/IPkv/yT9K/8tASf/MQUj/zUJH/89ERv/QRUT/0UZD/9JHQv/USEH/1UlA/9ZKP//XSz7/2U09/9pOO//bTzr/3FA5/91SOP/eUzf/31Q2/+BWNP/iVzP/41gy/+RaMf/lWzD/5lwu/+ZeLf/nXyz/6GEr/+liKv/qZCj/62Un/+xnJv/taCX/7Woj/+5sIv/vbSH/8G8f//BwHv/xch3/8nQc//J1Gv/zdxn/83kY//R6Fv/1fBX/9X4U//aAEv/2gRH/94MQ//eFDv/4hw3/+IgM//iKC//5jAn/+Y4I//mQCP/6kQf/+pMG//qVBv/6lwb/+5kG//ubBv/7nQb/+54H//ugB//7ogj/+6QK//umC//7qA3/+6oO//usEP/7rhL/+7AU//uxFv/7sxj/+7Ua//u3HP/7uR7/+rsh//q9I//6vyX/+sEo//nDKv/5xSz/+ccv//jJMf/4yzT/+M03//fPOv/30Tz/9tM///bVQv/110X/9dlI//TbS//03E//895S//PgVv/z4ln/8uRd//LmYP/x6GT/8elo//HrbP/x7XD/8e50//Hwef/x8n3/8vOB//L0hf/z9on/9PeN//X4kf/2+pX/9/uZ//n8nf/6/aD//P6k/w=="
-};
-var srgbToLinearChannel = (c) => {
-  if (c <= 0.04045) return c / 12.92;
-  return Math.pow((c + 0.055) / 1.055, 2.4);
-};
-var decodeBase64ToU8 = (b64) => {
-  if (typeof globalThis.atob === "function") {
-    const bin = globalThis.atob(b64);
-    const out = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i) & 255;
-    return out;
-  }
-  const B = globalThis.Buffer;
-  if (B && typeof B.from === "function") return Uint8Array.from(B.from(b64, "base64"));
-  throw new Error("Colormap: No base64 decoder available (expected atob() or Buffer).");
-};
-var ensureBuiltinRGBA8Linear = (name) => {
-  const anyMap = BUILTIN_RGBA8_BASE64;
-  const cached = anyMap[name];
-  if (cached instanceof Uint8Array) return cached;
-  const decoded = decodeBase64ToU8(BUILTIN_RGBA8_BASE64[name]);
-  anyMap[name] = decoded;
-  return decoded;
-};
-var normalizeStops = (stops) => {
-  assert(stops.length >= 2, "Colormap: expected at least 2 stops.");
-  const out = [];
-  let implicitIndex = 0;
-  for (const s of stops) {
-    if (Array.isArray(s)) {
-      out.push({ t: stops.length <= 1 ? 0 : implicitIndex / (stops.length - 1), color: [s[0], s[1], s[2], s[3]] });
-      implicitIndex++;
-    } else out.push({ t: s.t, color: [s.color[0], s.color[1], s.color[2], s.color[3]] });
-  }
-  out.sort((a, b) => a.t - b.t);
-  for (const s of out) s.t = clamp01(s.t);
-  if (out[0].t > 0) out.unshift({ t: 0, color: out[0].color });
-  const last = out.length - 1;
-  if (out[last].t < 1) out.push({ t: 1, color: out[last].color });
-  return out;
-};
-var sampleStopsLinear = (stops, t) => {
-  const x = clamp01(t);
-  if (x <= stops[0].t) return stops[0].color;
-  const last = stops.length - 1;
-  if (x >= stops[last].t) return stops[last].color;
-  for (let i = 0; i < last; i++) {
-    const a = stops[i];
-    const b = stops[i + 1];
-    if (x >= a.t && x <= b.t) {
-      const denom = b.t - a.t || 1e-6;
-      const u = (x - a.t) / denom;
-      return [
-        lerp(a.color[0], b.color[0], u),
-        lerp(a.color[1], b.color[1], u),
-        lerp(a.color[2], b.color[2], u),
-        lerp(a.color[3], b.color[3], u)
-      ];
-    }
-  }
-  return stops[last].color;
-};
-var toRGBA8Linear = (colors, colorSpace) => {
-  const out = new Uint8Array(colors.length * 4);
-  for (let i = 0; i < colors.length; i++) {
-    let r = clamp01(colors[i][0]);
-    let g = clamp01(colors[i][1]);
-    let b = clamp01(colors[i][2]);
-    const a = clamp01(colors[i][3]);
-    if (colorSpace === "srgb") {
-      r = srgbToLinearChannel(r);
-      g = srgbToLinearChannel(g);
-      b = srgbToLinearChannel(b);
-    }
-    out[i * 4 + 0] = Math.max(0, Math.min(255, Math.round(r * 255)));
-    out[i * 4 + 1] = Math.max(0, Math.min(255, Math.round(g * 255)));
-    out[i * 4 + 2] = Math.max(0, Math.min(255, Math.round(b * 255)));
-    out[i * 4 + 3] = Math.max(0, Math.min(255, Math.round(a * 255)));
-  }
-  return out;
-};
-var sampleRGBA8Nearest = (rgba8, width, t) => {
-  const x = Math.min(width - 1, Math.max(0, Math.round(clamp01(t) * (width - 1))));
-  return [
-    rgba8[x * 4 + 0] / 255,
-    rgba8[x * 4 + 1] / 255,
-    rgba8[x * 4 + 2] / 255,
-    rgba8[x * 4 + 3] / 255
-  ];
-};
-var sampleRGBA8Linear = (rgba8, width, t) => {
-  const tx = clamp01(t) * Math.max(0, width - 1);
-  const i0 = Math.min(width - 1, Math.max(0, Math.floor(tx)));
-  const i1 = Math.min(width - 1, i0 + 1);
-  const f = tx - i0;
-  const o0 = i0 * 4;
-  const o1 = i1 * 4;
-  return [
-    lerp(rgba8[o0 + 0] / 255, rgba8[o1 + 0] / 255, f),
-    lerp(rgba8[o0 + 1] / 255, rgba8[o1 + 1] / 255, f),
-    lerp(rgba8[o0 + 2] / 255, rgba8[o1 + 2] / 255, f),
-    lerp(rgba8[o0 + 3] / 255, rgba8[o1 + 3] / 255, f)
-  ];
-};
-var createTexture1DFromRGBA8 = (device, queue, rgba8, width, label) => {
-  assert(width > 0, "Colormap: width must be > 0.");
-  assert(rgba8.length >>> 0 === width * 4, "Colormap: rgba8 length must be width*4.");
-  const texture = device.createTexture({
-    label,
-    size: { width, height: 1, depthOrArrayLayers: 1 },
-    dimension: "1d",
-    format: "rgba8unorm",
-    usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST
-  });
-  const bytesPerRowUnaligned = width * 4;
-  const bytesPerRow = alignTo(bytesPerRowUnaligned, 256);
-  const data = bytesPerRow === bytesPerRowUnaligned ? rgba8 : (() => {
-    const padded = new Uint8Array(bytesPerRow);
-    padded.set(rgba8);
-    return padded;
-  })();
-  queue.writeTexture(
-    { texture },
-    new Uint8Array(data),
-    { bytesPerRow, rowsPerImage: 1 },
-    { width, height: 1, depthOrArrayLayers: 1 }
-  );
-  return texture;
-};
-var createSampler = (device, filter) => {
-  return device.createSampler({
-    addressModeU: "clamp-to-edge",
-    addressModeV: "clamp-to-edge",
-    addressModeW: "clamp-to-edge",
-    magFilter: filter === "linear" ? "linear" : "nearest",
-    minFilter: filter === "linear" ? "linear" : "nearest",
-    mipmapFilter: "nearest"
-  });
-};
-var _nextColormapId = 1;
-var Colormap = class _Colormap {
-  id = _nextColormapId++;
-  _label;
-  _filter;
-  _width;
-  _rgba8Linear;
-  _external;
-  _gpuByDevice = /* @__PURE__ */ new WeakMap();
-  constructor(opts) {
-    this._label = opts.label;
-    this._width = opts.width;
-    this._filter = opts.filter;
-    this._rgba8Linear = opts.rgba8Linear ?? null;
-    this._external = opts.external ?? null;
-  }
-  static builtin(name) {
-    return BUILTIN_SINGLETONS[name];
-  }
-  static fromStops(stops, desc = {}) {
-    const resolution = Math.max(2, Math.floor(desc.resolution ?? BUILTIN_RESOLUTION));
-    const filter = desc.filter ?? "linear";
-    const colorSpace = desc.colorSpace ?? "srgb";
-    const normalized = normalizeStops(stops);
-    const samples = new Array(resolution);
-    for (let i = 0; i < resolution; i++) {
-      const t = resolution === 1 ? 0 : i / (resolution - 1);
-      samples[i] = sampleStopsLinear(normalized, t);
-    }
-    const rgba8Linear = toRGBA8Linear(samples, colorSpace);
-    return new _Colormap({
-      label: "Colormap.customStops",
-      width: resolution,
-      filter,
-      rgba8Linear
-    });
-  }
-  static fromPalette(colors, desc = {}) {
-    assert(colors.length >= 1, "Colormap.fromPalette: expected at least 1 color.");
-    const filter = desc.filter ?? "nearest";
-    const colorSpace = desc.colorSpace ?? "srgb";
-    const rgba8Linear = toRGBA8Linear(colors, colorSpace);
-    return new _Colormap({
-      label: "Colormap.palette",
-      width: colors.length,
-      filter,
-      rgba8Linear
-    });
-  }
-  static fromGPUTextureView(device, view, sampler, width, filter = "linear") {
-    assert(width > 0, "Colormap.fromGPUTextureView: width must be > 0.");
-    return new _Colormap({
-      label: "Colormap.external",
-      width,
-      filter,
-      external: { device, view, sampler, width, filter }
-    });
-  }
-  get width() {
-    return this._width;
-  }
-  get filter() {
-    return this._filter;
-  }
-  get canSampleCPU() {
-    return this._rgba8Linear !== null;
-  }
-  getRGBA8LinearLUT() {
-    if (!this._rgba8Linear) throw new Error("Colormap: CPU sampling is unavailable for external GPU-only colormaps.");
-    return this._rgba8Linear.slice();
-  }
-  sampleCPU(t) {
-    const rgba8 = this._rgba8Linear;
-    if (!rgba8) throw new Error("Colormap: CPU sampling is unavailable for external GPU-only colormaps.");
-    if (this._filter === "nearest") return sampleRGBA8Nearest(rgba8, this._width, t);
-    return sampleRGBA8Linear(rgba8, this._width, t);
-  }
-  getGPUResources(device, queue) {
-    if (this._external) {
-      assert(this._external.device === device, "Colormap: external texture was created with a different GPUDevice.");
-      return {
-        texture: null,
-        view: this._external.view,
-        sampler: this._external.sampler,
-        width: this._external.width,
-        filter: this._external.filter
-      };
-    }
-    const cached = this._gpuByDevice.get(device);
-    if (cached) return cached;
-    const rgba8 = this._rgba8Linear ?? (() => {
-      throw new Error("Colormap: no LUT data to upload.");
-    })();
-    const texture = createTexture1DFromRGBA8(device, queue, rgba8, this._width, this._label);
-    const view = texture.createView({ dimension: "1d" });
-    const sampler = createSampler(device, this._filter);
-    const res = {
-      texture,
-      view,
-      sampler,
-      width: this._width,
-      filter: this._filter
-    };
-    this._gpuByDevice.set(device, res);
-    return res;
-  }
-  toUniformStops(maxStops = 8, colorSpace = "linear") {
-    const n = Math.max(2, Math.min(8, Math.floor(maxStops)));
-    const rgba8 = this._rgba8Linear;
-    if (!rgba8) {
-      return [
-        [0, 0, 0, 1],
-        [1, 1, 1, 1]
-      ];
-    }
-    const out = new Array(n);
-    for (let i = 0; i < n; i++) {
-      const t = n === 1 ? 0 : i / (n - 1);
-      const x = Math.min(this._width - 1, Math.max(0, Math.round(t * (this._width - 1))));
-      const r = rgba8[x * 4 + 0] / 255;
-      const g = rgba8[x * 4 + 1] / 255;
-      const b = rgba8[x * 4 + 2] / 255;
-      const a = rgba8[x * 4 + 3] / 255;
-      if (colorSpace === "linear") out[i] = [r, g, b, a];
-      else {
-        const toSrgb = (v) => {
-          if (v <= 31308e-7) return 12.92 * v;
-          return 1.055 * Math.pow(v, 1 / 2.4) - 0.055;
-        };
-        out[i] = [toSrgb(r), toSrgb(g), toSrgb(b), a];
-      }
-    }
-    return out;
-  }
-};
-var BUILTIN_SINGLETONS = {
-  grayscale: new Colormap({
-    label: "Colormap.grayscale",
-    width: BUILTIN_RESOLUTION,
-    filter: "linear",
-    rgba8Linear: ensureBuiltinRGBA8Linear("grayscale")
-  }),
-  turbo: new Colormap({
-    label: "Colormap.turbo",
-    width: BUILTIN_RESOLUTION,
-    filter: "linear",
-    rgba8Linear: ensureBuiltinRGBA8Linear("turbo")
-  }),
-  viridis: new Colormap({
-    label: "Colormap.viridis",
-    width: BUILTIN_RESOLUTION,
-    filter: "linear",
-    rgba8Linear: ensureBuiltinRGBA8Linear("viridis")
-  }),
-  magma: new Colormap({
-    label: "Colormap.magma",
-    width: BUILTIN_RESOLUTION,
-    filter: "linear",
-    rgba8Linear: ensureBuiltinRGBA8Linear("magma")
-  }),
-  plasma: new Colormap({
-    label: "Colormap.plasma",
-    width: BUILTIN_RESOLUTION,
-    filter: "linear",
-    rgba8Linear: ensureBuiltinRGBA8Linear("plasma")
-  }),
-  inferno: new Colormap({
-    label: "Colormap.inferno",
-    width: BUILTIN_RESOLUTION,
-    filter: "linear",
-    rgba8Linear: ensureBuiltinRGBA8Linear("inferno")
-  })
-};
-
 // wgsl/graphics/unlit.wgsl
 var unlit_default = "struct MaterialUniforms { color: vec4<f32>, params: vec4<f32>, base_color_transform0: vec4<f32>, base_color_transform1: vec4<f32>, } struct VertexInput { @location(0) position: vec3<f32>, @location(1) normal: vec3<f32>, @location(2) uv: vec2<f32>, @location(11) uv1: vec2<f32>, @location(13) color: vec4<f32>, } struct VertexOutput { @builtin(position) position: vec4<f32>, @location(0) normal: vec3<f32>, @location(1) uv: vec2<f32>, @location(2) uv1: vec2<f32>, @location(3) color: vec4<f32>, } struct CameraUniforms { view_projection: mat4x4<f32>, position: vec3<f32>, } struct ModelUniforms { model: mat4x4<f32>, normal_matrix: mat4x4<f32>, } @group(0) @binding(0) var<uniform> camera: CameraUniforms; @group(0) @binding(1) var<uniform> model: ModelUniforms; @group(1) @binding(0) var<uniform> material: MaterialUniforms; @group(1) @binding(1) var base_sampler: sampler; @group(1) @binding(2) var base_tex: texture_2d<f32>; fn linear_to_srgb(c: vec3<f32>) -> vec3<f32> { return pow(c, vec3<f32>(1.0 / 2.2)); } fn apply_texture_transform( uv0: vec2<f32>, uv1: vec2<f32>, transform0: vec4<f32>, transform1: vec4<f32>, ) -> vec2<f32> { let uv = select(uv0, uv1, transform1.z >= 0.5); let scaled = uv * transform1.xy; let rotated = vec2<f32>( transform0.z * scaled.x + transform0.w * scaled.y, -transform0.w * scaled.x + transform0.z * scaled.y, ); return rotated + transform0.xy; } @vertex fn vs_main(in: VertexInput) -> VertexOutput { var out: VertexOutput; out.position = camera.view_projection * model.model * vec4<f32>(in.position, 1.0); out.normal = (model.normal_matrix * vec4<f32>(in.normal, 0.0)).xyz; out.uv = in.uv; out.uv1 = in.uv1; out.color = in.color; return out; } @fragment fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> { let base_uv = apply_texture_transform( in.uv, in.uv1, material.base_color_transform0, material.base_color_transform1, ); let tex_color = textureSample(base_tex, base_sampler, base_uv); var out_color = material.color * tex_color * in.color; let alpha_cutoff = material.params.x; if (alpha_cutoff > 0.0 && out_color.a < alpha_cutoff) { discard; } return vec4<f32>(linear_to_srgb(out_color.rgb), out_color.a); }";
 
@@ -6461,7 +10053,7 @@ var invertScaleTransformCPU = (tIn, transformIn) => {
 
 // typescript/scaling/service.ts
 var unwrapSourceBuffer = (source) => {
-  return isGPUBuffer(source) ? source : source.buffer;
+  return isGPUBuffer(source) || source instanceof StorageBuffer ? source : source.buffer;
 };
 var resolveByteLength = (source) => {
   if (isGPUBuffer(source)) return Number(source.size);
@@ -6489,6 +10081,7 @@ var percentileFromHistogram = (bins, percentile, minValue, maxValue, total) => {
   return maxValue;
 };
 var normalizeSource = (source) => {
+  if (source.buffer instanceof StorageBuffer) assertStorageBufferAlive(source.buffer);
   assert(Number.isInteger(source.count) && source.count >= 0, `Scale stats source.count must be an integer >= 0 (got ${source.count})`);
   const componentCountRaw = typeof source.componentCount === "number" && Number.isInteger(source.componentCount) ? source.componentCount : 1;
   const componentCount = clamp(componentCountRaw, 1, 4);
@@ -6508,16 +10101,7 @@ var normalizeSource = (source) => {
     const required = source.count > 0 ? offset + (source.count - 1) * stride + componentCount : 0;
     assert(required <= capacity, `Scale stats source range exceeds source buffer capacity (required ${required} f32, capacity ${capacity} f32)`);
   }
-  return {
-    buffer: source.buffer,
-    count: source.count,
-    componentCount,
-    componentIndex,
-    valueMode,
-    stride,
-    offset,
-    revision
-  };
+  return { buffer: source.buffer, count: source.count, componentCount, componentIndex, valueMode, stride, offset, revision };
 };
 var ScaleService = class {
   compute;
@@ -6532,7 +10116,7 @@ var ScaleService = class {
     return normalizeScaleTransform(descriptor);
   }
   invalidate(sourceOrDescriptor) {
-    const source = sourceOrDescriptor.buffer ? sourceOrDescriptor.buffer : sourceOrDescriptor;
+    const source = sourceOrDescriptor instanceof StorageBuffer ? sourceOrDescriptor : sourceOrDescriptor.buffer ? sourceOrDescriptor.buffer : sourceOrDescriptor;
     const keyObj = unwrapSourceBuffer(source);
     const sourceId = this.sourceIds.get(keyObj);
     if (sourceId === void 0) return;
@@ -6592,48 +10176,34 @@ var ScaleService = class {
     this.sourceIds.set(obj, id);
     return id;
   }
+  sourceArray(source) {
+    const buffer = unwrapSourceBuffer(source.buffer);
+    const storage = buffer instanceof StorageBuffer ? buffer : this.compute.wrapStorageBuffer(buffer);
+    return this.compute.ndarray.wrap(storage, "f32", { shape: [source.count, source.componentCount], stridesBytes: [source.stride * 4, 4], offsetBytes: source.offset * 4 });
+  }
   async computeStats(source, percentile) {
-    const sourceBuffer = unwrapSourceBuffer(source.buffer);
-    const extracted = this.compute.kernels.extractScaleValuesF32(sourceBuffer, {
-      count: source.count,
-      componentCount: source.componentCount,
-      componentIndex: source.componentIndex,
-      valueMode: source.valueMode,
-      stride: source.stride,
-      offset: source.offset
-    });
-    const compact = this.compute.kernels.compactF32(extracted.values, extracted.flags, { count: source.count });
-    const finiteCount = await this.compute.readback.readScalarU32(compact.count);
+    const kernels = this.compute.kernels;
+    const extracted = kernels.scaleExtract(this.sourceArray(source), { componentIndex: source.componentIndex, valueMode: source.valueMode });
+    const compact = kernels.compact(extracted.values, extracted.flags);
+    const finiteCount = await this.compute.readback.readScalarU32(compact.count.buffer);
     if (finiteCount === 0) {
       extracted.values.destroy();
       extracted.flags.destroy();
-      compact.output.destroy();
+      compact.values.destroy();
       compact.count.destroy();
-      return {
-        count: source.count,
-        finiteCount: 0,
-        min: Number.NaN,
-        max: Number.NaN,
-        percentileMin: null,
-        percentileMax: null,
-        histogramBins: null
-      };
+      return { count: source.count, finiteCount: 0, min: Number.NaN, max: Number.NaN, percentileMin: null, percentileMax: null, histogramBins: null };
     }
-    const minBuffer = this.compute.kernels.minF32(compact.output, { count: finiteCount });
-    const maxBuffer = this.compute.kernels.maxF32(compact.output, { count: finiteCount });
-    const min = await this.compute.readback.readScalarF32(minBuffer);
-    const max = await this.compute.readback.readScalarF32(maxBuffer);
+    const finite = this.compute.ndarray.slice(compact.values, [[0, finiteCount]]);
+    const minArray = kernels.min(finite);
+    const maxArray = kernels.max(finite);
+    const min = await this.compute.readback.readScalarF32(minArray.buffer);
+    const max = await this.compute.readback.readScalarF32(maxArray.buffer);
     let percentileMin = null;
     let percentileMax = null;
     let histogramBins = null;
     if (percentile) {
-      const hist = this.compute.kernels.histogramF32(compact.output, percentile.bins, {
-        count: finiteCount,
-        minValue: min,
-        maxValue: max,
-        clear: true
-      });
-      const binsData = await this.compute.readback.readAs(Uint32Array, hist);
+      const hist = kernels.scaleHistogram(finite, { bins: percentile.bins, minValue: min, maxValue: max, clear: true });
+      const binsData = await this.compute.readback.readAs(Uint32Array, hist.buffer);
       percentileMin = percentileFromHistogram(binsData, percentile.low, min, max, finiteCount);
       percentileMax = percentileFromHistogram(binsData, percentile.high, min, max, finiteCount);
       histogramBins = percentile.bins;
@@ -6641,130 +10211,13 @@ var ScaleService = class {
     }
     extracted.values.destroy();
     extracted.flags.destroy();
-    compact.output.destroy();
+    compact.values.destroy();
     compact.count.destroy();
-    minBuffer.destroy();
-    maxBuffer.destroy();
-    return {
-      count: source.count,
-      finiteCount,
-      min,
-      max,
-      percentileMin,
-      percentileMax,
-      histogramBins
-    };
+    minArray.destroy();
+    maxArray.destroy();
+    return { count: source.count, finiteCount, min, max, percentileMin, percentileMax, histogramBins };
   }
 };
-
-// typescript/wgsl/interop.ts
-var validateBinding = (binding, context) => {
-  if (!Number.isInteger(binding) || binding < 0) throw new Error(`${context}: binding must be a non-negative integer (got ${binding})`);
-};
-var storageBufferLayout = (opts) => {
-  validateBinding(opts.binding, "webgpuInterop.storageBufferLayout");
-  return {
-    binding: opts.binding,
-    visibility: opts.visibility ?? GPUShaderStage.COMPUTE,
-    buffer: { type: opts.readOnly ? "read-only-storage" : "storage", hasDynamicOffset: opts.hasDynamicOffset ?? false, minBindingSize: opts.minBindingSize }
-  };
-};
-var uniformBufferLayout = (opts) => {
-  validateBinding(opts.binding, "webgpuInterop.uniformBufferLayout");
-  return {
-    binding: opts.binding,
-    visibility: opts.visibility ?? GPUShaderStage.COMPUTE,
-    buffer: { type: "uniform", hasDynamicOffset: opts.hasDynamicOffset ?? false, minBindingSize: opts.minBindingSize }
-  };
-};
-var samplerLayout = (opts) => {
-  validateBinding(opts.binding, "webgpuInterop.samplerLayout");
-  return {
-    binding: opts.binding,
-    visibility: opts.visibility ?? GPUShaderStage.FRAGMENT,
-    sampler: { type: opts.type ?? "filtering" }
-  };
-};
-var textureLayout = (opts) => {
-  validateBinding(opts.binding, "webgpuInterop.textureLayout");
-  return {
-    binding: opts.binding,
-    visibility: opts.visibility ?? GPUShaderStage.FRAGMENT,
-    texture: { sampleType: opts.sampleType ?? "float", viewDimension: opts.viewDimension ?? "2d", multisampled: opts.multisampled ?? false }
-  };
-};
-var normalizeBindGroupLayout = (descriptor, context = "WebGPU bind group layout") => {
-  if (!descriptor || !Array.isArray(descriptor.entries)) throw new Error(`${context}: entries must be an array`);
-  const seen = /* @__PURE__ */ new Set();
-  const entries = descriptor.entries.map((entry) => {
-    validateBinding(entry.binding, context);
-    if (seen.has(entry.binding)) throw new Error(`${context}: duplicate binding ${entry.binding}`);
-    seen.add(entry.binding);
-    const kindCount = Number(!!entry.buffer) + Number(!!entry.sampler) + Number(!!entry.texture) + Number(!!entry.storageTexture) + Number(!!entry.externalTexture);
-    if (kindCount !== 1) throw new Error(`${context}: binding ${entry.binding} must define exactly one WebGPU resource layout`);
-    return {
-      ...entry,
-      buffer: entry.buffer ? { ...entry.buffer } : void 0,
-      sampler: entry.sampler ? { ...entry.sampler } : void 0,
-      texture: entry.texture ? { ...entry.texture } : void 0,
-      storageTexture: entry.storageTexture ? { ...entry.storageTexture } : void 0,
-      externalTexture: entry.externalTexture ? { ...entry.externalTexture } : void 0
-    };
-  });
-  return { label: descriptor.label, entries };
-};
-var resolveBuffer = (resource) => {
-  if (isGPUBuffer(resource)) return resource;
-  const buffer = resource.buffer;
-  if (!isGPUBuffer(buffer)) throw new Error("WebGPU binding resource: expected a GPUBuffer or WasmGPU buffer wrapper");
-  return buffer;
-};
-var normalizeBindingResource = (resource) => {
-  if (!resource || typeof resource !== "object") throw new Error("WebGPU binding resource: resource must be a WebGPU object or buffer binding");
-  if (isGPUBuffer(resource)) return { buffer: resource };
-  if ("buffer" in resource) {
-    const binding = resource;
-    if (binding.offset !== void 0 && (!Number.isInteger(binding.offset) || binding.offset < 0)) throw new Error(`WebGPU buffer binding: offset must be a non-negative integer (got ${binding.offset})`);
-    if (binding.size !== void 0 && (!Number.isInteger(binding.size) || binding.size <= 0)) throw new Error(`WebGPU buffer binding: size must be a positive integer (got ${binding.size})`);
-    return { buffer: resolveBuffer(binding.buffer), offset: binding.offset, size: binding.size };
-  }
-  return resource;
-};
-var normalizeBindGroupResources = (resources, context = "WebGPU bind group resources") => {
-  if (!resources || typeof resources !== "object") throw new Error(`${context}: resources must be a binding record or array`);
-  const seen = /* @__PURE__ */ new Set();
-  const entries = [];
-  const add = (binding, resource) => {
-    validateBinding(binding, context);
-    if (seen.has(binding)) throw new Error(`${context}: duplicate binding ${binding}`);
-    seen.add(binding);
-    entries.push({ binding, resource: normalizeBindingResource(resource) });
-  };
-  if (Array.isArray(resources)) for (const entry of resources) add(entry.binding, entry.resource);
-  else for (const key of Object.keys(resources)) {
-    const binding = Number(key);
-    if (!Number.isInteger(binding) || String(binding) !== key) throw new Error(`${context}: invalid binding key '${key}'`);
-    add(binding, resources[binding]);
-  }
-  return entries;
-};
-var validateResourcesForLayout = (layout, resources, context = "WebGPU bind group") => {
-  const normalizedLayout = normalizeBindGroupLayout(layout, `${context} layout`);
-  const entries = normalizeBindGroupResources(resources, `${context} resources`);
-  const expected = new Set(normalizedLayout.entries.map((entry) => entry.binding));
-  for (const entry of entries) if (!expected.delete(entry.binding)) throw new Error(`${context}: resource binding ${entry.binding} is not declared by the layout`);
-  if (expected.size > 0) throw new Error(`${context}: missing resources for bindings ${Array.from(expected).join(", ")}`);
-  return entries;
-};
-var webgpuInterop = Object.freeze({
-  storageBufferLayout,
-  uniformBufferLayout,
-  samplerLayout,
-  textureLayout,
-  bindGroupLayout: normalizeBindGroupLayout,
-  bindingResource: normalizeBindingResource,
-  bindGroupResources: normalizeBindGroupResources
-});
 
 // typescript/graphics/material.ts
 var normalizeTextureTransform = (descriptor) => {
@@ -7822,7 +11275,7 @@ var CustomMaterial = class extends Material {
 };
 
 // typescript/world/pointcloud.ts
-var UNIFORM_FLOAT_COUNT = 4 + SCALE_UNIFORM_FLOAT_COUNT + 4 + 8 * 4;
+var UNIFORM_FLOAT_COUNT = 4 + SCALE_UNIFORM_FLOAT_COUNT + 4;
 var UNIFORM_BYTE_SIZE = UNIFORM_FLOAT_COUNT * 4;
 var POINT_RECORD_FLOATS = 4;
 var POINT_RECORD_BYTES = POINT_RECORD_FLOATS * 4;
@@ -7857,7 +11310,6 @@ var PointCloud = class {
   _opacity = 1;
   _colorMode = "scalar";
   _colormap = "viridis";
-  _colormapStops = [[0.267, 487e-5, 0.32942, 1], [0.99325, 0.90616, 0.14394, 1]];
   _softness = 0.15;
   _scaleTransform;
   _CPUData = null;
@@ -7904,7 +11356,6 @@ var PointCloud = class {
     if (desc.sizeAttenuation !== void 0) this._sizeAttenuation = desc.sizeAttenuation;
     if (desc.opacity !== void 0) this._opacity = desc.opacity;
     if (desc.colormap !== void 0) this._colormap = desc.colormap;
-    if (desc.colormapStops !== void 0) this._colormapStops = normalizeColorStops(desc.colormapStops);
     if (desc.colorMode !== void 0) this._colorMode = desc.colorMode;
     else if (desc.colors || desc.colorsBuffer || desc.wasmColors) this._colorMode = "rgba";
     if (desc.softness !== void 0) this._softness = desc.softness;
@@ -8187,14 +11638,6 @@ var PointCloud = class {
     this.bindGroupKey = null;
     this.emitVisualChange("colormap");
   }
-  get colormapStops() {
-    return this._colormapStops;
-  }
-  set colormapStops(stops) {
-    this._colormapStops = normalizeColorStops(stops);
-    this._uniformDirty = true;
-    this.emitVisualChange("colormap");
-  }
   getColormapKey() {
     const c = this._colormap;
     return c instanceof Colormap ? `cm:${c.id}` : `cm:${c}`;
@@ -8202,7 +11645,6 @@ var PointCloud = class {
   getColormapForBinding() {
     const c = this._colormap;
     if (c instanceof Colormap) return c;
-    if (c === "custom") return Colormap.builtin("grayscale");
     return Colormap.builtin(c);
   }
   get softness() {
@@ -8347,11 +11789,11 @@ var PointCloud = class {
     if (!data) return null;
     if (!Number.isInteger(index) || index < 0 || index >= this._pointCount) return null;
     const o = index * 4;
-    const color = this._colorsCPU ? [this._colorsCPU[o + 0], this._colorsCPU[o + 1], this._colorsCPU[o + 2], this._colorsCPU[o + 3]] : null;
+    const color2 = this._colorsCPU ? [this._colorsCPU[o + 0], this._colorsCPU[o + 1], this._colorsCPU[o + 2], this._colorsCPU[o + 3]] : null;
     return {
       position: [data[o + 0], data[o + 1], data[o + 2]],
       scalar: data[o + 3],
-      color,
+      color: color2,
       packed: [data[o + 0], data[o + 1], data[o + 2], data[o + 3]]
     };
   }
@@ -8503,18 +11945,8 @@ var PointCloud = class {
     packScaleTransform(this._scaleTransform, out, 4);
     out[24] = clamp01(this._opacity);
     out[25] = clamp01(this._softness);
-    out[26] = typeof this._colormap === "string" && this._colormap === "custom" ? Math.min(8, Math.max(2, this._colormapStops.length)) : 0;
+    out[26] = 0;
     out[27] = colorModeId(this._colorMode);
-    const stops = this._colormapStops;
-    const nStops = Math.min(8, Math.max(2, stops.length));
-    for (let i = 0; i < 8; i++) {
-      const src = stops[Math.min(i, nStops - 1)];
-      const o = 28 + i * 4;
-      out[o + 0] = src[0];
-      out[o + 1] = src[1];
-      out[o + 2] = src[2];
-      out[o + 3] = src[3];
-    }
     return out;
   }
   get dirtyUniforms() {
@@ -8566,7 +11998,7 @@ var PointCloud = class {
 };
 
 // typescript/world/glyphfield.ts
-var UNIFORM_FLOAT_COUNT2 = 5 * 4 + 4 + 4 + 8 * 4;
+var UNIFORM_FLOAT_COUNT2 = 5 * 4 + 4 + 4;
 var UNIFORM_BYTE_SIZE2 = UNIFORM_FLOAT_COUNT2 * 4;
 var GLYPH_RECORD_FLOATS = 4;
 var GLYPH_RECORD_BYTES = GLYPH_RECORD_FLOATS * 4;
@@ -8821,7 +12253,6 @@ var GlyphField = class {
   _uniformDirty = true;
   _colorMode = "rgba";
   _colormap = "viridis";
-  _colormapStops = [[0.267, 487e-5, 0.32942, 1], [0.99325, 0.90616, 0.14394, 1]];
   _scaleTransform = normalizeGlyphScaleTransform({});
   _scaleRevision = 0;
   _visualChangeListeners = /* @__PURE__ */ new Set();
@@ -8863,7 +12294,6 @@ var GlyphField = class {
     if (desc.depthTest !== void 0) this.depthTest = !!desc.depthTest;
     if (desc.colorMode !== void 0) this._colorMode = desc.colorMode;
     if (desc.colormap !== void 0) this._colormap = desc.colormap;
-    if (desc.colormapStops !== void 0) this._colormapStops = normalizeColorStops(desc.colormapStops);
     if (desc.opacity !== void 0) this._opacity = desc.opacity;
     if (desc.lit !== void 0) this._lit = !!desc.lit;
     if (desc.solidColor !== void 0) this._solidColor = [desc.solidColor[0], desc.solidColor[1], desc.solidColor[2], desc.solidColor[3]];
@@ -9403,14 +12833,6 @@ var GlyphField = class {
     this.bindGroupKey = null;
     this.emitVisualChange("colormap");
   }
-  get colormapStops() {
-    return this._colormapStops;
-  }
-  set colormapStops(v) {
-    this._colormapStops = normalizeColorStops(v);
-    this._uniformDirty = true;
-    this.emitVisualChange("colormap");
-  }
   getColormapKey() {
     const c = this._colormap;
     return c instanceof Colormap ? `cm:${c.id}` : `cm:${c}`;
@@ -9418,7 +12840,6 @@ var GlyphField = class {
   getColormapForBinding() {
     const c = this._colormap;
     if (c instanceof Colormap) return c;
-    if (c === "custom") return Colormap.builtin("grayscale");
     return Colormap.builtin(c);
   }
   get opacity() {
@@ -9850,23 +13271,13 @@ var GlyphField = class {
     out.fill(0);
     packScaleTransform(this._scaleTransform, out, 0);
     out[20] = clamp01(this._opacity);
-    out[21] = typeof this._colormap === "string" && this._colormap === "custom" ? Math.min(8, Math.max(2, this._colormapStops.length)) : 0;
+    out[21] = 0;
     out[22] = colorModeId2(this._colorMode);
     out[23] = this._lit ? 1 : 0;
     out[24] = this._solidColor[0];
     out[25] = this._solidColor[1];
     out[26] = this._solidColor[2];
     out[27] = this._solidColor[3];
-    const stops = this._colormapStops;
-    const nStops = Math.min(8, Math.max(2, stops.length));
-    for (let i = 0; i < 8; i++) {
-      const src = stops[Math.min(i, nStops - 1)];
-      const o = 28 + i * 4;
-      out[o + 0] = src[0];
-      out[o + 1] = src[1];
-      out[o + 2] = src[2];
-      out[o + 3] = src[3];
-    }
     return out;
   }
   get dirtyUniforms() {
@@ -9937,7 +13348,7 @@ var GlyphField = class {
 };
 
 // typescript/world/nodelink.ts
-var UNIFORM_FLOAT_COUNT3 = 128;
+var UNIFORM_FLOAT_COUNT3 = 64;
 var UNIFORM_BYTE_SIZE3 = UNIFORM_FLOAT_COUNT3 * 4;
 var NODELINK_VEC4_FLOATS = 4;
 var NODELINK_U32_EDGE_COMPONENTS = 2;
@@ -10067,8 +13478,6 @@ var NodeLink = class {
   _edgeScaleRevision = 0;
   _nodeColormap = "viridis";
   _edgeColormap = "viridis";
-  _nodeColormapStops = [[0.267, 487e-5, 0.32942, 1], [0.99325, 0.90616, 0.14394, 1]];
-  _edgeColormapStops = [[0.267, 487e-5, 0.32942, 1], [0.99325, 0.90616, 0.14394, 1]];
   _nodeSolidColor = [1, 1, 1, 1];
   _edgeSolidColor = [0.8, 0.8, 0.8, 1];
   _nodeSize = 1;
@@ -10104,8 +13513,6 @@ var NodeLink = class {
     if (desc.edgeColorMode !== void 0) this._edgeColorMode = desc.edgeColorMode;
     if (desc.nodeColormap !== void 0) this._nodeColormap = desc.nodeColormap;
     if (desc.edgeColormap !== void 0) this._edgeColormap = desc.edgeColormap;
-    if (desc.nodeColormapStops !== void 0) this._nodeColormapStops = normalizeColorStops(desc.nodeColormapStops);
-    if (desc.edgeColormapStops !== void 0) this._edgeColormapStops = normalizeColorStops(desc.edgeColormapStops);
     if (desc.nodeSolidColor !== void 0) this._nodeSolidColor = [desc.nodeSolidColor[0], desc.nodeSolidColor[1], desc.nodeSolidColor[2], desc.nodeSolidColor[3]];
     if (desc.edgeSolidColor !== void 0) this._edgeSolidColor = [desc.edgeSolidColor[0], desc.edgeSolidColor[1], desc.edgeSolidColor[2], desc.edgeSolidColor[3]];
     if (desc.nodeSize !== void 0) this._nodeSize = Math.max(0, desc.nodeSize);
@@ -10829,22 +14236,6 @@ var NodeLink = class {
     this.bindGroupKey = null;
     this.emitVisualChange("colormap");
   }
-  get nodeColormapStops() {
-    return this._nodeColormapStops;
-  }
-  set nodeColormapStops(v) {
-    this._nodeColormapStops = normalizeColorStops(v);
-    this._uniformDirty = true;
-    this.emitVisualChange("colormap");
-  }
-  get edgeColormapStops() {
-    return this._edgeColormapStops;
-  }
-  set edgeColormapStops(v) {
-    this._edgeColormapStops = normalizeColorStops(v);
-    this._uniformDirty = true;
-    this.emitVisualChange("colormap");
-  }
   get nodeSolidColor() {
     return [this._nodeSolidColor[0], this._nodeSolidColor[1], this._nodeSolidColor[2], this._nodeSolidColor[3]];
   }
@@ -11312,8 +14703,8 @@ var NodeLink = class {
     if (!p || index < 0 || index >= this._nodeCount) return null;
     const o = index * 4;
     const scalar = this._nodeScalarsCPU ? this._nodeScalarsCPU[index] : null;
-    const color = this._nodeColorsCPU ? [this._nodeColorsCPU[o + 0], this._nodeColorsCPU[o + 1], this._nodeColorsCPU[o + 2], this._nodeColorsCPU[o + 3]] : null;
-    return { position: [p[o + 0], p[o + 1], p[o + 2]], scalar, color };
+    const color2 = this._nodeColorsCPU ? [this._nodeColorsCPU[o + 0], this._nodeColorsCPU[o + 1], this._nodeColorsCPU[o + 2], this._nodeColorsCPU[o + 3]] : null;
+    return { position: [p[o + 0], p[o + 1], p[o + 2]], scalar, color: color2 };
   }
   getEdgeRecord(index) {
     const edges = this._edgesCPU;
@@ -11322,7 +14713,7 @@ var NodeLink = class {
     const src = edges[ei + 0] | 0;
     const dst = edges[ei + 1] | 0;
     const scalar = this._edgeScalarsCPU ? this._edgeScalarsCPU[index] : null;
-    const color = this._edgeColorsCPU ? [this._edgeColorsCPU[index * 4 + 0], this._edgeColorsCPU[index * 4 + 1], this._edgeColorsCPU[index * 4 + 2], this._edgeColorsCPU[index * 4 + 3]] : null;
+    const color2 = this._edgeColorsCPU ? [this._edgeColorsCPU[index * 4 + 0], this._edgeColorsCPU[index * 4 + 1], this._edgeColorsCPU[index * 4 + 2], this._edgeColorsCPU[index * 4 + 3]] : null;
     let srcPosition = null;
     let dstPosition = null;
     if (this._nodePositionsCPU && src < this._nodeCount && dst < this._nodeCount) {
@@ -11331,7 +14722,7 @@ var NodeLink = class {
       srcPosition = [this._nodePositionsCPU[so + 0], this._nodePositionsCPU[so + 1], this._nodePositionsCPU[so + 2]];
       dstPosition = [this._nodePositionsCPU[doff + 0], this._nodePositionsCPU[doff + 1], this._nodePositionsCPU[doff + 2]];
     }
-    return { src, dst, scalar, color, srcPosition, dstPosition };
+    return { src, dst, scalar, color: color2, srcPosition, dstPosition };
   }
   computeBoundsFromCPUData() {
     if (!this._nodePositionsCPU || this._nodeCount <= 0) return;
@@ -11704,12 +15095,12 @@ var NodeLink = class {
     out[3] = this._lit ? 1 : 0;
     packScaleTransform(this._nodeScaleTransform, out, 4);
     out[24] = colorModeId3(this._nodeColorMode);
-    out[25] = typeof this._nodeColormap === "string" && this._nodeColormap === "custom" ? Math.min(8, Math.max(2, this._nodeColormapStops.length)) : 0;
+    out[25] = 0;
     out[26] = nodeGeometryModeId(this._nodeGeometryMode);
     out[27] = this.nodeRadiiBuffer ? 1 : 0;
     packScaleTransform(this._edgeScaleTransform, out, 28);
     out[48] = colorModeId3(this._edgeColorMode);
-    out[49] = typeof this._edgeColormap === "string" && this._edgeColormap === "custom" ? Math.min(8, Math.max(2, this._edgeColormapStops.length)) : 0;
+    out[49] = 0;
     out[50] = edgeGeometryModeId(this._edgeGeometryMode);
     out[52] = this._nodeSolidColor[0];
     out[53] = this._nodeSolidColor[1];
@@ -11722,24 +15113,6 @@ var NodeLink = class {
     out[60] = this._minPointSize;
     out[61] = this._maxPointSize;
     out[62] = this._pointSizeAttenuation;
-    const nodeStops = this._nodeColormapStops;
-    for (let i = 0; i < 8; i++) {
-      const s = nodeStops[Math.min(i, Math.max(1, nodeStops.length - 1))];
-      const o = 64 + i * 4;
-      out[o + 0] = s[0];
-      out[o + 1] = s[1];
-      out[o + 2] = s[2];
-      out[o + 3] = s[3];
-    }
-    const edgeStops = this._edgeColormapStops;
-    for (let i = 0; i < 8; i++) {
-      const s = edgeStops[Math.min(i, Math.max(1, edgeStops.length - 1))];
-      const o = 96 + i * 4;
-      out[o + 0] = s[0];
-      out[o + 1] = s[1];
-      out[o + 2] = s[2];
-      out[o + 3] = s[3];
-    }
     return out;
   }
   get dirtyUniforms() {
@@ -11759,12 +15132,12 @@ var NodeLink = class {
   getNodeColormapForBinding() {
     const c = this._nodeColormap;
     if (c instanceof Colormap) return c;
-    return c === "custom" ? Colormap.builtin("grayscale") : Colormap.builtin(c);
+    return Colormap.builtin(c);
   }
   getEdgeColormapForBinding() {
     const c = this._edgeColormap;
     if (c instanceof Colormap) return c;
-    return c === "custom" ? Colormap.builtin("grayscale") : Colormap.builtin(c);
+    return Colormap.builtin(c);
   }
   destroyOwnedBuffer(buffer, owned) {
     if (!buffer || !owned) return;
@@ -12040,7 +15413,7 @@ var SplatField = class {
   _shDegree = 0;
   _usesSphericalHarmonics = false;
   _sortRevision = 0;
-  _sortCacheable = true;
+  _externalBufferMode = "none";
   constructor(desc = {}) {
     if (desc.name !== void 0) this.name = desc.name;
     if (desc.visible !== void 0) this.visible = !!desc.visible;
@@ -12152,6 +15525,7 @@ var SplatField = class {
     this._shDegree = 0;
     this._uniformDirty = true;
     this._dataDirty = false;
+    this._externalBufferMode = "none";
     this.bindGroupKey = null;
   }
   enterWasmSourceFamily() {
@@ -12438,7 +15812,7 @@ var SplatField = class {
     assert(this.hasExternalWasmSources(), `SplatField: ${method} cannot replace a non-wasm source family by itself; use setWasmPackedData() with wasmCenterOpacity, wasmRotation, and wasmScale for initial wasm source-family replacement.`);
   }
   setCPUData(desc) {
-    this._sortCacheable = true;
+    this._externalBufferMode = "none";
     this._sortRevision++;
     this.clearAllWasmState(true);
     const positions = desc.positions ?? null;
@@ -12522,7 +15896,6 @@ var SplatField = class {
     if (this._boundsSource === "none" && count > 0) this.computeBoundsFromCPUData();
   }
   setExternalData(desc) {
-    this._sortCacheable = false;
     this._sortRevision++;
     this.clearAllWasmState(true);
     assert(!!desc.centerOpacityBuffer && !!desc.rotationBuffer && !!desc.scaleBuffer, "SplatField: centerOpacityBuffer, rotationBuffer, and scaleBuffer are required when using external buffers.");
@@ -12556,11 +15929,31 @@ var SplatField = class {
     this._usesSphericalHarmonics = !!shBuffer;
     this._dataDirty = !colorBuffer && splatCount > 0;
     this._uniformDirty = true;
+    this._externalBufferMode = colorBuffer ? "colors" : "white";
     this.bindGroupKey = null;
     this.clearComputedBoundsIfNeeded();
   }
   get splatCount() {
     return this._splatCount;
+  }
+  set splatCount(value) {
+    assert(Number.isInteger(value) && value >= 0, "SplatField: splatCount must be an integer >= 0.");
+    assert(this._externalBufferMode !== "none", "SplatField: splatCount can only be assigned when the field uses caller-supplied GPU buffers.");
+    if (value === this._splatCount) return;
+    validateExternalPackedBufferSize(this.centerOpacityBuffer, value, "centerOpacityBuffer");
+    validateExternalPackedBufferSize(this.rotationBuffer, value, "rotationBuffer");
+    validateExternalPackedBufferSize(this.scaleBuffer, value, "scaleBuffer");
+    if (this._externalBufferMode === "colors") validateExternalPackedBufferSize(this.colorBuffer, value, "colorBuffer");
+    if (this.shBuffer) validateExternalSHBufferSize(this.shBuffer, value, this._shDegree);
+    const whiteCapacity = this.colorBuffer ? this.colorBuffer.size / SPLAT_VEC4_BYTES : (this._colorCPU?.length ?? 0) / SPLAT_VEC4_FLOATS;
+    if (this._externalBufferMode === "white" && value > whiteCapacity) {
+      this.replaceColorBuffer(null, false);
+      this._colorCPU = makeWhiteColorData(value);
+      this._dataDirty = true;
+      this.bindGroupKey = null;
+    }
+    this._splatCount = value;
+    this._sortRevision++;
   }
   get colorSpace() {
     return this._colorSpace;
@@ -12656,7 +16049,6 @@ var SplatField = class {
     else this._centerOpacityCPU = null;
     this.updateWasmBounds(options);
     this._wasmCenterOpacityDirty = true;
-    this._sortCacheable = true;
     this._sortRevision++;
     this.assertWasmCoreSourcesAvailable("refreshWasmCenterOpacity");
   }
@@ -12743,6 +16135,10 @@ var SplatField = class {
     this.clearAllWasmState(true);
     this._dataDirty = false;
   }
+  markDataDirty() {
+    assert(this._externalBufferMode !== "none", "SplatField: markDataDirty() requires caller-supplied GPU buffers; use refreshFromWasm() for WebAssembly sources.");
+    this._sortRevision++;
+  }
   getSplatRecord(index) {
     if (!Number.isInteger(index) || index < 0 || index >= this._splatCount) return null;
     const centerOpacity = this._centerOpacityCPU;
@@ -12751,14 +16147,14 @@ var SplatField = class {
     if (!centerOpacity || !rotation || !scale) return null;
     const base = index * 4;
     const packed = [centerOpacity[base + 0], centerOpacity[base + 1], centerOpacity[base + 2], centerOpacity[base + 3]];
-    const color = this._colorCPU ? [this._colorCPU[base + 0], this._colorCPU[base + 1], this._colorCPU[base + 2], this._colorCPU[base + 3]] : null;
+    const color2 = this._colorCPU ? [this._colorCPU[base + 0], this._colorCPU[base + 1], this._colorCPU[base + 2], this._colorCPU[base + 3]] : null;
     const sphericalHarmonics = this.getSphericalHarmonicsRecord(index);
     return {
       position: [packed[0], packed[1], packed[2]],
       rotation: [rotation[base + 0], rotation[base + 1], rotation[base + 2], rotation[base + 3]],
       scale: [scale[base + 0], scale[base + 1], scale[base + 2]],
       opacity: packed[3],
-      color,
+      color: color2,
       sphericalHarmonicsDegree: sphericalHarmonics ? this._shDegree : null,
       sphericalHarmonics,
       packed
@@ -13023,17 +16419,17 @@ var SplatField = class {
     const centerOpacity = uploadBuffer(this.centerOpacityBuffer, this._centerOpacityCPU, "SplatField.centerOpacity");
     const rotation = uploadBuffer(this.rotationBuffer, this._rotationCPU, "SplatField.rotation");
     const scale = uploadBuffer(this.scaleBuffer, this._scaleCPU, "SplatField.scale");
-    const color = uploadBuffer(this.colorBuffer, this._colorCPU, "SplatField.color");
+    const color2 = uploadBuffer(this.colorBuffer, this._colorCPU, "SplatField.color");
     const sh = uploadBuffer(this.shBuffer, this._shCPU, "SplatField.sh");
     this.centerOpacityBuffer = centerOpacity.buffer;
     this.rotationBuffer = rotation.buffer;
     this.scaleBuffer = scale.buffer;
-    this.colorBuffer = color.buffer;
+    this.colorBuffer = color2.buffer;
     this.shBuffer = sh.buffer;
     if (centerOpacity.created && this.centerOpacityBuffer) this._centerOpacityOwned = true;
     if (rotation.created && this.rotationBuffer) this._rotationOwned = true;
     if (scale.created && this.scaleBuffer) this._scaleOwned = true;
-    if (color.created && this.colorBuffer) this._colorOwned = true;
+    if (color2.created && this.colorBuffer) this._colorOwned = true;
     if (sh.created && this.shBuffer) this._shOwned = true;
     if (!this._keepCPUData) this.dropCPUData();
     this._dataDirty = false;
@@ -13055,9 +16451,6 @@ var SplatField = class {
   }
   get sortRevision() {
     return this._sortRevision;
-  }
-  get sortCacheable() {
-    return this._sortCacheable;
   }
   markUniformsClean() {
     this._uniformDirty = false;
@@ -13116,6 +16509,7 @@ var SplatField = class {
     this._externalColorBufferSrgb = false;
     this._usesSphericalHarmonics = false;
     this._shDegree = 0;
+    this._externalBufferMode = "none";
     this.transform.dispose();
   }
 };
@@ -14099,43 +17493,43 @@ var RenderEffects = class {
 };
 
 // wgsl/world/pointcloud.wgsl
-var pointcloud_default = "struct PointData { position: vec3<f32>, scalar: f32, } struct PointCloudUniforms { size_params: vec4<f32>, scale_source: vec4<f32>, scale_domain: vec4<f32>, scale_clamp: vec4<f32>, scale_params: vec4<f32>, scale_flags: vec4<f32>, visual: vec4<f32>, colors: array<vec4<f32>, 8>, } struct VertexOutput { @builtin(position) position: vec4<f32>, @location(0) col: vec4<f32>, @location(1) point_coord: vec2<f32>, } struct CameraUniforms { view_proj: mat4x4<f32>, position: vec3<f32>, _pad0: f32, } struct ModelUniforms { model: mat4x4<f32>, normal: mat4x4<f32>, } @group(0) @binding(0) var<uniform> camera: CameraUniforms; @group(0) @binding(1) var<uniform> model: ModelUniforms; @group(1) @binding(0) var<storage, read> points: array<PointData>; @group(1) @binding(1) var<uniform> pc: PointCloudUniforms; @group(1) @binding(2) var colormap_sampler: sampler; @group(1) @binding(3) var colormap_tex: texture_1d<f32>; @group(1) @binding(4) var<storage, read> point_colors: array<vec4<f32>>; fn scale_is_nan(v: f32) -> bool { let u = bitcast<u32>(v); return (u & 0x7F800000u) == 0x7F800000u && (u & 0x007FFFFFu) != 0u; } fn scale_is_inf(v: f32) -> bool { let u = bitcast<u32>(v); return (u & 0x7F800000u) == 0x7F800000u && (u & 0x007FFFFFu) == 0u; } fn scale_is_finite(v: f32) -> bool { return !scale_is_nan(v) && !scale_is_inf(v); } fn scale_clamp01(x: f32) -> f32 { return clamp(x, 0.0, 1.0); } fn scale_log_base(x: f32, base: f32) -> f32 { let b = max(base, 1.000001); return log(x) / log(b); } fn scale_apply_mode(x: f32, mode_id: u32, linthresh: f32, base: f32) -> f32 { if (mode_id == 0u) { return x; } if (mode_id == 1u) { return scale_log_base(max(x, 1e-20), base); } let lt = max(linthresh, 1e-20); let s = select(-1.0, 1.0, x >= 0.0); let y = scale_log_base(1.0 + abs(x) / lt, base); return s * y; } fn scale_select_value( v: vec4<f32>, component_count_in: u32, component_index_in: u32, value_mode: u32, ) -> f32 { let component_count = max(1u, min(4u, component_count_in)); let component_index = min(3u, component_index_in); if (value_mode == 1u) { if (component_count == 1u) { return abs(v.x); } if (component_count == 2u) { return length(v.xy); } if (component_count == 3u) { return length(v.xyz); } return length(v); } if (component_index == 0u) { return v.x; } if (component_index == 1u) { return v.y; } if (component_index == 2u) { return v.z; } return v.w; } fn scale_apply_transform( raw_value: f32, domain: vec4<f32>, clamp_config: vec4<f32>, params: vec4<f32>, flags: vec4<f32>, ) -> f32 { if (!scale_is_finite(raw_value)) { return 0.0; } var v = raw_value; let clamp_mode = u32(domain.w + 0.5); let clamp_min = clamp_config.x; let clamp_max = clamp_config.y; if (clamp_mode != 0u && clamp_max > clamp_min) { v = clamp(v, clamp_min, clamp_max); } var d0 = domain.x; var d1 = domain.y; if (d1 <= d0 && clamp_max > clamp_min) { d0 = clamp_min; d1 = clamp_max; } let mode_id = u32(params.x + 0.5); let base = params.y; let linthresh = params.z; let gamma = max(params.w, 1e-6); let a = scale_apply_mode(d0, mode_id, linthresh, base); let b = scale_apply_mode(d1, mode_id, linthresh, base); let x = scale_apply_mode(v, mode_id, linthresh, base); let denom = max(1e-20, b - a); var t = scale_clamp01((x - a) / denom); t = pow(t, gamma); if (flags.x > 0.5) { t = 1.0 - t; } return scale_clamp01(t); } fn srgb_from_linear(linear: vec3<f32>) -> vec3<f32> { let a = 0.055; let lo = 12.92 * linear; let hi = (1.0 + a) * pow(linear, vec3<f32>(1.0 / 2.4)) - vec3<f32>(a); let use_hi = linear > vec3<f32>(0.0031308); return select(lo, hi, use_hi); } fn sample_custom_stops(t: f32, stop_count: u32) -> vec4<f32> { let n = min(stop_count, 8u); let x = scale_clamp01(t) * f32(n - 1u); let i = u32(floor(x)); let f = x - f32(i); if (i >= n - 1u) { return pc.colors[n - 1u]; } return pc.colors[i] + f * (pc.colors[i + 1u] - pc.colors[i]); } fn colormap(t_in: f32) -> vec4<f32> { let t = scale_clamp01(t_in); let stop_count = u32(pc.visual.z + 0.5); if (stop_count >= 2u) { return sample_custom_stops(t, stop_count); } return textureSampleLevel(colormap_tex, colormap_sampler, t, 0.0); } fn vec4_component(v: vec4<f32>, idx: u32) -> f32 { if (idx == 0u) { return v.x; } if (idx == 1u) { return v.y; } if (idx == 2u) { return v.z; } return v.w; } fn shifted_value_vector(v: vec4<f32>, offset_floats: f32) -> vec4<f32> { let o = min(3u, u32(offset_floats + 0.5)); let i0 = min(3u, o + 0u); let i1 = min(3u, o + 1u); let i2 = min(3u, o + 2u); let i3 = min(3u, o + 3u); return vec4<f32>( vec4_component(v, i0), vec4_component(v, i1), vec4_component(v, i2), vec4_component(v, i3), ); } @vertex fn vs_main( @builtin(vertex_index) vertex_index: u32, @builtin(instance_index) instance_index: u32, ) -> VertexOutput { let p = points[instance_index]; let world_pos = model.model * vec4<f32>(p.position, 1.0); let clip = camera.view_proj * world_pos; let base_size = pc.size_params.x; let min_size = pc.size_params.y; let max_size = pc.size_params.z; let atten = pc.size_params.w; var size_px = base_size; if (atten > 0.0) { let dist = distance(camera.position, world_pos.xyz); size_px = base_size * (atten / max(dist, 1e-6)); } size_px = clamp(size_px, min_size, max_size); let uv = vec2<f32>( f32((vertex_index + 2u) / 3u % 2u), f32((vertex_index + 1u) / 3u % 2u), ); let row0 = vec3<f32>(camera.view_proj[0][0], camera.view_proj[1][0], camera.view_proj[2][0]); let row1 = vec3<f32>(camera.view_proj[0][1], camera.view_proj[1][1], camera.view_proj[2][1]); let aspect = length(row1) / max(length(row0), 1e-6); let ndc_size = (size_px * 2.0) / max(camera._pad0, 1.0); let offset_x = (uv.x - 0.5) * ndc_size / aspect * clip.w; let offset_y = -(uv.y - 0.5) * ndc_size * clip.w; let color_mode = u32(pc.visual.w + 0.5); var c: vec4<f32>; if (color_mode == 0u) { c = point_colors[instance_index]; } else { let raw_vec = shifted_value_vector(vec4<f32>(p.position, p.scalar), pc.scale_domain.z); let component_count = u32(pc.scale_source.x + 0.5); let component_index = u32(pc.scale_source.y + 0.5); let value_mode = u32(pc.scale_source.z + 0.5); let raw_value = scale_select_value(raw_vec, component_count, component_index, value_mode); let finite_raw = scale_is_finite(raw_value); var t = scale_apply_transform( raw_value, vec4<f32>(pc.scale_domain.x, pc.scale_domain.y, 0.0, pc.scale_domain.w), pc.scale_clamp, pc.scale_params, pc.scale_flags, ); c = colormap(t); if (!finite_raw) { c = vec4<f32>(0.0, 0.0, 0.0, 0.0); } } let alpha = scale_clamp01(c.a) * scale_clamp01(pc.visual.x); var out: VertexOutput; out.position = clip + vec4<f32>(offset_x, offset_y, 0.0, 0.0); out.point_coord = uv * 2.0 - vec2<f32>(1.0, 1.0); out.col = vec4<f32>(srgb_from_linear(max(c.rgb, vec3<f32>(0.0))), alpha); return out; } @fragment fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> { let uv = in.point_coord; let r2 = dot(uv, uv); if (r2 > 1.0) { discard; } let falloff = (1.0 - r2); let alpha = falloff * falloff; return vec4<f32>(in.col.rgb, in.col.a * alpha); }";
+var pointcloud_default = "struct PointData { position: vec3<f32>, scalar: f32, } struct PointCloudUniforms { size_params: vec4<f32>, scale_source: vec4<f32>, scale_domain: vec4<f32>, scale_clamp: vec4<f32>, scale_params: vec4<f32>, scale_flags: vec4<f32>, visual: vec4<f32>, } struct VertexOutput { @builtin(position) position: vec4<f32>, @location(0) col: vec4<f32>, @location(1) point_coord: vec2<f32>, } struct CameraUniforms { view_proj: mat4x4<f32>, position: vec3<f32>, _pad0: f32, } struct ModelUniforms { model: mat4x4<f32>, normal: mat4x4<f32>, } @group(0) @binding(0) var<uniform> camera: CameraUniforms; @group(0) @binding(1) var<uniform> model: ModelUniforms; @group(1) @binding(0) var<storage, read> points: array<PointData>; @group(1) @binding(1) var<uniform> pc: PointCloudUniforms; @group(1) @binding(2) var colormap_sampler: sampler; @group(1) @binding(3) var colormap_tex: texture_1d<f32>; @group(1) @binding(4) var<storage, read> point_colors: array<vec4<f32>>; fn scale_is_nan(v: f32) -> bool { let u = bitcast<u32>(v); return (u & 0x7F800000u) == 0x7F800000u && (u & 0x007FFFFFu) != 0u; } fn scale_is_inf(v: f32) -> bool { let u = bitcast<u32>(v); return (u & 0x7F800000u) == 0x7F800000u && (u & 0x007FFFFFu) == 0u; } fn scale_is_finite(v: f32) -> bool { return !scale_is_nan(v) && !scale_is_inf(v); } fn scale_clamp01(x: f32) -> f32 { return clamp(x, 0.0, 1.0); } fn scale_log_base(x: f32, base: f32) -> f32 { let b = max(base, 1.000001); return log(x) / log(b); } fn scale_apply_mode(x: f32, mode_id: u32, linthresh: f32, base: f32) -> f32 { if (mode_id == 0u) { return x; } if (mode_id == 1u) { return scale_log_base(max(x, 1e-20), base); } let lt = max(linthresh, 1e-20); let s = select(-1.0, 1.0, x >= 0.0); let y = scale_log_base(1.0 + abs(x) / lt, base); return s * y; } fn scale_select_value( v: vec4<f32>, component_count_in: u32, component_index_in: u32, value_mode: u32, ) -> f32 { let component_count = max(1u, min(4u, component_count_in)); let component_index = min(3u, component_index_in); if (value_mode == 1u) { if (component_count == 1u) { return abs(v.x); } if (component_count == 2u) { return length(v.xy); } if (component_count == 3u) { return length(v.xyz); } return length(v); } if (component_index == 0u) { return v.x; } if (component_index == 1u) { return v.y; } if (component_index == 2u) { return v.z; } return v.w; } fn scale_apply_transform( raw_value: f32, domain: vec4<f32>, clamp_config: vec4<f32>, params: vec4<f32>, flags: vec4<f32>, ) -> f32 { if (!scale_is_finite(raw_value)) { return 0.0; } var v = raw_value; let clamp_mode = u32(domain.w + 0.5); let clamp_min = clamp_config.x; let clamp_max = clamp_config.y; if (clamp_mode != 0u && clamp_max > clamp_min) { v = clamp(v, clamp_min, clamp_max); } var d0 = domain.x; var d1 = domain.y; if (d1 <= d0 && clamp_max > clamp_min) { d0 = clamp_min; d1 = clamp_max; } let mode_id = u32(params.x + 0.5); let base = params.y; let linthresh = params.z; let gamma = max(params.w, 1e-6); let a = scale_apply_mode(d0, mode_id, linthresh, base); let b = scale_apply_mode(d1, mode_id, linthresh, base); let x = scale_apply_mode(v, mode_id, linthresh, base); let denom = max(1e-20, b - a); var t = scale_clamp01((x - a) / denom); t = pow(t, gamma); if (flags.x > 0.5) { t = 1.0 - t; } return scale_clamp01(t); } fn srgb_from_linear(linear: vec3<f32>) -> vec3<f32> { let a = 0.055; let lo = 12.92 * linear; let hi = (1.0 + a) * pow(linear, vec3<f32>(1.0 / 2.4)) - vec3<f32>(a); let use_hi = linear > vec3<f32>(0.0031308); return select(lo, hi, use_hi); } fn colormap(t_in: f32) -> vec4<f32> { let t = scale_clamp01(t_in); return textureSampleLevel(colormap_tex, colormap_sampler, t, 0.0); } fn vec4_component(v: vec4<f32>, idx: u32) -> f32 { if (idx == 0u) { return v.x; } if (idx == 1u) { return v.y; } if (idx == 2u) { return v.z; } return v.w; } fn shifted_value_vector(v: vec4<f32>, offset_floats: f32) -> vec4<f32> { let o = min(3u, u32(offset_floats + 0.5)); let i0 = min(3u, o + 0u); let i1 = min(3u, o + 1u); let i2 = min(3u, o + 2u); let i3 = min(3u, o + 3u); return vec4<f32>( vec4_component(v, i0), vec4_component(v, i1), vec4_component(v, i2), vec4_component(v, i3), ); } @vertex fn vs_main( @builtin(vertex_index) vertex_index: u32, @builtin(instance_index) instance_index: u32, ) -> VertexOutput { let p = points[instance_index]; let world_pos = model.model * vec4<f32>(p.position, 1.0); let clip = camera.view_proj * world_pos; let base_size = pc.size_params.x; let min_size = pc.size_params.y; let max_size = pc.size_params.z; let atten = pc.size_params.w; var size_px = base_size; if (atten > 0.0) { let dist = distance(camera.position, world_pos.xyz); size_px = base_size * (atten / max(dist, 1e-6)); } size_px = clamp(size_px, min_size, max_size); let uv = vec2<f32>( f32((vertex_index + 2u) / 3u % 2u), f32((vertex_index + 1u) / 3u % 2u), ); let row0 = vec3<f32>(camera.view_proj[0][0], camera.view_proj[1][0], camera.view_proj[2][0]); let row1 = vec3<f32>(camera.view_proj[0][1], camera.view_proj[1][1], camera.view_proj[2][1]); let aspect = length(row1) / max(length(row0), 1e-6); let ndc_size = (size_px * 2.0) / max(camera._pad0, 1.0); let offset_x = (uv.x - 0.5) * ndc_size / aspect * clip.w; let offset_y = -(uv.y - 0.5) * ndc_size * clip.w; let color_mode = u32(pc.visual.w + 0.5); var c: vec4<f32>; if (color_mode == 0u) { c = point_colors[instance_index]; } else { let raw_vec = shifted_value_vector(vec4<f32>(p.position, p.scalar), pc.scale_domain.z); let component_count = u32(pc.scale_source.x + 0.5); let component_index = u32(pc.scale_source.y + 0.5); let value_mode = u32(pc.scale_source.z + 0.5); let raw_value = scale_select_value(raw_vec, component_count, component_index, value_mode); let finite_raw = scale_is_finite(raw_value); var t = scale_apply_transform( raw_value, vec4<f32>(pc.scale_domain.x, pc.scale_domain.y, 0.0, pc.scale_domain.w), pc.scale_clamp, pc.scale_params, pc.scale_flags, ); c = colormap(t); if (!finite_raw) { c = vec4<f32>(0.0, 0.0, 0.0, 0.0); } } let alpha = scale_clamp01(c.a) * scale_clamp01(pc.visual.x); var out: VertexOutput; out.position = clip + vec4<f32>(offset_x, offset_y, 0.0, 0.0); out.point_coord = uv * 2.0 - vec2<f32>(1.0, 1.0); out.col = vec4<f32>(srgb_from_linear(max(c.rgb, vec3<f32>(0.0))), alpha); return out; } @fragment fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> { let uv = in.point_coord; let r2 = dot(uv, uv); if (r2 > 1.0) { discard; } let falloff = (1.0 - r2); let alpha = falloff * falloff; return vec4<f32>(in.col.rgb, in.col.a * alpha); }";
 
 // wgsl/world/glyphfield.wgsl
-var glyphfield_default = "struct GlyphFieldUniforms { scale_source: vec4<f32>, scale_domain: vec4<f32>, scale_clamp: vec4<f32>, scale_params: vec4<f32>, scale_flags: vec4<f32>, visual: vec4<f32>, solid_color: vec4<f32>, colors: array<vec4<f32>, 8>, } struct VertexInput { @location(0) position: vec3<f32>, @location(1) normal: vec3<f32>, } struct VertexOutput { @builtin(position) position: vec4<f32>, @location(0) world_pos: vec3<f32>, @location(1) normal: vec3<f32>, @location(2) @interpolate(flat) attrib: vec4<f32>, } struct CameraUniforms { view_proj: mat4x4<f32>, position: vec3<f32>, _pad0: f32, } struct ModelUniforms { model: mat4x4<f32>, normal: mat4x4<f32>, } struct Light { position: vec4<f32>, color: vec4<f32>, params: vec4<f32>, } struct LightingUniforms { ambient: vec4<f32>, light_count: u32, _pad0: u32, _pad1: u32, _pad2: u32, lights: array<Light, 8>, } @group(0) @binding(0) var<uniform> camera: CameraUniforms; @group(0) @binding(1) var<uniform> model: ModelUniforms; @group(0) @binding(2) var<uniform> lighting: LightingUniforms; @group(1) @binding(0) var<storage, read> positions: array<vec4<f32>>; @group(1) @binding(1) var<storage, read> rotations: array<vec4<f32>>; @group(1) @binding(2) var<storage, read> scales: array<vec4<f32>>; @group(1) @binding(3) var<storage, read> attributes: array<vec4<f32>>; @group(1) @binding(4) var<uniform> glyph: GlyphFieldUniforms; @group(1) @binding(5) var colormap_sampler: sampler; @group(1) @binding(6) var colormap_tex: texture_1d<f32>; fn scale_is_nan(v: f32) -> bool { let u = bitcast<u32>(v); return (u & 0x7F800000u) == 0x7F800000u && (u & 0x007FFFFFu) != 0u; } fn scale_is_inf(v: f32) -> bool { let u = bitcast<u32>(v); return (u & 0x7F800000u) == 0x7F800000u && (u & 0x007FFFFFu) == 0u; } fn scale_is_finite(v: f32) -> bool { return !scale_is_nan(v) && !scale_is_inf(v); } fn scale_clamp01(x: f32) -> f32 { return clamp(x, 0.0, 1.0); } fn scale_log_base(x: f32, base: f32) -> f32 { let b = max(base, 1.000001); return log(x) / log(b); } fn scale_apply_mode(x: f32, mode_id: u32, linthresh: f32, base: f32) -> f32 { if (mode_id == 0u) { return x; } if (mode_id == 1u) { return scale_log_base(max(x, 1e-20), base); } let lt = max(linthresh, 1e-20); let s = select(-1.0, 1.0, x >= 0.0); let y = scale_log_base(1.0 + abs(x) / lt, base); return s * y; } fn scale_select_value( v: vec4<f32>, component_count_in: u32, component_index_in: u32, value_mode: u32, ) -> f32 { let component_count = max(1u, min(4u, component_count_in)); let component_index = min(3u, component_index_in); if (value_mode == 1u) { if (component_count == 1u) { return abs(v.x); } if (component_count == 2u) { return length(v.xy); } if (component_count == 3u) { return length(v.xyz); } return length(v); } if (component_index == 0u) { return v.x; } if (component_index == 1u) { return v.y; } if (component_index == 2u) { return v.z; } return v.w; } fn scale_apply_transform( raw_value: f32, domain: vec4<f32>, clamp_config: vec4<f32>, params: vec4<f32>, flags: vec4<f32>, ) -> f32 { if (!scale_is_finite(raw_value)) { return 0.0; } var v = raw_value; let clamp_mode = u32(domain.w + 0.5); let clamp_min = clamp_config.x; let clamp_max = clamp_config.y; if (clamp_mode != 0u && clamp_max > clamp_min) { v = clamp(v, clamp_min, clamp_max); } var d0 = domain.x; var d1 = domain.y; if (d1 <= d0 && clamp_max > clamp_min) { d0 = clamp_min; d1 = clamp_max; } let mode_id = u32(params.x + 0.5); let base = params.y; let linthresh = params.z; let gamma = max(params.w, 1e-6); let a = scale_apply_mode(d0, mode_id, linthresh, base); let b = scale_apply_mode(d1, mode_id, linthresh, base); let x = scale_apply_mode(v, mode_id, linthresh, base); let denom = max(1e-20, b - a); var t = scale_clamp01((x - a) / denom); t = pow(t, gamma); if (flags.x > 0.5) { t = 1.0 - t; } return scale_clamp01(t); } fn srgb_from_linear(linear: vec3<f32>) -> vec3<f32> { let a = 0.055; let lo = 12.92 * linear; let hi = (1.0 + a) * pow(linear, vec3<f32>(1.0 / 2.4)) - vec3<f32>(a); let use_hi = linear > vec3<f32>(0.0031308); return select(lo, hi, use_hi); } fn rotate_by_quat(v: vec3<f32>, q: vec4<f32>) -> vec3<f32> { let u = q.xyz; let s = q.w; let t = 2.0 * cross(u, v); return v + s * t + cross(u, t); } fn sample_custom_stops(t: f32) -> vec4<f32> { let count = u32(glyph.visual.y + 0.5); if (count <= 1u) { return glyph.colors[0u]; } let n = min(count, 8u); let x = scale_clamp01(t) * f32(n - 1u); let i = u32(floor(x)); let f = x - f32(i); if (i >= n - 1u) { return glyph.colors[n - 1u]; } return glyph.colors[i] + f * (glyph.colors[i + 1u] - glyph.colors[i]); } fn colormap(t_in: f32) -> vec4<f32> { let t = scale_clamp01(t_in); let stop_count = u32(glyph.visual.y + 0.5); if (stop_count >= 2u) { return sample_custom_stops(t); } return textureSample(colormap_tex, colormap_sampler, t); } fn apply_lighting(world_pos: vec3<f32>, n: vec3<f32>, base_color: vec3<f32>) -> vec3<f32> { var lo = lighting.ambient.rgb * base_color; let light_count = min(lighting.light_count, 8u); for (var i = 0u; i < light_count; i++) { let light = lighting.lights[i]; var l: vec3<f32>; var attenuation: f32 = 1.0; if (light.position.w == 0.0) { l = normalize(-light.position.xyz); } else { let light_dir = light.position.xyz - world_pos; let distance = length(light_dir); l = select(vec3<f32>(0.0, 1.0, 0.0), light_dir / distance, distance > 1e-6); attenuation = 1.0 / max(distance * distance, 1e-6); let range = light.params.x; if (range > 0.0) { let f = scale_clamp01(1.0 - distance / range); attenuation *= f * f; } } let n_dot_l = max(dot(n, l), 0.0); let radiance = light.color.rgb * light.color.a * attenuation; lo += base_color * radiance * n_dot_l; } return lo; } fn vec4_component(v: vec4<f32>, idx: u32) -> f32 { if (idx == 0u) { return v.x; } if (idx == 1u) { return v.y; } if (idx == 2u) { return v.z; } return v.w; } fn shifted_value_vector(v: vec4<f32>, offset_floats: f32) -> vec4<f32> { let o = min(3u, u32(offset_floats + 0.5)); let i0 = min(3u, o + 0u); let i1 = min(3u, o + 1u); let i2 = min(3u, o + 2u); let i3 = min(3u, o + 3u); return vec4<f32>( vec4_component(v, i0), vec4_component(v, i1), vec4_component(v, i2), vec4_component(v, i3), ); } @vertex fn vs_main(in: VertexInput, @builtin(instance_index) instance_index: u32) -> VertexOutput { let p4 = positions[instance_index]; let q = rotations[instance_index]; let s4 = scales[instance_index]; let a4 = attributes[instance_index]; let scl = s4.xyz; let local_pos = rotate_by_quat(in.position * scl, q) + p4.xyz; let world_pos4 = model.model * vec4<f32>(local_pos, 1.0); let world_pos = world_pos4.xyz; let inv_scale = 1.0 / max(abs(scl), vec3<f32>(1e-6)); let local_n = in.normal * inv_scale; let inst_n = rotate_by_quat(local_n, q); let world_n = normalize((model.normal * vec4<f32>(inst_n, 0.0)).xyz); var out: VertexOutput; out.position = camera.view_proj * vec4<f32>(world_pos, 1.0); out.world_pos = world_pos; out.normal = world_n; out.attrib = a4; return out; } @fragment fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> { let color_mode = u32(round(glyph.visual.z)); let lit = glyph.visual.w > 0.5; var base_color: vec3<f32>; var alpha: f32 = 1.0; if (color_mode == 0u) { base_color = in.attrib.rgb; alpha = in.attrib.a; } else if (color_mode == 1u) { let shifted = shifted_value_vector(in.attrib, glyph.scale_domain.z); let component_count = u32(glyph.scale_source.x + 0.5); let component_index = u32(glyph.scale_source.y + 0.5); let value_mode = u32(glyph.scale_source.z + 0.5); let raw_value = scale_select_value(shifted, component_count, component_index, value_mode); if (!scale_is_finite(raw_value)) { discard; } let t = scale_apply_transform( raw_value, vec4<f32>(glyph.scale_domain.x, glyph.scale_domain.y, 0.0, glyph.scale_domain.w), glyph.scale_clamp, glyph.scale_params, glyph.scale_flags, ); let cmap = colormap(t); base_color = cmap.rgb; alpha = cmap.a; } else { base_color = glyph.solid_color.rgb; alpha = glyph.solid_color.a; } base_color = max(base_color, vec3<f32>(0.0)); alpha = scale_clamp01(alpha) * scale_clamp01(glyph.visual.x); var shaded = base_color; if (lit) { shaded = apply_lighting(in.world_pos, normalize(in.normal), base_color); } return vec4<f32>(srgb_from_linear(shaded), alpha); }";
+var glyphfield_default = "struct GlyphFieldUniforms { scale_source: vec4<f32>, scale_domain: vec4<f32>, scale_clamp: vec4<f32>, scale_params: vec4<f32>, scale_flags: vec4<f32>, visual: vec4<f32>, solid_color: vec4<f32>, } struct VertexInput { @location(0) position: vec3<f32>, @location(1) normal: vec3<f32>, } struct VertexOutput { @builtin(position) position: vec4<f32>, @location(0) world_pos: vec3<f32>, @location(1) normal: vec3<f32>, @location(2) @interpolate(flat) attrib: vec4<f32>, } struct CameraUniforms { view_proj: mat4x4<f32>, position: vec3<f32>, _pad0: f32, } struct ModelUniforms { model: mat4x4<f32>, normal: mat4x4<f32>, } struct Light { position: vec4<f32>, color: vec4<f32>, params: vec4<f32>, } struct LightingUniforms { ambient: vec4<f32>, light_count: u32, _pad0: u32, _pad1: u32, _pad2: u32, lights: array<Light, 8>, } @group(0) @binding(0) var<uniform> camera: CameraUniforms; @group(0) @binding(1) var<uniform> model: ModelUniforms; @group(0) @binding(2) var<uniform> lighting: LightingUniforms; @group(1) @binding(0) var<storage, read> positions: array<vec4<f32>>; @group(1) @binding(1) var<storage, read> rotations: array<vec4<f32>>; @group(1) @binding(2) var<storage, read> scales: array<vec4<f32>>; @group(1) @binding(3) var<storage, read> attributes: array<vec4<f32>>; @group(1) @binding(4) var<uniform> glyph: GlyphFieldUniforms; @group(1) @binding(5) var colormap_sampler: sampler; @group(1) @binding(6) var colormap_tex: texture_1d<f32>; fn scale_is_nan(v: f32) -> bool { let u = bitcast<u32>(v); return (u & 0x7F800000u) == 0x7F800000u && (u & 0x007FFFFFu) != 0u; } fn scale_is_inf(v: f32) -> bool { let u = bitcast<u32>(v); return (u & 0x7F800000u) == 0x7F800000u && (u & 0x007FFFFFu) == 0u; } fn scale_is_finite(v: f32) -> bool { return !scale_is_nan(v) && !scale_is_inf(v); } fn scale_clamp01(x: f32) -> f32 { return clamp(x, 0.0, 1.0); } fn scale_log_base(x: f32, base: f32) -> f32 { let b = max(base, 1.000001); return log(x) / log(b); } fn scale_apply_mode(x: f32, mode_id: u32, linthresh: f32, base: f32) -> f32 { if (mode_id == 0u) { return x; } if (mode_id == 1u) { return scale_log_base(max(x, 1e-20), base); } let lt = max(linthresh, 1e-20); let s = select(-1.0, 1.0, x >= 0.0); let y = scale_log_base(1.0 + abs(x) / lt, base); return s * y; } fn scale_select_value( v: vec4<f32>, component_count_in: u32, component_index_in: u32, value_mode: u32, ) -> f32 { let component_count = max(1u, min(4u, component_count_in)); let component_index = min(3u, component_index_in); if (value_mode == 1u) { if (component_count == 1u) { return abs(v.x); } if (component_count == 2u) { return length(v.xy); } if (component_count == 3u) { return length(v.xyz); } return length(v); } if (component_index == 0u) { return v.x; } if (component_index == 1u) { return v.y; } if (component_index == 2u) { return v.z; } return v.w; } fn scale_apply_transform( raw_value: f32, domain: vec4<f32>, clamp_config: vec4<f32>, params: vec4<f32>, flags: vec4<f32>, ) -> f32 { if (!scale_is_finite(raw_value)) { return 0.0; } var v = raw_value; let clamp_mode = u32(domain.w + 0.5); let clamp_min = clamp_config.x; let clamp_max = clamp_config.y; if (clamp_mode != 0u && clamp_max > clamp_min) { v = clamp(v, clamp_min, clamp_max); } var d0 = domain.x; var d1 = domain.y; if (d1 <= d0 && clamp_max > clamp_min) { d0 = clamp_min; d1 = clamp_max; } let mode_id = u32(params.x + 0.5); let base = params.y; let linthresh = params.z; let gamma = max(params.w, 1e-6); let a = scale_apply_mode(d0, mode_id, linthresh, base); let b = scale_apply_mode(d1, mode_id, linthresh, base); let x = scale_apply_mode(v, mode_id, linthresh, base); let denom = max(1e-20, b - a); var t = scale_clamp01((x - a) / denom); t = pow(t, gamma); if (flags.x > 0.5) { t = 1.0 - t; } return scale_clamp01(t); } fn srgb_from_linear(linear: vec3<f32>) -> vec3<f32> { let a = 0.055; let lo = 12.92 * linear; let hi = (1.0 + a) * pow(linear, vec3<f32>(1.0 / 2.4)) - vec3<f32>(a); let use_hi = linear > vec3<f32>(0.0031308); return select(lo, hi, use_hi); } fn rotate_by_quat(v: vec3<f32>, q: vec4<f32>) -> vec3<f32> { let u = q.xyz; let s = q.w; let t = 2.0 * cross(u, v); return v + s * t + cross(u, t); } fn colormap(t_in: f32) -> vec4<f32> { let t = scale_clamp01(t_in); return textureSample(colormap_tex, colormap_sampler, t); } fn apply_lighting(world_pos: vec3<f32>, n: vec3<f32>, base_color: vec3<f32>) -> vec3<f32> { var lo = lighting.ambient.rgb * base_color; let light_count = min(lighting.light_count, 8u); for (var i = 0u; i < light_count; i++) { let light = lighting.lights[i]; var l: vec3<f32>; var attenuation: f32 = 1.0; if (light.position.w == 0.0) { l = normalize(-light.position.xyz); } else { let light_dir = light.position.xyz - world_pos; let distance = length(light_dir); l = select(vec3<f32>(0.0, 1.0, 0.0), light_dir / distance, distance > 1e-6); attenuation = 1.0 / max(distance * distance, 1e-6); let range = light.params.x; if (range > 0.0) { let f = scale_clamp01(1.0 - distance / range); attenuation *= f * f; } } let n_dot_l = max(dot(n, l), 0.0); let radiance = light.color.rgb * light.color.a * attenuation; lo += base_color * radiance * n_dot_l; } return lo; } fn vec4_component(v: vec4<f32>, idx: u32) -> f32 { if (idx == 0u) { return v.x; } if (idx == 1u) { return v.y; } if (idx == 2u) { return v.z; } return v.w; } fn shifted_value_vector(v: vec4<f32>, offset_floats: f32) -> vec4<f32> { let o = min(3u, u32(offset_floats + 0.5)); let i0 = min(3u, o + 0u); let i1 = min(3u, o + 1u); let i2 = min(3u, o + 2u); let i3 = min(3u, o + 3u); return vec4<f32>( vec4_component(v, i0), vec4_component(v, i1), vec4_component(v, i2), vec4_component(v, i3), ); } @vertex fn vs_main(in: VertexInput, @builtin(instance_index) instance_index: u32) -> VertexOutput { let p4 = positions[instance_index]; let q = rotations[instance_index]; let s4 = scales[instance_index]; let a4 = attributes[instance_index]; let scl = s4.xyz; let local_pos = rotate_by_quat(in.position * scl, q) + p4.xyz; let world_pos4 = model.model * vec4<f32>(local_pos, 1.0); let world_pos = world_pos4.xyz; let inv_scale = 1.0 / max(abs(scl), vec3<f32>(1e-6)); let local_n = in.normal * inv_scale; let inst_n = rotate_by_quat(local_n, q); let world_n = normalize((model.normal * vec4<f32>(inst_n, 0.0)).xyz); var out: VertexOutput; out.position = camera.view_proj * vec4<f32>(world_pos, 1.0); out.world_pos = world_pos; out.normal = world_n; out.attrib = a4; return out; } @fragment fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> { let color_mode = u32(round(glyph.visual.z)); let lit = glyph.visual.w > 0.5; var base_color: vec3<f32>; var alpha: f32 = 1.0; if (color_mode == 0u) { base_color = in.attrib.rgb; alpha = in.attrib.a; } else if (color_mode == 1u) { let shifted = shifted_value_vector(in.attrib, glyph.scale_domain.z); let component_count = u32(glyph.scale_source.x + 0.5); let component_index = u32(glyph.scale_source.y + 0.5); let value_mode = u32(glyph.scale_source.z + 0.5); let raw_value = scale_select_value(shifted, component_count, component_index, value_mode); if (!scale_is_finite(raw_value)) { discard; } let t = scale_apply_transform( raw_value, vec4<f32>(glyph.scale_domain.x, glyph.scale_domain.y, 0.0, glyph.scale_domain.w), glyph.scale_clamp, glyph.scale_params, glyph.scale_flags, ); let cmap = colormap(t); base_color = cmap.rgb; alpha = cmap.a; } else { base_color = glyph.solid_color.rgb; alpha = glyph.solid_color.a; } base_color = max(base_color, vec3<f32>(0.0)); alpha = scale_clamp01(alpha) * scale_clamp01(glyph.visual.x); var shaded = base_color; if (lit) { shaded = apply_lighting(in.world_pos, normalize(in.normal), base_color); } return vec4<f32>(srgb_from_linear(shaded), alpha); }";
 
 // wgsl/world/nodelink.wgsl
-var nodelink_default = "struct CameraUniforms { view_proj: mat4x4<f32>, position: vec3<f32>, _pad0: f32, } struct ModelUniforms { model: mat4x4<f32>, normal: mat4x4<f32>, } struct Light { position: vec4<f32>, color: vec4<f32>, params: vec4<f32>, } struct LightingUniforms { ambient: vec4<f32>, light_count: u32, _pad0: u32, _pad1: u32, _pad2: u32, lights: array<Light, 8>, } struct NodeLinkUniforms { global: vec4<f32>, node_scale_source: vec4<f32>, node_scale_domain: vec4<f32>, node_scale_clamp: vec4<f32>, node_scale_params: vec4<f32>, node_scale_flags: vec4<f32>, node_visual: vec4<f32>, edge_scale_source: vec4<f32>, edge_scale_domain: vec4<f32>, edge_scale_clamp: vec4<f32>, edge_scale_params: vec4<f32>, edge_scale_flags: vec4<f32>, edge_visual: vec4<f32>, node_solid: vec4<f32>, edge_solid: vec4<f32>, point_params: vec4<f32>, node_stops: array<vec4<f32>, 8>, edge_stops: array<vec4<f32>, 8>, } struct NodeVertexOutput { @builtin(position) position: vec4<f32>, @location(0) world_pos: vec3<f32>, @location(1) normal: vec3<f32>, @location(2) @interpolate(flat) node_index: u32, @location(3) point_coord: vec2<f32>, @location(4) @interpolate(flat) is_point: f32, } struct EdgeVertexOutput { @builtin(position) position: vec4<f32>, @location(0) world_pos: vec3<f32>, @location(1) normal: vec3<f32>, @location(2) @interpolate(flat) edge_index: u32, @location(3) @interpolate(flat) lit_enabled: f32, } @group(0) @binding(0) var<uniform> camera: CameraUniforms; @group(0) @binding(1) var<uniform> model: ModelUniforms; @group(0) @binding(2) var<uniform> lighting: LightingUniforms; @group(1) @binding(0) var<storage, read> node_positions: array<vec4<f32>>; @group(1) @binding(1) var<storage, read> node_scalars: array<f32>; @group(1) @binding(2) var<storage, read> node_colors: array<vec4<f32>>; @group(1) @binding(3) var<storage, read> node_radii: array<vec4<f32>>; @group(1) @binding(4) var<storage, read> edges: array<vec2<u32>>; @group(1) @binding(5) var<storage, read> edge_scalars: array<f32>; @group(1) @binding(6) var<storage, read> edge_colors: array<vec4<f32>>; @group(1) @binding(7) var<uniform> nl: NodeLinkUniforms; @group(1) @binding(8) var node_colormap_sampler: sampler; @group(1) @binding(9) var node_colormap_tex: texture_1d<f32>; @group(1) @binding(10) var edge_colormap_sampler: sampler; @group(1) @binding(11) var edge_colormap_tex: texture_1d<f32>; fn scale_is_nan(v: f32) -> bool { let u = bitcast<u32>(v); return (u & 0x7F800000u) == 0x7F800000u && (u & 0x007FFFFFu) != 0u; } fn scale_is_inf(v: f32) -> bool { let u = bitcast<u32>(v); return (u & 0x7F800000u) == 0x7F800000u && (u & 0x007FFFFFu) == 0u; } fn scale_is_finite(v: f32) -> bool { return !scale_is_nan(v) && !scale_is_inf(v); } fn scale_clamp01(x: f32) -> f32 { return clamp(x, 0.0, 1.0); } fn scale_log_base(x: f32, base: f32) -> f32 { let b = max(base, 1.000001); return log(x) / log(b); } fn scale_apply_mode(x: f32, mode_id: u32, linthresh: f32, base: f32) -> f32 { if (mode_id == 0u) { return x; } if (mode_id == 1u) { return scale_log_base(max(x, 1e-20), base); } let lt = max(linthresh, 1e-20); let s = select(-1.0, 1.0, x >= 0.0); let y = scale_log_base(1.0 + abs(x) / lt, base); return s * y; } fn scale_select_value( v: vec4<f32>, component_count_in: u32, component_index_in: u32, value_mode: u32, ) -> f32 { let component_count = max(1u, min(4u, component_count_in)); let component_index = min(3u, component_index_in); if (value_mode == 1u) { if (component_count == 1u) { return abs(v.x); } if (component_count == 2u) { return length(v.xy); } if (component_count == 3u) { return length(v.xyz); } return length(v); } if (component_index == 0u) { return v.x; } if (component_index == 1u) { return v.y; } if (component_index == 2u) { return v.z; } return v.w; } fn scale_apply_transform( raw_value: f32, domain: vec4<f32>, clamp_config: vec4<f32>, params: vec4<f32>, flags: vec4<f32>, ) -> f32 { if (!scale_is_finite(raw_value)) { return 0.0; } var v = raw_value; let clamp_mode = u32(domain.w + 0.5); let clamp_min = clamp_config.x; let clamp_max = clamp_config.y; if (clamp_mode != 0u && clamp_max > clamp_min) { v = clamp(v, clamp_min, clamp_max); } var d0 = domain.x; var d1 = domain.y; if (d1 <= d0 && clamp_max > clamp_min) { d0 = clamp_min; d1 = clamp_max; } let mode_id = u32(params.x + 0.5); let base = params.y; let linthresh = params.z; let gamma = max(params.w, 1e-6); let a = scale_apply_mode(d0, mode_id, linthresh, base); let b = scale_apply_mode(d1, mode_id, linthresh, base); let x = scale_apply_mode(v, mode_id, linthresh, base); let denom = max(1e-20, b - a); var t = scale_clamp01((x - a) / denom); t = pow(t, gamma); if (flags.x > 0.5) { t = 1.0 - t; } return scale_clamp01(t); } fn srgb_from_linear(linear: vec3<f32>) -> vec3<f32> { let a = 0.055; let lo = 12.92 * linear; let hi = (1.0 + a) * pow(linear, vec3<f32>(1.0 / 2.4)) - vec3<f32>(a); let use_hi = linear > vec3<f32>(0.0031308); return select(lo, hi, use_hi); } fn sample_custom_stops(t_in: f32, stops: array<vec4<f32>, 8>, stop_count_in: u32) -> vec4<f32> { let n = min(8u, max(2u, stop_count_in)); let x = scale_clamp01(t_in) * f32(n - 1u); let i = u32(floor(x)); let f = x - f32(i); if (i >= n - 1u) { return stops[n - 1u]; } return stops[i] + f * (stops[i + 1u] - stops[i]); } fn sample_node_colormap(t: f32) -> vec4<f32> { let stop_count = u32(nl.node_visual.y + 0.5); if (stop_count >= 2u) { return sample_custom_stops(t, nl.node_stops, stop_count); } return textureSampleLevel(node_colormap_tex, node_colormap_sampler, scale_clamp01(t), 0.0); } fn sample_edge_colormap(t: f32) -> vec4<f32> { let stop_count = u32(nl.edge_visual.y + 0.5); if (stop_count >= 2u) { return sample_custom_stops(t, nl.edge_stops, stop_count); } return textureSampleLevel(edge_colormap_tex, edge_colormap_sampler, scale_clamp01(t), 0.0); } fn node_color(index: u32) -> vec4<f32> { let mode = u32(round(nl.node_visual.x)); if (mode == 0u) { return node_colors[index]; } if (mode == 1u) { let raw_value = node_scalars[index]; if (!scale_is_finite(raw_value)) { return vec4<f32>(0.0, 0.0, 0.0, 0.0); } let t = scale_apply_transform( raw_value, vec4<f32>(nl.node_scale_domain.x, nl.node_scale_domain.y, 0.0, nl.node_scale_domain.w), nl.node_scale_clamp, nl.node_scale_params, nl.node_scale_flags, ); return sample_node_colormap(t); } return nl.node_solid; } fn edge_color(index: u32) -> vec4<f32> { let mode = u32(round(nl.edge_visual.x)); if (mode == 0u) { return edge_colors[index]; } if (mode == 1u) { let raw_value = edge_scalars[index]; if (!scale_is_finite(raw_value)) { return vec4<f32>(0.0, 0.0, 0.0, 0.0); } let t = scale_apply_transform( raw_value, vec4<f32>(nl.edge_scale_domain.x, nl.edge_scale_domain.y, 0.0, nl.edge_scale_domain.w), nl.edge_scale_clamp, nl.edge_scale_params, nl.edge_scale_flags, ); return sample_edge_colormap(t); } return nl.edge_solid; } fn apply_lighting(world_pos: vec3<f32>, n: vec3<f32>, base_color: vec3<f32>) -> vec3<f32> { var lo = lighting.ambient.rgb * base_color; let light_count = min(lighting.light_count, 8u); for (var i = 0u; i < light_count; i++) { let light = lighting.lights[i]; var l: vec3<f32>; var attenuation: f32 = 1.0; if (light.position.w == 0.0) { l = normalize(-light.position.xyz); } else { let light_dir = light.position.xyz - world_pos; let distance = length(light_dir); l = select(vec3<f32>(0.0, 1.0, 0.0), light_dir / distance, distance > 1e-6); attenuation = 1.0 / max(distance * distance, 1e-6); let range = light.params.x; if (range > 0.0) { let f = scale_clamp01(1.0 - distance / range); attenuation *= f * f; } } let n_dot_l = max(dot(n, l), 0.0); let radiance = light.color.rgb * light.color.a * attenuation; lo += base_color * radiance * n_dot_l; } return lo; } fn build_edge_frame(src: vec3<f32>, dst: vec3<f32>) -> mat3x3<f32> { let y_axis = normalize(dst - src); var z = vec3<f32>(0.0, 0.0, 1.0); if (abs(dot(z, y_axis)) > 0.99) { z = vec3<f32>(1.0, 0.0, 0.0); } let x_axis = normalize(cross(z, y_axis)); let z_axis = normalize(cross(y_axis, x_axis)); return mat3x3<f32>(x_axis, y_axis, z_axis); } @vertex fn vs_node_points( @builtin(vertex_index) vertex_index: u32, @builtin(instance_index) instance_index: u32, ) -> NodeVertexOutput { let p = node_positions[instance_index].xyz; let world_pos4 = model.model * vec4<f32>(p, 1.0); let clip = camera.view_proj * world_pos4; let base_size = nl.global.x; let min_size = nl.point_params.x; let max_size = nl.point_params.y; let atten = nl.point_params.z; var size_px = base_size; if (atten > 0.0) { let dist = distance(camera.position, world_pos4.xyz); size_px = base_size * (atten / max(dist, 1e-6)); } size_px = clamp(size_px, min_size, max_size); let uv = vec2<f32>(f32((vertex_index + 2u) / 3u % 2u), f32((vertex_index + 1u) / 3u % 2u)); let row0 = vec3<f32>(camera.view_proj[0][0], camera.view_proj[1][0], camera.view_proj[2][0]); let row1 = vec3<f32>(camera.view_proj[0][1], camera.view_proj[1][1], camera.view_proj[2][1]); let aspect = length(row1) / max(length(row0), 1e-6); let ndc_size = (size_px * 2.0) / max(camera._pad0, 1.0); let offset_x = (uv.x - 0.5) * ndc_size / aspect * clip.w; let offset_y = -(uv.y - 0.5) * ndc_size * clip.w; var out: NodeVertexOutput; out.position = clip + vec4<f32>(offset_x, offset_y, 0.0, 0.0); out.world_pos = world_pos4.xyz; out.normal = vec3<f32>(0.0, 0.0, 1.0); out.node_index = instance_index; out.point_coord = uv * 2.0 - vec2<f32>(1.0, 1.0); out.is_point = 1.0; return out; } @vertex fn vs_node_solid( @location(0) position: vec3<f32>, @location(1) normal: vec3<f32>, @builtin(instance_index) instance_index: u32, ) -> NodeVertexOutput { let center = node_positions[instance_index].xyz; let mode = u32(round(nl.node_visual.z)); let use_radii = nl.node_visual.w > 0.5; var scale_vec = vec3<f32>(max(nl.global.x, 1e-6)); if (use_radii) { let rv = max(node_radii[instance_index].xyz, vec3<f32>(1e-6)); if (mode == 2u) { scale_vec = rv * max(nl.global.x, 1e-6); } else { scale_vec = vec3<f32>(rv.x * max(nl.global.x, 1e-6)); } } let obj_pos = center + (position * scale_vec); let world_pos4 = model.model * vec4<f32>(obj_pos, 1.0); let local_n = normalize(normal / scale_vec); let world_n = normalize((model.normal * vec4<f32>(local_n, 0.0)).xyz); var out: NodeVertexOutput; out.position = camera.view_proj * world_pos4; out.world_pos = world_pos4.xyz; out.normal = world_n; out.node_index = instance_index; out.point_coord = vec2<f32>(0.0, 0.0); out.is_point = 0.0; return out; } @vertex fn vs_edge_lines( @builtin(vertex_index) vertex_index: u32, @builtin(instance_index) instance_index: u32, ) -> EdgeVertexOutput { let edge = edges[instance_index]; let src = node_positions[edge.x].xyz; let dst = node_positions[edge.y].xyz; let obj_pos = select(src, dst, (vertex_index & 1u) == 1u); let world_pos4 = model.model * vec4<f32>(obj_pos, 1.0); var out: EdgeVertexOutput; out.position = camera.view_proj * world_pos4; out.world_pos = world_pos4.xyz; out.normal = vec3<f32>(0.0, 1.0, 0.0); out.edge_index = instance_index; out.lit_enabled = 0.0; return out; } @vertex fn vs_edge_cylinders( @location(0) position: vec3<f32>, @location(1) normal: vec3<f32>, @builtin(instance_index) instance_index: u32, ) -> EdgeVertexOutput { let edge = edges[instance_index]; let src = node_positions[edge.x].xyz; let dst = node_positions[edge.y].xyz; let seg = dst - src; let seg_len = max(length(seg), 1e-6); let basis = build_edge_frame(src, dst); let radius = max(nl.global.y, 1e-6); let local = vec3<f32>(position.x * radius, position.y * seg_len, position.z * radius); let obj_pos = ((src + dst) * 0.5) + (basis * local); let world_pos4 = model.model * vec4<f32>(obj_pos, 1.0); let local_n = normalize(basis * vec3<f32>(normal.x, 0.0, normal.z)); let world_n = normalize((model.normal * vec4<f32>(local_n, 0.0)).xyz); var out: EdgeVertexOutput; out.position = camera.view_proj * world_pos4; out.world_pos = world_pos4.xyz; out.normal = world_n; out.edge_index = instance_index; out.lit_enabled = 1.0; return out; } @fragment fn fs_node(in: NodeVertexOutput) -> @location(0) vec4<f32> { var c = node_color(in.node_index); if (in.is_point > 0.5) { let r2 = dot(in.point_coord, in.point_coord); if (r2 > 1.0) { discard; } let falloff = (1.0 - r2); c = vec4<f32>(c.rgb, c.a * (falloff * falloff)); } else if (nl.global.w > 0.5) { let lit_rgb = apply_lighting( in.world_pos, normalize(in.normal), max(c.rgb, vec3<f32>(0.0)), ); c = vec4<f32>(lit_rgb, c.a); } c = vec4<f32>(c.rgb, c.a * scale_clamp01(nl.global.z)); return vec4<f32>(srgb_from_linear(max(c.rgb, vec3<f32>(0.0))), c.a); } @fragment fn fs_edge(in: EdgeVertexOutput) -> @location(0) vec4<f32> { var c = edge_color(in.edge_index); if (nl.global.w > 0.5 && in.lit_enabled > 0.5) { let lit_rgb = apply_lighting( in.world_pos, normalize(in.normal), max(c.rgb, vec3<f32>(0.0)), ); c = vec4<f32>(lit_rgb, c.a); } c = vec4<f32>(c.rgb, c.a * scale_clamp01(nl.global.z)); return vec4<f32>(srgb_from_linear(max(c.rgb, vec3<f32>(0.0))), c.a); }";
+var nodelink_default = "struct CameraUniforms { view_proj: mat4x4<f32>, position: vec3<f32>, _pad0: f32, } struct ModelUniforms { model: mat4x4<f32>, normal: mat4x4<f32>, } struct Light { position: vec4<f32>, color: vec4<f32>, params: vec4<f32>, } struct LightingUniforms { ambient: vec4<f32>, light_count: u32, _pad0: u32, _pad1: u32, _pad2: u32, lights: array<Light, 8>, } struct NodeLinkUniforms { global: vec4<f32>, node_scale_source: vec4<f32>, node_scale_domain: vec4<f32>, node_scale_clamp: vec4<f32>, node_scale_params: vec4<f32>, node_scale_flags: vec4<f32>, node_visual: vec4<f32>, edge_scale_source: vec4<f32>, edge_scale_domain: vec4<f32>, edge_scale_clamp: vec4<f32>, edge_scale_params: vec4<f32>, edge_scale_flags: vec4<f32>, edge_visual: vec4<f32>, node_solid: vec4<f32>, edge_solid: vec4<f32>, point_params: vec4<f32>, } struct NodeVertexOutput { @builtin(position) position: vec4<f32>, @location(0) world_pos: vec3<f32>, @location(1) normal: vec3<f32>, @location(2) @interpolate(flat) node_index: u32, @location(3) point_coord: vec2<f32>, @location(4) @interpolate(flat) is_point: f32, } struct EdgeVertexOutput { @builtin(position) position: vec4<f32>, @location(0) world_pos: vec3<f32>, @location(1) normal: vec3<f32>, @location(2) @interpolate(flat) edge_index: u32, @location(3) @interpolate(flat) lit_enabled: f32, } @group(0) @binding(0) var<uniform> camera: CameraUniforms; @group(0) @binding(1) var<uniform> model: ModelUniforms; @group(0) @binding(2) var<uniform> lighting: LightingUniforms; @group(1) @binding(0) var<storage, read> node_positions: array<vec4<f32>>; @group(1) @binding(1) var<storage, read> node_scalars: array<f32>; @group(1) @binding(2) var<storage, read> node_colors: array<vec4<f32>>; @group(1) @binding(3) var<storage, read> node_radii: array<vec4<f32>>; @group(1) @binding(4) var<storage, read> edges: array<vec2<u32>>; @group(1) @binding(5) var<storage, read> edge_scalars: array<f32>; @group(1) @binding(6) var<storage, read> edge_colors: array<vec4<f32>>; @group(1) @binding(7) var<uniform> nl: NodeLinkUniforms; @group(1) @binding(8) var node_colormap_sampler: sampler; @group(1) @binding(9) var node_colormap_tex: texture_1d<f32>; @group(1) @binding(10) var edge_colormap_sampler: sampler; @group(1) @binding(11) var edge_colormap_tex: texture_1d<f32>; fn scale_is_nan(v: f32) -> bool { let u = bitcast<u32>(v); return (u & 0x7F800000u) == 0x7F800000u && (u & 0x007FFFFFu) != 0u; } fn scale_is_inf(v: f32) -> bool { let u = bitcast<u32>(v); return (u & 0x7F800000u) == 0x7F800000u && (u & 0x007FFFFFu) == 0u; } fn scale_is_finite(v: f32) -> bool { return !scale_is_nan(v) && !scale_is_inf(v); } fn scale_clamp01(x: f32) -> f32 { return clamp(x, 0.0, 1.0); } fn scale_log_base(x: f32, base: f32) -> f32 { let b = max(base, 1.000001); return log(x) / log(b); } fn scale_apply_mode(x: f32, mode_id: u32, linthresh: f32, base: f32) -> f32 { if (mode_id == 0u) { return x; } if (mode_id == 1u) { return scale_log_base(max(x, 1e-20), base); } let lt = max(linthresh, 1e-20); let s = select(-1.0, 1.0, x >= 0.0); let y = scale_log_base(1.0 + abs(x) / lt, base); return s * y; } fn scale_select_value( v: vec4<f32>, component_count_in: u32, component_index_in: u32, value_mode: u32, ) -> f32 { let component_count = max(1u, min(4u, component_count_in)); let component_index = min(3u, component_index_in); if (value_mode == 1u) { if (component_count == 1u) { return abs(v.x); } if (component_count == 2u) { return length(v.xy); } if (component_count == 3u) { return length(v.xyz); } return length(v); } if (component_index == 0u) { return v.x; } if (component_index == 1u) { return v.y; } if (component_index == 2u) { return v.z; } return v.w; } fn scale_apply_transform( raw_value: f32, domain: vec4<f32>, clamp_config: vec4<f32>, params: vec4<f32>, flags: vec4<f32>, ) -> f32 { if (!scale_is_finite(raw_value)) { return 0.0; } var v = raw_value; let clamp_mode = u32(domain.w + 0.5); let clamp_min = clamp_config.x; let clamp_max = clamp_config.y; if (clamp_mode != 0u && clamp_max > clamp_min) { v = clamp(v, clamp_min, clamp_max); } var d0 = domain.x; var d1 = domain.y; if (d1 <= d0 && clamp_max > clamp_min) { d0 = clamp_min; d1 = clamp_max; } let mode_id = u32(params.x + 0.5); let base = params.y; let linthresh = params.z; let gamma = max(params.w, 1e-6); let a = scale_apply_mode(d0, mode_id, linthresh, base); let b = scale_apply_mode(d1, mode_id, linthresh, base); let x = scale_apply_mode(v, mode_id, linthresh, base); let denom = max(1e-20, b - a); var t = scale_clamp01((x - a) / denom); t = pow(t, gamma); if (flags.x > 0.5) { t = 1.0 - t; } return scale_clamp01(t); } fn srgb_from_linear(linear: vec3<f32>) -> vec3<f32> { let a = 0.055; let lo = 12.92 * linear; let hi = (1.0 + a) * pow(linear, vec3<f32>(1.0 / 2.4)) - vec3<f32>(a); let use_hi = linear > vec3<f32>(0.0031308); return select(lo, hi, use_hi); } fn sample_node_colormap(t: f32) -> vec4<f32> { return textureSampleLevel(node_colormap_tex, node_colormap_sampler, scale_clamp01(t), 0.0); } fn sample_edge_colormap(t: f32) -> vec4<f32> { return textureSampleLevel(edge_colormap_tex, edge_colormap_sampler, scale_clamp01(t), 0.0); } fn node_color(index: u32) -> vec4<f32> { let mode = u32(round(nl.node_visual.x)); if (mode == 0u) { return node_colors[index]; } if (mode == 1u) { let raw_value = node_scalars[index]; if (!scale_is_finite(raw_value)) { return vec4<f32>(0.0, 0.0, 0.0, 0.0); } let t = scale_apply_transform( raw_value, vec4<f32>(nl.node_scale_domain.x, nl.node_scale_domain.y, 0.0, nl.node_scale_domain.w), nl.node_scale_clamp, nl.node_scale_params, nl.node_scale_flags, ); return sample_node_colormap(t); } return nl.node_solid; } fn edge_color(index: u32) -> vec4<f32> { let mode = u32(round(nl.edge_visual.x)); if (mode == 0u) { return edge_colors[index]; } if (mode == 1u) { let raw_value = edge_scalars[index]; if (!scale_is_finite(raw_value)) { return vec4<f32>(0.0, 0.0, 0.0, 0.0); } let t = scale_apply_transform( raw_value, vec4<f32>(nl.edge_scale_domain.x, nl.edge_scale_domain.y, 0.0, nl.edge_scale_domain.w), nl.edge_scale_clamp, nl.edge_scale_params, nl.edge_scale_flags, ); return sample_edge_colormap(t); } return nl.edge_solid; } fn apply_lighting(world_pos: vec3<f32>, n: vec3<f32>, base_color: vec3<f32>) -> vec3<f32> { var lo = lighting.ambient.rgb * base_color; let light_count = min(lighting.light_count, 8u); for (var i = 0u; i < light_count; i++) { let light = lighting.lights[i]; var l: vec3<f32>; var attenuation: f32 = 1.0; if (light.position.w == 0.0) { l = normalize(-light.position.xyz); } else { let light_dir = light.position.xyz - world_pos; let distance = length(light_dir); l = select(vec3<f32>(0.0, 1.0, 0.0), light_dir / distance, distance > 1e-6); attenuation = 1.0 / max(distance * distance, 1e-6); let range = light.params.x; if (range > 0.0) { let f = scale_clamp01(1.0 - distance / range); attenuation *= f * f; } } let n_dot_l = max(dot(n, l), 0.0); let radiance = light.color.rgb * light.color.a * attenuation; lo += base_color * radiance * n_dot_l; } return lo; } fn build_edge_frame(src: vec3<f32>, dst: vec3<f32>) -> mat3x3<f32> { let y_axis = normalize(dst - src); var z = vec3<f32>(0.0, 0.0, 1.0); if (abs(dot(z, y_axis)) > 0.99) { z = vec3<f32>(1.0, 0.0, 0.0); } let x_axis = normalize(cross(z, y_axis)); let z_axis = normalize(cross(y_axis, x_axis)); return mat3x3<f32>(x_axis, y_axis, z_axis); } @vertex fn vs_node_points( @builtin(vertex_index) vertex_index: u32, @builtin(instance_index) instance_index: u32, ) -> NodeVertexOutput { let p = node_positions[instance_index].xyz; let world_pos4 = model.model * vec4<f32>(p, 1.0); let clip = camera.view_proj * world_pos4; let base_size = nl.global.x; let min_size = nl.point_params.x; let max_size = nl.point_params.y; let atten = nl.point_params.z; var size_px = base_size; if (atten > 0.0) { let dist = distance(camera.position, world_pos4.xyz); size_px = base_size * (atten / max(dist, 1e-6)); } size_px = clamp(size_px, min_size, max_size); let uv = vec2<f32>(f32((vertex_index + 2u) / 3u % 2u), f32((vertex_index + 1u) / 3u % 2u)); let row0 = vec3<f32>(camera.view_proj[0][0], camera.view_proj[1][0], camera.view_proj[2][0]); let row1 = vec3<f32>(camera.view_proj[0][1], camera.view_proj[1][1], camera.view_proj[2][1]); let aspect = length(row1) / max(length(row0), 1e-6); let ndc_size = (size_px * 2.0) / max(camera._pad0, 1.0); let offset_x = (uv.x - 0.5) * ndc_size / aspect * clip.w; let offset_y = -(uv.y - 0.5) * ndc_size * clip.w; var out: NodeVertexOutput; out.position = clip + vec4<f32>(offset_x, offset_y, 0.0, 0.0); out.world_pos = world_pos4.xyz; out.normal = vec3<f32>(0.0, 0.0, 1.0); out.node_index = instance_index; out.point_coord = uv * 2.0 - vec2<f32>(1.0, 1.0); out.is_point = 1.0; return out; } @vertex fn vs_node_solid( @location(0) position: vec3<f32>, @location(1) normal: vec3<f32>, @builtin(instance_index) instance_index: u32, ) -> NodeVertexOutput { let center = node_positions[instance_index].xyz; let mode = u32(round(nl.node_visual.z)); let use_radii = nl.node_visual.w > 0.5; var scale_vec = vec3<f32>(max(nl.global.x, 1e-6)); if (use_radii) { let rv = max(node_radii[instance_index].xyz, vec3<f32>(1e-6)); if (mode == 2u) { scale_vec = rv * max(nl.global.x, 1e-6); } else { scale_vec = vec3<f32>(rv.x * max(nl.global.x, 1e-6)); } } let obj_pos = center + (position * scale_vec); let world_pos4 = model.model * vec4<f32>(obj_pos, 1.0); let local_n = normalize(normal / scale_vec); let world_n = normalize((model.normal * vec4<f32>(local_n, 0.0)).xyz); var out: NodeVertexOutput; out.position = camera.view_proj * world_pos4; out.world_pos = world_pos4.xyz; out.normal = world_n; out.node_index = instance_index; out.point_coord = vec2<f32>(0.0, 0.0); out.is_point = 0.0; return out; } @vertex fn vs_edge_lines( @builtin(vertex_index) vertex_index: u32, @builtin(instance_index) instance_index: u32, ) -> EdgeVertexOutput { let edge = edges[instance_index]; let src = node_positions[edge.x].xyz; let dst = node_positions[edge.y].xyz; let obj_pos = select(src, dst, (vertex_index & 1u) == 1u); let world_pos4 = model.model * vec4<f32>(obj_pos, 1.0); var out: EdgeVertexOutput; out.position = camera.view_proj * world_pos4; out.world_pos = world_pos4.xyz; out.normal = vec3<f32>(0.0, 1.0, 0.0); out.edge_index = instance_index; out.lit_enabled = 0.0; return out; } @vertex fn vs_edge_cylinders( @location(0) position: vec3<f32>, @location(1) normal: vec3<f32>, @builtin(instance_index) instance_index: u32, ) -> EdgeVertexOutput { let edge = edges[instance_index]; let src = node_positions[edge.x].xyz; let dst = node_positions[edge.y].xyz; let seg = dst - src; let seg_len = max(length(seg), 1e-6); let basis = build_edge_frame(src, dst); let radius = max(nl.global.y, 1e-6); let local = vec3<f32>(position.x * radius, position.y * seg_len, position.z * radius); let obj_pos = ((src + dst) * 0.5) + (basis * local); let world_pos4 = model.model * vec4<f32>(obj_pos, 1.0); let local_n = normalize(basis * vec3<f32>(normal.x, 0.0, normal.z)); let world_n = normalize((model.normal * vec4<f32>(local_n, 0.0)).xyz); var out: EdgeVertexOutput; out.position = camera.view_proj * world_pos4; out.world_pos = world_pos4.xyz; out.normal = world_n; out.edge_index = instance_index; out.lit_enabled = 1.0; return out; } @fragment fn fs_node(in: NodeVertexOutput) -> @location(0) vec4<f32> { var c = node_color(in.node_index); if (in.is_point > 0.5) { let r2 = dot(in.point_coord, in.point_coord); if (r2 > 1.0) { discard; } let falloff = (1.0 - r2); c = vec4<f32>(c.rgb, c.a * (falloff * falloff)); } else if (nl.global.w > 0.5) { let lit_rgb = apply_lighting( in.world_pos, normalize(in.normal), max(c.rgb, vec3<f32>(0.0)), ); c = vec4<f32>(lit_rgb, c.a); } c = vec4<f32>(c.rgb, c.a * scale_clamp01(nl.global.z)); return vec4<f32>(srgb_from_linear(max(c.rgb, vec3<f32>(0.0))), c.a); } @fragment fn fs_edge(in: EdgeVertexOutput) -> @location(0) vec4<f32> { var c = edge_color(in.edge_index); if (nl.global.w > 0.5 && in.lit_enabled > 0.5) { let lit_rgb = apply_lighting( in.world_pos, normalize(in.normal), max(c.rgb, vec3<f32>(0.0)), ); c = vec4<f32>(lit_rgb, c.a); } c = vec4<f32>(c.rgb, c.a * scale_clamp01(nl.global.z)); return vec4<f32>(srgb_from_linear(max(c.rgb, vec3<f32>(0.0))), c.a); }";
 
 // wgsl/world/splatfield.wgsl
 var splatfield_default = "const SH_C0: f32 = 0.28209479177387814; const SH_C1: f32 = 0.4886025119029199; const SH_C2_0: f32 = 1.0925484305920792; const SH_C2_1: f32 = -1.0925484305920792; const SH_C2_2: f32 = 0.31539156525252005; const SH_C2_3: f32 = -1.0925484305920792; const SH_C2_4: f32 = 0.5462742152960396; const SH_C3_0: f32 = -0.5900435899266435; const SH_C3_1: f32 = 2.890611442640554; const SH_C3_2: f32 = -0.4570457994644658; const SH_C3_3: f32 = 0.3731763325901154; const SH_C3_4: f32 = -0.4570457994644658; const SH_C3_5: f32 = 1.445305721320277; const SH_C3_6: f32 = -0.5900435899266435; struct CameraUniforms { view_proj: mat4x4<f32>, position: vec3<f32>, viewport_height: f32, } struct ModelUniforms { model: mat4x4<f32>, normal: mat4x4<f32>, } struct SplatFieldUniforms { params: vec4<f32>, } struct VertexOutput { @builtin(position) position: vec4<f32>, @location(0) local_coord: vec2<f32>, @location(1) color: vec3<f32>, @location(2) alpha_base: f32, } @group(0) @binding(0) var<uniform> camera: CameraUniforms; @group(0) @binding(1) var<uniform> model: ModelUniforms; @group(1) @binding(0) var<storage, read> center_opacity: array<vec4<f32>>; @group(1) @binding(1) var<storage, read> rotations: array<vec4<f32>>; @group(1) @binding(2) var<storage, read> scales: array<vec4<f32>>; @group(1) @binding(3) var<storage, read> colors: array<vec4<f32>>; @group(1) @binding(4) var<storage, read> sorted_indices: array<u32>; @group(1) @binding(5) var<uniform> splat_field: SplatFieldUniforms; @group(1) @binding(6) var<storage, read> sh_coefficients: array<f32>; fn linear_from_srgb(srgb: vec3<f32>) -> vec3<f32> { let x = clamp(srgb, vec3<f32>(0.0), vec3<f32>(1.0)); let lo = x / vec3<f32>(12.92); let hi = pow((x + vec3<f32>(0.055)) / vec3<f32>(1.055), vec3<f32>(2.4)); let use_hi = x > vec3<f32>(0.04045); return select(lo, hi, use_hi); } fn rotate_by_quat(v: vec3<f32>, q: vec4<f32>) -> vec3<f32> { let u = q.xyz; let s = q.w; let t = 2.0 * cross(u, v); return v + s * t + cross(u, t); } fn safe_normalize(v: vec3<f32>) -> vec3<f32> { let len_sq = dot(v, v); return select(vec3<f32>(0.0, 0.0, 1.0), v * inverseSqrt(max(len_sq, 1e-12)), len_sq > 1e-12); } fn sh_coeff_count_for_degree(degree: u32) -> u32 { if (degree == 0u) { return 1u; } if (degree == 1u) { return 4u; } if (degree == 2u) { return 9u; } return 16u; } fn sh_coeff_base(splat_index: u32, degree: u32) -> u32 { return splat_index * sh_coeff_count_for_degree(degree) * 3u; } fn read_sh_rgb(splat_index: u32, coeff_index: u32, degree: u32) -> vec3<f32> { let base = sh_coeff_base(splat_index, degree) + coeff_index * 3u; return vec3<f32>( sh_coefficients[base + 0u], sh_coefficients[base + 1u], sh_coefficients[base + 2u], ); } fn evaluate_spherical_harmonics(splat_index: u32, dir: vec3<f32>, degree: u32) -> vec3<f32> { let x = dir.x; let y = dir.y; let z = dir.z; let x2 = x * x; let y2 = y * y; let z2 = z * z; var result = SH_C0 * read_sh_rgb(splat_index, 0u, degree); if (degree >= 1u) { result += (-SH_C1 * y) * read_sh_rgb(splat_index, 1u, degree); result += (SH_C1 * z) * read_sh_rgb(splat_index, 2u, degree); result += (-SH_C1 * x) * read_sh_rgb(splat_index, 3u, degree); } if (degree >= 2u) { result += (SH_C2_0 * x * y) * read_sh_rgb(splat_index, 4u, degree); result += (SH_C2_1 * y * z) * read_sh_rgb(splat_index, 5u, degree); result += (SH_C2_2 * (2.0 * z2 - x2 - y2)) * read_sh_rgb(splat_index, 6u, degree); result += (SH_C2_3 * x * z) * read_sh_rgb(splat_index, 7u, degree); result += (SH_C2_4 * (x2 - y2)) * read_sh_rgb(splat_index, 8u, degree); } if (degree >= 3u) { result += (SH_C3_0 * y * (3.0 * x2 - y2)) * read_sh_rgb(splat_index, 9u, degree); result += (SH_C3_1 * x * y * z) * read_sh_rgb(splat_index, 10u, degree); result += (SH_C3_2 * y * (4.0 * z2 - x2 - y2)) * read_sh_rgb(splat_index, 11u, degree); result += (SH_C3_3 * z * (2.0 * z2 - 3.0 * x2 - 3.0 * y2)) * read_sh_rgb(splat_index, 12u, degree); result += (SH_C3_4 * x * (4.0 * z2 - x2 - y2)) * read_sh_rgb(splat_index, 13u, degree); result += (SH_C3_5 * z * (x2 - y2)) * read_sh_rgb(splat_index, 14u, degree); result += (SH_C3_6 * x * (x2 - 3.0 * y2)) * read_sh_rgb(splat_index, 15u, degree); } return result + vec3<f32>(0.5); } fn safe_clip_w(w: f32) -> f32 { return select(1e-6, w, abs(w) > 1e-6); } fn splat_center_renderable(clip: vec4<f32>) -> bool { let eps = 1e-6; return (clip.w > eps) && (clip.z >= -eps) && (clip.z <= clip.w + eps); } fn row4(m: mat4x4<f32>, r: u32) -> vec4<f32> { return vec4<f32>(m[0][r], m[1][r], m[2][r], m[3][r]); } fn invalid_vertex() -> VertexOutput { var out: VertexOutput; out.position = vec4<f32>(2.0, 2.0, 2.0, 1.0); out.local_coord = vec2<f32>(0.0); out.color = vec3<f32>(0.0); out.alpha_base = 0.0; return out; } fn quad_corner(vertex_index: u32) -> vec2<f32> { if (vertex_index == 0u) { return vec2<f32>(-1.0, -1.0); } if (vertex_index == 1u) { return vec2<f32>(1.0, -1.0); } if (vertex_index == 2u) { return vec2<f32>(-1.0, 1.0); } if (vertex_index == 3u) { return vec2<f32>(-1.0, 1.0); } if (vertex_index == 4u) { return vec2<f32>(1.0, -1.0); } return vec2<f32>(1.0, 1.0); } @vertex fn vs_main( @builtin(vertex_index) vertex_index: u32, @builtin(instance_index) instance_index: u32, ) -> VertexOutput { let splat_index = sorted_indices[instance_index]; let center_opacity_value = center_opacity[splat_index]; let rotation_value = rotations[splat_index]; let scale_value = max(abs(scales[splat_index].xyz), vec3<f32>(1e-6)); let color_value = colors[splat_index]; let world_center4 = model.model * vec4<f32>(center_opacity_value.xyz, 1.0); let clip_center = camera.view_proj * world_center4; if (!splat_center_renderable(clip_center)) { return invalid_vertex(); } let guarded_clip_w = safe_clip_w(clip_center.w); let local_axis_x = rotate_by_quat(vec3<f32>(scale_value.x, 0.0, 0.0), rotation_value); let local_axis_y = rotate_by_quat(vec3<f32>(0.0, scale_value.y, 0.0), rotation_value); let local_axis_z = rotate_by_quat(vec3<f32>(0.0, 0.0, scale_value.z), rotation_value); let world_axis_x = (model.model * vec4<f32>(local_axis_x, 0.0)).xyz; let world_axis_y = (model.model * vec4<f32>(local_axis_y, 0.0)).xyz; let world_axis_z = (model.model * vec4<f32>(local_axis_z, 0.0)).xyz; let view_proj_row0 = row4(camera.view_proj, 0u); let view_proj_row1 = row4(camera.view_proj, 1u); let view_proj_row3 = row4(camera.view_proj, 3u); let inv_clip_w_sq = 1.0 / (guarded_clip_w * guarded_clip_w); let jx = (view_proj_row0.xyz * guarded_clip_w - clip_center.x * view_proj_row3.xyz) * inv_clip_w_sq; let jy = (view_proj_row1.xyz * guarded_clip_w - clip_center.y * view_proj_row3.xyz) * inv_clip_w_sq; let a0 = vec2<f32>(dot(jx, world_axis_x), dot(jy, world_axis_x)); let a1 = vec2<f32>(dot(jx, world_axis_y), dot(jy, world_axis_y)); let a2 = vec2<f32>(dot(jx, world_axis_z), dot(jy, world_axis_z)); let cov_xx = a0.x * a0.x + a1.x * a1.x + a2.x * a2.x; let cov_xy = a0.x * a0.y + a1.x * a1.y + a2.x * a2.y; let cov_yy = a0.y * a0.y + a1.y * a1.y + a2.y * a2.y; let trace = cov_xx + cov_yy; let diff = cov_xx - cov_yy; let root = sqrt(max(0.0, diff * diff + 4.0 * cov_xy * cov_xy)); let lambda0 = max(1e-10, 0.5 * (trace + root)); let lambda1 = max(1e-10, 0.5 * (trace - root)); var axis0 = vec2<f32>(1.0, 0.0); if (abs(cov_xy) > 1e-8) { axis0 = normalize(vec2<f32>(cov_xy, lambda0 - cov_xx)); } else if (cov_yy > cov_xx) { axis0 = vec2<f32>(0.0, 1.0); } let axis1 = vec2<f32>(-axis0.y, axis0.x); let basis0 = axis0 * sqrt(lambda0) * 3.0; let basis1 = axis1 * sqrt(lambda1) * 3.0; let viewport_height = max(camera.viewport_height, 1.0); let radius_ndc = max(length(basis0), length(basis1)); let radius_px = radius_ndc * 0.5 * viewport_height; let max_radius_px = max(96.0, min(512.0, viewport_height * 0.45)); let fade_start_px = max_radius_px * 0.75; if (radius_px >= max_radius_px) { return invalid_vertex(); } let radius_fade = 1.0 - smoothstep(fade_start_px, max_radius_px, radius_px); let corner = quad_corner(vertex_index); let ndc_offset = (basis0 * corner.x) + (basis1 * corner.y); let clip_offset = ndc_offset * clip_center.w; var linear_color: vec3<f32>; if (splat_field.params.z > 0.5) { let world_dir = safe_normalize(world_center4.xyz - camera.position); let local_dir = safe_normalize((transpose(model.normal) * vec4<f32>(world_dir, 0.0)).xyz); let degree = u32(splat_field.params.w + 0.5); linear_color = max( evaluate_spherical_harmonics(splat_index, local_dir, degree), vec3<f32>(0.0), ); } else { linear_color = max(color_value.rgb, vec3<f32>(0.0)); } if (splat_field.params.y > 0.5) { linear_color = linear_from_srgb(linear_color); } let alpha_base = clamp(color_value.a, 0.0, 1.0) * clamp(center_opacity_value.w, 0.0, 1.0) * clamp(splat_field.params.x, 0.0, 1.0) * radius_fade; var out: VertexOutput; out.position = clip_center + vec4<f32>(clip_offset, 0.0, 0.0); out.local_coord = corner; out.color = linear_color; out.alpha_base = alpha_base; return out; } @fragment fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> { let q = dot(in.local_coord, in.local_coord); if (q > 1.0) { discard; } let alpha = in.alpha_base * exp(-4.5 * q); if (alpha <= 1e-4) { discard; } return vec4<f32>(in.color * alpha, alpha); }";
 
 // wgsl/world/splatfield-sort.wgsl
-var splatfield_sort_default = "struct SortTransform { mvp: mat4x4<f32>, } @group(0) @binding(0) var<storage, read> center_opacity: array<vec4<f32>>; @group(0) @binding(1) var<uniform> sort_transform: SortTransform; @group(0) @binding(2) var<storage, read_write> keys_out: array<u32>; @group(0) @binding(3) var<storage, read_write> indices_out: array<u32>; fn safe_clip_w(w: f32) -> f32 { return select(1e-6, w, abs(w) > 1e-6); } fn splat_center_renderable(clip: vec4<f32>) -> bool { let eps = 1e-6; return (clip.w > eps) && (clip.z >= -eps) && (clip.z <= clip.w + eps); } @compute @workgroup_size(256) fn main(@builtin(global_invocation_id) gid: vec3<u32>) { let i = gid.x; let n = arrayLength(&center_opacity); if (i >= n) { return; } let clip = sort_transform.mvp * vec4<f32>(center_opacity[i].xyz, 1.0); if (!splat_center_renderable(clip)) { keys_out[i] = 0xffffffffu; indices_out[i] = i; return; } let depth = clamp(clip.z / safe_clip_w(clip.w), 0.0, 1.0); let far_to_near = 1.0 - depth; keys_out[i] = u32(round(far_to_near * 4294967040.0)); indices_out[i] = i; }";
+var splatfield_sort_default = "struct SortTransform { mvp: mat4x4<f32>, } @group(0) @binding(0) var<storage, read> center_opacity: array<vec4<f32>>; @group(0) @binding(1) var<uniform> sort_transform: SortTransform; @group(0) @binding(2) var<storage, read_write> keys_out: array<u32>; @group(0) @binding(3) var<storage, read_write> indices_out: array<u32>; fn safe_clip_w(w: f32) -> f32 { return select(1e-6, w, abs(w) > 1e-6); } fn splat_center_renderable(clip: vec4<f32>) -> bool { let eps = 1e-6; return (clip.w > eps) && (clip.z >= -eps) && (clip.z <= clip.w + eps); } fn invocation_index(wid: vec3<u32>, nwg: vec3<u32>, lid: u32) -> u32 { return (wid.y * nwg.x + wid.x) * 256u + lid; } @compute @workgroup_size(256) fn main( @builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>, @builtin(local_invocation_index) lid: u32, ) { let i = invocation_index(wid, nwg, lid); let n = arrayLength(&center_opacity); if (i >= n) { return; } let clip = sort_transform.mvp * vec4<f32>(center_opacity[i].xyz, 1.0); if (!splat_center_renderable(clip)) { keys_out[i] = 0xffffffffu; indices_out[i] = i; return; } let depth = clamp(clip.z / safe_clip_w(clip.w), 0.0, 1.0); let far_to_near = 1.0 - depth; keys_out[i] = u32(round(far_to_near * 4294967040.0)); indices_out[i] = i; }";
 
 // wgsl/world/splatfield-radix-flags.wgsl
-var splatfield_radix_flags_default = "override BIT: u32 = 0u; const WORKGROUP_SIZE: u32 = 256u; const ELEMENTS_PER_INVOCATION: u32 = 4u; const ELEMENTS_PER_WORKGROUP: u32 = WORKGROUP_SIZE * ELEMENTS_PER_INVOCATION; @group(0) @binding(0) var<storage, read> keys: array<u32>; @group(0) @binding(1) var<storage, read_write> prefix: array<u32>; @group(0) @binding(2) var<storage, read_write> block_sums: array<u32>; var<workgroup> temp: array<u32, 256>; fn zero_bit(i: u32, n: u32) -> u32 { if (i >= n) { return 0u; } return select(0u, 1u, ((keys[i] >> BIT) & 1u) == 0u); } @compute @workgroup_size(256) fn main(@builtin(local_invocation_id) lid: vec3<u32>, @builtin(workgroup_id) wid: vec3<u32>) { let tid = lid.x; let n = arrayLength(&keys); let base = wid.x * ELEMENTS_PER_WORKGROUP; let i0 = base + tid * ELEMENTS_PER_INVOCATION; let i1 = i0 + 1u; let i2 = i0 + 2u; let i3 = i0 + 3u; let v0 = zero_bit(i0, n); let v1 = zero_bit(i1, n); let v2 = zero_bit(i2, n); let v3 = zero_bit(i3, n); temp[tid] = v0 + v1 + v2 + v3; var offset = 1u; var d = WORKGROUP_SIZE / 2u; loop { workgroupBarrier(); if (d == 0u) { break; } if (tid < d) { let ai = offset * ((tid * 2u) + 1u) - 1u; let bi = offset * ((tid * 2u) + 2u) - 1u; temp[bi] = temp[bi] + temp[ai]; } offset = offset * 2u; d = d / 2u; } if (tid == 0u) { block_sums[wid.x] = temp[WORKGROUP_SIZE - 1u]; temp[WORKGROUP_SIZE - 1u] = 0u; } d = 1u; loop { offset = offset / 2u; workgroupBarrier(); if (d >= WORKGROUP_SIZE) { break; } if (tid < d) { let ai = offset * ((tid * 2u) + 1u) - 1u; let bi = offset * ((tid * 2u) + 2u) - 1u; let t = temp[ai]; temp[ai] = temp[bi]; temp[bi] = temp[bi] + t; } d = d * 2u; } workgroupBarrier(); let thread_offset = temp[tid]; if (i0 < n) { prefix[i0] = thread_offset; } if (i1 < n) { prefix[i1] = thread_offset + v0; } if (i2 < n) { prefix[i2] = thread_offset + v0 + v1; } if (i3 < n) { prefix[i3] = thread_offset + v0 + v1 + v2; } }";
+var splatfield_radix_flags_default = "const WORKGROUP_SIZE: u32 = 256u; const ELEMENTS_PER_INVOCATION: u32 = 4u; const ELEMENTS_PER_WORKGROUP: u32 = WORKGROUP_SIZE * ELEMENTS_PER_INVOCATION; const RADIX: u32 = 16u; const NO_DIGIT: u32 = 0xffffffffu; @group(0) @binding(0) var<storage, read> keys: array<u32>; @group(0) @binding(1) var<storage, read_write> ranks: array<u32>; @group(0) @binding(2) var<storage, read_write> counts: array<u32>; @group(0) @binding(3) var<uniform> shift: u32; var<workgroup> low: array<vec4<u32>, 256>; var<workgroup> high: array<vec4<u32>, 256>; var<workgroup> totals: array<vec4<u32>, 2>; fn digit(i: u32, n: u32) -> u32 { if (i >= n) { return NO_DIGIT; } return (keys[i] >> shift) & (RADIX - 1u); } fn lanes(d: u32, word: u32) -> vec4<u32> { let words = vec4<u32>(word, word + 1u, word + 2u, word + 3u); return select(vec4<u32>(0u), vec4<u32>(1u << ((d & 1u) * 16u)), words == vec4<u32>(d >> 1u)); } fn count_of(lo: vec4<u32>, hi: vec4<u32>, d: u32) -> u32 { let word = d >> 1u; let packed = select(hi[(word - 4u) & 3u], lo[word & 3u], word < 4u); return (packed >> ((d & 1u) * 16u)) & 0xffffu; } fn workgroup_index(wid: vec3<u32>, nwg: vec3<u32>) -> u32 { return wid.y * nwg.x + wid.x; } @compute @workgroup_size(256) fn main( @builtin(local_invocation_id) lid: vec3<u32>, @builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>, ) { let tid = lid.x; let n = arrayLength(&keys); let block = workgroup_index(wid, nwg); let i0 = block * ELEMENTS_PER_WORKGROUP + tid * ELEMENTS_PER_INVOCATION; let i1 = i0 + 1u; let i2 = i0 + 2u; let i3 = i0 + 3u; let d0 = digit(i0, n); let d1 = digit(i1, n); let d2 = digit(i2, n); let d3 = digit(i3, n); low[tid] = lanes(d0, 0u) + lanes(d1, 0u) + lanes(d2, 0u) + lanes(d3, 0u); high[tid] = lanes(d0, 4u) + lanes(d1, 4u) + lanes(d2, 4u) + lanes(d3, 4u); var offset = 1u; var d = WORKGROUP_SIZE / 2u; loop { workgroupBarrier(); if (d == 0u) { break; } if (tid < d) { let ai = offset * ((tid * 2u) + 1u) - 1u; let bi = offset * ((tid * 2u) + 2u) - 1u; low[bi] = low[bi] + low[ai]; high[bi] = high[bi] + high[ai]; } offset = offset * 2u; d = d / 2u; } if (tid == 0u) { totals[0] = low[WORKGROUP_SIZE - 1u]; totals[1] = high[WORKGROUP_SIZE - 1u]; low[WORKGROUP_SIZE - 1u] = vec4<u32>(0u); high[WORKGROUP_SIZE - 1u] = vec4<u32>(0u); } d = 1u; loop { offset = offset / 2u; workgroupBarrier(); if (d >= WORKGROUP_SIZE) { break; } if (tid < d) { let ai = offset * ((tid * 2u) + 1u) - 1u; let bi = offset * ((tid * 2u) + 2u) - 1u; let t_low = low[ai]; let t_high = high[ai]; low[ai] = low[bi]; high[ai] = high[bi]; low[bi] = low[bi] + t_low; high[bi] = high[bi] + t_high; } d = d * 2u; } workgroupBarrier(); let lo = low[tid]; let hi = high[tid]; if (i0 < n) { ranks[i0] = count_of(lo, hi, d0); } if (i1 < n) { ranks[i1] = count_of(lo, hi, d1) + select(0u, 1u, d0 == d1); } if (i2 < n) { ranks[i2] = count_of(lo, hi, d2) + select(0u, 1u, d0 == d2) + select(0u, 1u, d1 == d2); } if (i3 < n) { ranks[i3] = count_of(lo, hi, d3) + select(0u, 1u, d0 == d3) + select(0u, 1u, d1 == d3) + select(0u, 1u, d2 == d3); } let num_blocks = arrayLength(&counts) / RADIX; if (tid < RADIX && block < num_blocks) { counts[tid * num_blocks + block] = count_of(totals[0], totals[1], tid); } }";
 
 // wgsl/world/splatfield-radix-scatter-pairs.wgsl
-var splatfield_radix_scatter_pairs_default = "override BIT: u32 = 0u; @group(0) @binding(0) var<storage, read> keys_in: array<u32>; @group(0) @binding(1) var<storage, read> values_in: array<u32>; @group(0) @binding(2) var<storage, read> prefix: array<u32>; @group(0) @binding(3) var<storage, read_write> keys_out: array<u32>; @group(0) @binding(4) var<storage, read_write> values_out: array<u32>; @compute @workgroup_size(256) fn main(@builtin(global_invocation_id) gid: vec3<u32>) { let i = gid.x; let n = arrayLength(&keys_in); if (i >= n) { return; } let k = keys_in[i]; let is_zero = ((k >> BIT) & 1u) == 0u; let zero_pos = prefix[i]; let last_key = keys_in[n - 1u]; let zero_count = prefix[n - 1u] + select(0u, 1u, ((last_key >> BIT) & 1u) == 0u); let one_pos = zero_count + (i - zero_pos); let dst = select(one_pos, zero_pos, is_zero); keys_out[dst] = k; values_out[dst] = values_in[i]; }";
+var splatfield_radix_scatter_pairs_default = "override SHIFT: u32 = 0u; const RADIX: u32 = 16u; @group(0) @binding(0) var<storage, read> keys_in: array<u32>; @group(0) @binding(1) var<storage, read> values_in: array<u32>; @group(0) @binding(2) var<storage, read> ranks: array<u32>; @group(0) @binding(3) var<storage, read_write> keys_out: array<u32>; @group(0) @binding(4) var<storage, read_write> values_out: array<u32>; @group(0) @binding(5) var<storage, read> offsets: array<u32>; fn invocation_index(wid: vec3<u32>, nwg: vec3<u32>, lid: u32) -> u32 { return (wid.y * nwg.x + wid.x) * 256u + lid; } @compute @workgroup_size(256) fn main( @builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>, @builtin(local_invocation_index) lid: u32, ) { let i = invocation_index(wid, nwg, lid); let n = arrayLength(&keys_in); if (i >= n) { return; } let k = keys_in[i]; let d = (k >> SHIFT) & (RADIX - 1u); let dst = offsets[d * (arrayLength(&offsets) / RADIX) + i / 1024u] + ranks[i]; keys_out[dst] = k; values_out[dst] = values_in[i]; }";
 
 // wgsl/world/latticespace.wgsl
-var latticespace_default = "struct CameraUniforms { view_proj: mat4x4<f32>, position: vec3<f32>, viewport_height: f32, } struct ModelUniforms { model: mat4x4<f32>, normal: mat4x4<f32>, } struct Light { position: vec4<f32>, color: vec4<f32>, params: vec4<f32>, } struct LightingUniforms { ambient: vec4<f32>, light_count: u32, _pad0: vec3<u32>, lights: array<Light, 8>, } struct LatticeSpaceUniforms { dimensions: vec4<f32>, origin: vec4<f32>, spacing: vec4<f32>, cell_scale: vec4<f32>, range_min: vec4<f32>, range_max: vec4<f32>, data_config: vec4<f32>, visual: vec4<f32>, filters: vec4<f32>, solid_color: vec4<f32>, scale_source: vec4<f32>, scale_domain: vec4<f32>, scale_clamp: vec4<f32>, scale_params: vec4<f32>, scale_flags: vec4<f32>, colors: array<vec4<f32>, 8>, } struct VertexOutput { @builtin(position) position: vec4<f32>, @location(0) world_position: vec3<f32>, @location(1) normal: vec3<f32>, @location(2) local_position: vec3<f32>, @location(3) @interpolate(flat) cell_index: u32, @location(4) @interpolate(flat) cell: vec3<u32>, @location(5) @interpolate(flat) face: u32, } @group(0) @binding(0) var<uniform> camera: CameraUniforms; @group(0) @binding(1) var<uniform> model: ModelUniforms; @group(0) @binding(2) var<uniform> lighting: LightingUniforms; @group(1) @binding(0) var<storage, read> cell_data: array<f32>; @group(1) @binding(1) var<storage, read> cell_mask: array<u32>; @group(1) @binding(2) var<storage, read> sorted_indices: array<u32>; @group(1) @binding(3) var<uniform> lattice: LatticeSpaceUniforms; @group(1) @binding(4) var colormap_sampler: sampler; @group(1) @binding(5) var colormap_texture: texture_1d<f32>; fn finite_value(value: f32) -> bool { let bits = bitcast<u32>(value); return (bits & 0x7f800000u) != 0x7f800000u; } fn component(value: vec4<f32>, index: u32) -> f32 { if (index == 0u) { return value.x; } if (index == 1u) { return value.y; } if (index == 2u) { return value.z; } return value.w; } fn load_value(index: u32) -> vec4<f32> { let count = u32(lattice.data_config.x + 0.5); let base = index * count; var out = vec4<f32>(0.0); if (count > 0u) { out.x = cell_data[base]; } if (count > 1u) { out.y = cell_data[base + 1u]; } if (count > 2u) { out.z = cell_data[base + 2u]; } if (count > 3u) { out.w = cell_data[base + 3u]; } return out; } fn select_scalar(value: vec4<f32>) -> f32 { let count = max(1u, min(4u, u32(lattice.scale_source.x + 0.5))); if (u32(lattice.scale_source.z + 0.5) == 1u) { if (count == 1u) { return abs(value.x); } if (count == 2u) { return length(value.xy); } if (count == 3u) { return length(value.xyz); } return length(value); } return component(value, min(3u, u32(lattice.scale_source.y + 0.5))); } fn cell_visible(index: u32, value: vec4<f32>) -> bool { if (lattice.data_config.w > 0.5 && cell_mask[index] == 0u) { return false; } let mode = u32(lattice.data_config.y + 0.5); if (mode == 0u) { let scalar = select_scalar(value); if (!finite_value(scalar)) { return false; } if (lattice.filters.x > 0.5 && (scalar < lattice.visual.z || scalar > lattice.visual.w)) { return false; } } else if ( mode == 1u && ( !finite_value(value.x) || !finite_value(value.y) || !finite_value(value.z) || !finite_value(value.w) ) ) { return false; } return true; } fn ordinal_to_cell(ordinal: u32) -> vec3<u32> { let size = vec3<u32>(lattice.range_max.xyz - lattice.range_min.xyz); let x = ordinal % size.x; let y = (ordinal / size.x) % size.y; let z = ordinal / max(1u, size.x * size.y); return vec3<u32>(lattice.range_min.xyz) + vec3<u32>(x, y, z); } fn cell_to_linear(cell: vec3<u32>) -> u32 { let dims = vec3<u32>(lattice.dimensions.xyz); return cell.x + dims.x * (cell.y + dims.y * cell.z); } fn linear_to_cell(index: u32) -> vec3<u32> { let dims = vec3<u32>(lattice.dimensions.xyz); return vec3<u32>(index % dims.x, (index / dims.x) % dims.y, index / (dims.x * dims.y)); } fn cube_vertex(vertex_index: u32) -> vec3<f32> { let face = vertex_index / 6u; let tri = vertex_index % 6u; let uv = array<vec2<f32>, 6>( vec2<f32>(-1.0, -1.0), vec2<f32>(-1.0, 1.0), vec2<f32>(1.0, -1.0), vec2<f32>(-1.0, 1.0), vec2<f32>(1.0, 1.0), vec2<f32>(1.0, -1.0), )[tri] * 0.5; if (face == 0u) { return vec3<f32>(-0.5, uv.y, -uv.x); } if (face == 1u) { return vec3<f32>(0.5, uv.y, uv.x); } if (face == 2u) { return vec3<f32>(uv.x, -0.5, -uv.y); } if (face == 3u) { return vec3<f32>(uv.x, 0.5, uv.y); } if (face == 4u) { return vec3<f32>(uv.x, uv.y, -0.5); } return vec3<f32>(-uv.x, uv.y, 0.5); } fn face_normal(face: u32) -> vec3<f32> { return array<vec3<f32>, 6>( vec3<f32>(-1, 0, 0), vec3<f32>(1, 0, 0), vec3<f32>(0, -1, 0), vec3<f32>(0, 1, 0), vec3<f32>(0, 0, -1), vec3<f32>(0, 0, 1), )[face]; } fn resolve_fragment_cell(in: VertexOutput) -> vec4<u32> { if (u32(lattice.dimensions.w + 0.5) == 3u) { return vec4<u32>(in.cell, in.cell_index); } let relative = (in.local_position.xy - (lattice.origin.xy - 0.5 * lattice.spacing.xy)) / lattice.spacing.xy; let cell = vec2<u32>(floor(relative)); return vec4<u32>(cell, 0u, cell.x + u32(lattice.dimensions.x) * cell.y); } fn internal_face(cell: vec3<u32>, face: u32) -> bool { if (any(lattice.cell_scale.xyz < vec3<f32>(0.999999))) { return false; } let dims = vec3<u32>(lattice.dimensions.xyz); var neighbor = vec3<i32>(cell); if (face == 0u) { neighbor.x -= 1; } else if (face == 1u) { neighbor.x += 1; } else if (face == 2u) { neighbor.y -= 1; } else if (face == 3u) { neighbor.y += 1; } else if (face == 4u) { neighbor.z -= 1; } else { neighbor.z += 1; } if (any(neighbor < vec3<i32>(0)) || any(neighbor >= vec3<i32>(dims))) { return false; } if ( any(neighbor < vec3<i32>(lattice.range_min.xyz)) || any(neighbor >= vec3<i32>(lattice.range_max.xyz)) ) { return false; } let index = cell_to_linear(vec3<u32>(neighbor)); var value = vec4<f32>(0); if (u32(lattice.data_config.y + 0.5) != 2u) { value = load_value(index); } return cell_visible(index, value); } fn scale_mode(value: f32, mode: u32) -> f32 { if (mode == 0u) { return value; } if (mode == 1u) { return log(max(value, 1e-20)) / log(max(lattice.scale_params.y, 1.000001)); } let threshold = max(lattice.scale_params.z, 1e-20); return sign(value) * log(1.0 + abs(value) / threshold) / log(max(lattice.scale_params.y, 1.000001)); } fn scale_value(value: f32) -> f32 { var v = value; if (u32(lattice.scale_domain.w + 0.5) != 0u && lattice.scale_clamp.y > lattice.scale_clamp.x) { v = clamp(v, lattice.scale_clamp.x, lattice.scale_clamp.y); } var domain_min = lattice.scale_domain.x; var domain_max = lattice.scale_domain.y; if (domain_max <= domain_min && lattice.scale_clamp.y > lattice.scale_clamp.x) { domain_min = lattice.scale_clamp.x; domain_max = lattice.scale_clamp.y; } let mode = u32(lattice.scale_params.x + 0.5); let a = scale_mode(domain_min, mode); let b = scale_mode(domain_max, mode); let x = scale_mode(v, mode); var t = clamp((x - a) / max(1e-20, b - a), 0.0, 1.0); t = pow(t, max(lattice.scale_params.w, 1e-6)); return select(t, 1.0 - t, lattice.scale_flags.x > 0.5); } fn map_color(t: f32) -> vec4<f32> { let count = u32(lattice.filters.y + 0.5); if (count < 2u) { return textureSample(colormap_texture, colormap_sampler, clamp(t, 0.0, 1.0)); } let x = clamp(t, 0.0, 1.0) * f32(count - 1u); let index = min(u32(floor(x)), count - 1u); let next = min(index + 1u, count - 1u); return mix(lattice.colors[index], lattice.colors[next], x - f32(index)); } fn linear_from_srgb(value: vec3<f32>) -> vec3<f32> { return select( value / 12.92, pow((value + vec3<f32>(0.055)) / 1.055, vec3<f32>(2.4)), value > vec3<f32>(0.04045), ); } fn srgb_from_linear(value: vec3<f32>) -> vec3<f32> { return select( 12.92 * value, 1.055 * pow(value, vec3<f32>(1.0 / 2.4)) - vec3<f32>(0.055), value > vec3<f32>(0.0031308), ); } fn apply_lighting(position: vec3<f32>, normal: vec3<f32>, color: vec3<f32>) -> vec3<f32> { var result = lighting.ambient.rgb * color; for (var i = 0u; i < min(lighting.light_count, 8u); i++) { let light = lighting.lights[i]; var direction: vec3<f32>; var attenuation = 1.0; if (light.position.w == 0.0) { direction = normalize(-light.position.xyz); } else { let delta = light.position.xyz - position; let distance = length(delta); direction = select(vec3<f32>(0, 1, 0), delta / distance, distance > 1e-6); attenuation = 1.0 / max(distance * distance, 1e-6); } result += color * light.color.rgb * light.color.a * attenuation * max(dot(normal, direction), 0.0); } return result; } @vertex fn vs_2d(@builtin(vertex_index) vertex_index: u32) -> VertexOutput { let uv = array<vec2<f32>, 6>( vec2<f32>(0, 0), vec2<f32>(1, 0), vec2<f32>(0, 1), vec2<f32>(0, 1), vec2<f32>(1, 0), vec2<f32>(1, 1), )[vertex_index]; let min_cell = lattice.range_min.xy; let max_cell = lattice.range_max.xy; let first_edge = lattice.origin.xy + min_cell * lattice.spacing.xy - 0.5 * lattice.spacing.xy; let last_edge = lattice.origin.xy + max_cell * lattice.spacing.xy - 0.5 * lattice.spacing.xy; let local = vec3<f32>(first_edge + uv * (last_edge - first_edge), lattice.origin.z); let world = model.model * vec4<f32>(local, 1.0); var out: VertexOutput; out.position = camera.view_proj * world; out.world_position = world.xyz; out.normal = normalize((model.normal * vec4<f32>(0, 0, 1, 0)).xyz); out.local_position = local; out.cell_index = 0u; out.cell = vec3<u32>(0u); out.face = 5u; return out; } @vertex fn vs_3d( @builtin(vertex_index) vertex_index: u32, @builtin(instance_index) instance_index: u32, ) -> VertexOutput { let use_sorted = lattice.filters.z > 0.5; let index = select( cell_to_linear(ordinal_to_cell(instance_index)), sorted_indices[instance_index], use_sorted, ); let cell = linear_to_cell(index); let face = vertex_index / 6u; let local = lattice.origin.xyz + vec3<f32>(cell) * lattice.spacing.xyz + cube_vertex(vertex_index) * lattice.spacing.xyz * lattice.cell_scale.xyz; let world = model.model * vec4<f32>(local, 1.0); var out: VertexOutput; out.position = camera.view_proj * world; out.world_position = world.xyz; out.normal = normalize((model.normal * vec4<f32>(face_normal(face), 0.0)).xyz); out.local_position = local; out.cell_index = index; out.cell = cell; out.face = face; return out; } @fragment fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> { let resolved = resolve_fragment_cell(in); let cell = resolved.xyz; let index = resolved.w; if (u32(lattice.dimensions.w + 0.5) == 2u) { if ( any(cell.xy < vec2<u32>(lattice.range_min.xy)) || any(cell.xy >= vec2<u32>(lattice.range_max.xy)) ) { discard; } let center = lattice.origin.xy + vec2<f32>(cell.xy) * lattice.spacing.xy; let normalized = abs((in.local_position.xy - center) / lattice.spacing.xy); if (any(normalized > 0.5 * lattice.cell_scale.xy)) { discard; } } else if (internal_face(cell, in.face)) { discard; } let mode = u32(lattice.data_config.y + 0.5); var value = vec4<f32>(0); if (mode != 2u) { value = load_value(index); } if (!cell_visible(index, value)) { discard; } var color: vec4<f32>; if (mode == 0u) { color = map_color(scale_value(select_scalar(value))); } else if (mode == 1u) { color = value; if (lattice.data_config.z > 0.5) { color = vec4<f32>(linear_from_srgb(color.rgb), color.a); } } else { color = lattice.solid_color; } var rgb = max(color.rgb, vec3<f32>(0)); if (lattice.visual.y > 0.5) { rgb = apply_lighting(in.world_position, normalize(in.normal), rgb); } return vec4<f32>( srgb_from_linear(rgb), clamp(color.a, 0.0, 1.0) * clamp(lattice.visual.x, 0.0, 1.0), ); }";
+var latticespace_default = "struct CameraUniforms { view_proj: mat4x4<f32>, position: vec3<f32>, viewport_height: f32, } struct ModelUniforms { model: mat4x4<f32>, normal: mat4x4<f32>, } struct Light { position: vec4<f32>, color: vec4<f32>, params: vec4<f32>, } struct LightingUniforms { ambient: vec4<f32>, light_count: u32, _pad0: vec3<u32>, lights: array<Light, 8>, } struct LatticeSpaceUniforms { dimensions: vec4<f32>, origin: vec4<f32>, spacing: vec4<f32>, cell_scale: vec4<f32>, range_min: vec4<f32>, range_max: vec4<f32>, data_config: vec4<f32>, visual: vec4<f32>, filters: vec4<f32>, solid_color: vec4<f32>, scale_source: vec4<f32>, scale_domain: vec4<f32>, scale_clamp: vec4<f32>, scale_params: vec4<f32>, scale_flags: vec4<f32>, } struct VertexOutput { @builtin(position) position: vec4<f32>, @location(0) world_position: vec3<f32>, @location(1) normal: vec3<f32>, @location(2) local_position: vec3<f32>, @location(3) @interpolate(flat) value: vec4<f32>, } @group(0) @binding(0) var<uniform> camera: CameraUniforms; @group(0) @binding(1) var<uniform> model: ModelUniforms; @group(0) @binding(2) var<uniform> lighting: LightingUniforms; @group(1) @binding(0) var<storage, read> cell_data: array<f32>; @group(1) @binding(1) var<storage, read> cell_mask: array<u32>; @group(1) @binding(2) var<storage, read> sorted_indices: array<u32>; @group(1) @binding(3) var<uniform> lattice: LatticeSpaceUniforms; @group(1) @binding(4) var colormap_sampler: sampler; @group(1) @binding(5) var colormap_texture: texture_1d<f32>; fn finite_value(value: f32) -> bool { let bits = bitcast<u32>(value); return (bits & 0x7f800000u) != 0x7f800000u; } fn component(value: vec4<f32>, index: u32) -> f32 { if (index == 0u) { return value.x; } if (index == 1u) { return value.y; } if (index == 2u) { return value.z; } return value.w; } fn load_value(index: u32) -> vec4<f32> { let count = u32(lattice.data_config.x + 0.5); let base = index * count; var out = vec4<f32>(0.0); if (count > 0u) { out.x = cell_data[base]; } if (count > 1u) { out.y = cell_data[base + 1u]; } if (count > 2u) { out.z = cell_data[base + 2u]; } if (count > 3u) { out.w = cell_data[base + 3u]; } return out; } fn select_scalar(value: vec4<f32>) -> f32 { let count = max(1u, min(4u, u32(lattice.scale_source.x + 0.5))); if (u32(lattice.scale_source.z + 0.5) == 1u) { if (count == 1u) { return abs(value.x); } if (count == 2u) { return length(value.xy); } if (count == 3u) { return length(value.xyz); } return length(value); } return component(value, min(3u, u32(lattice.scale_source.y + 0.5))); } fn cell_visible(index: u32, value: vec4<f32>) -> bool { if (lattice.data_config.w > 0.5 && cell_mask[index] == 0u) { return false; } let mode = u32(lattice.data_config.y + 0.5); if (mode == 0u) { let scalar = select_scalar(value); if (!finite_value(scalar)) { return false; } if (lattice.filters.x > 0.5 && (scalar < lattice.visual.z || scalar > lattice.visual.w)) { return false; } } else if ( mode == 1u && ( !finite_value(value.x) || !finite_value(value.y) || !finite_value(value.z) || !finite_value(value.w) ) ) { return false; } return true; } fn ordinal_to_cell(ordinal: u32) -> vec3<u32> { let size = vec3<u32>(lattice.range_max.xyz - lattice.range_min.xyz); let x = ordinal % size.x; let y = (ordinal / size.x) % size.y; let z = ordinal / max(1u, size.x * size.y); return vec3<u32>(lattice.range_min.xyz) + vec3<u32>(x, y, z); } fn cell_to_linear(cell: vec3<u32>) -> u32 { let dims = vec3<u32>(lattice.dimensions.xyz); return cell.x + dims.x * (cell.y + dims.y * cell.z); } fn linear_to_cell(index: u32) -> vec3<u32> { let dims = vec3<u32>(lattice.dimensions.xyz); return vec3<u32>(index % dims.x, (index / dims.x) % dims.y, index / (dims.x * dims.y)); } fn cube_vertex(vertex_index: u32) -> vec3<f32> { let face = vertex_index / 6u; let tri = vertex_index % 6u; let uv = array<vec2<f32>, 6>( vec2<f32>(-1.0, -1.0), vec2<f32>(-1.0, 1.0), vec2<f32>(1.0, -1.0), vec2<f32>(-1.0, 1.0), vec2<f32>(1.0, 1.0), vec2<f32>(1.0, -1.0), )[tri] * 0.5; if (face == 0u) { return vec3<f32>(-0.5, uv.y, -uv.x); } if (face == 1u) { return vec3<f32>(0.5, uv.y, uv.x); } if (face == 2u) { return vec3<f32>(uv.x, -0.5, -uv.y); } if (face == 3u) { return vec3<f32>(uv.x, 0.5, uv.y); } if (face == 4u) { return vec3<f32>(uv.x, uv.y, -0.5); } return vec3<f32>(-uv.x, uv.y, 0.5); } fn face_normal(face: u32) -> vec3<f32> { return array<vec3<f32>, 6>( vec3<f32>(-1, 0, 0), vec3<f32>(1, 0, 0), vec3<f32>(0, -1, 0), vec3<f32>(0, 1, 0), vec3<f32>(0, 0, -1), vec3<f32>(0, 0, 1), )[face]; } fn internal_face(cell: vec3<u32>, face: u32) -> bool { if (any(lattice.cell_scale.xyz < vec3<f32>(0.999999))) { return false; } let dims = vec3<u32>(lattice.dimensions.xyz); var neighbor = vec3<i32>(cell); if (face == 0u) { neighbor.x -= 1; } else if (face == 1u) { neighbor.x += 1; } else if (face == 2u) { neighbor.y -= 1; } else if (face == 3u) { neighbor.y += 1; } else if (face == 4u) { neighbor.z -= 1; } else { neighbor.z += 1; } if (any(neighbor < vec3<i32>(0)) || any(neighbor >= vec3<i32>(dims))) { return false; } if ( any(neighbor < vec3<i32>(lattice.range_min.xyz)) || any(neighbor >= vec3<i32>(lattice.range_max.xyz)) ) { return false; } let index = cell_to_linear(vec3<u32>(neighbor)); var value = vec4<f32>(0); if (u32(lattice.data_config.y + 0.5) != 2u) { value = load_value(index); } return cell_visible(index, value); } fn scale_mode(value: f32, mode: u32) -> f32 { if (mode == 0u) { return value; } if (mode == 1u) { return log(max(value, 1e-20)) / log(max(lattice.scale_params.y, 1.000001)); } let threshold = max(lattice.scale_params.z, 1e-20); return sign(value) * log(1.0 + abs(value) / threshold) / log(max(lattice.scale_params.y, 1.000001)); } fn scale_value(value: f32) -> f32 { var v = value; if (u32(lattice.scale_domain.w + 0.5) != 0u && lattice.scale_clamp.y > lattice.scale_clamp.x) { v = clamp(v, lattice.scale_clamp.x, lattice.scale_clamp.y); } var domain_min = lattice.scale_domain.x; var domain_max = lattice.scale_domain.y; if (domain_max <= domain_min && lattice.scale_clamp.y > lattice.scale_clamp.x) { domain_min = lattice.scale_clamp.x; domain_max = lattice.scale_clamp.y; } let mode = u32(lattice.scale_params.x + 0.5); let a = scale_mode(domain_min, mode); let b = scale_mode(domain_max, mode); let x = scale_mode(v, mode); var t = clamp((x - a) / max(1e-20, b - a), 0.0, 1.0); t = pow(t, max(lattice.scale_params.w, 1e-6)); return select(t, 1.0 - t, lattice.scale_flags.x > 0.5); } fn map_color(t: f32) -> vec4<f32> { return textureSample(colormap_texture, colormap_sampler, clamp(t, 0.0, 1.0)); } fn linear_from_srgb(value: vec3<f32>) -> vec3<f32> { return select( value / 12.92, pow((value + vec3<f32>(0.055)) / 1.055, vec3<f32>(2.4)), value > vec3<f32>(0.04045), ); } fn srgb_from_linear(value: vec3<f32>) -> vec3<f32> { return select( 12.92 * value, 1.055 * pow(value, vec3<f32>(1.0 / 2.4)) - vec3<f32>(0.055), value > vec3<f32>(0.0031308), ); } fn apply_lighting(position: vec3<f32>, normal: vec3<f32>, color: vec3<f32>) -> vec3<f32> { var result = lighting.ambient.rgb * color; for (var i = 0u; i < min(lighting.light_count, 8u); i++) { let light = lighting.lights[i]; var direction: vec3<f32>; var attenuation = 1.0; if (light.position.w == 0.0) { direction = normalize(-light.position.xyz); } else { let delta = light.position.xyz - position; let distance = length(delta); direction = select(vec3<f32>(0, 1, 0), delta / distance, distance > 1e-6); attenuation = 1.0 / max(distance * distance, 1e-6); } result += color * light.color.rgb * light.color.a * attenuation * max(dot(normal, direction), 0.0); } return result; } fn invalid_vertex() -> VertexOutput { var out: VertexOutput; out.position = vec4<f32>(2.0, 2.0, 2.0, 1.0); out.world_position = vec3<f32>(0.0); out.normal = vec3<f32>(0.0, 0.0, 1.0); out.local_position = vec3<f32>(0.0); out.value = vec4<f32>(0.0); return out; } @vertex fn vs_2d(@builtin(vertex_index) vertex_index: u32) -> VertexOutput { let uv = array<vec2<f32>, 6>( vec2<f32>(0, 0), vec2<f32>(1, 0), vec2<f32>(0, 1), vec2<f32>(0, 1), vec2<f32>(1, 0), vec2<f32>(1, 1), )[vertex_index]; let min_cell = lattice.range_min.xy; let max_cell = lattice.range_max.xy; let first_edge = lattice.origin.xy + min_cell * lattice.spacing.xy - 0.5 * lattice.spacing.xy; let last_edge = lattice.origin.xy + max_cell * lattice.spacing.xy - 0.5 * lattice.spacing.xy; let local = vec3<f32>(first_edge + uv * (last_edge - first_edge), lattice.origin.z); let world = model.model * vec4<f32>(local, 1.0); var out: VertexOutput; out.position = camera.view_proj * world; out.world_position = world.xyz; out.normal = normalize((model.normal * vec4<f32>(0, 0, 1, 0)).xyz); out.local_position = local; out.value = vec4<f32>(0.0); return out; } @vertex fn vs_3d( @builtin(vertex_index) vertex_index: u32, @builtin(instance_index) instance_index: u32, ) -> VertexOutput { let use_sorted = lattice.filters.z > 0.5; let index = select( cell_to_linear(ordinal_to_cell(instance_index)), sorted_indices[instance_index], use_sorted, ); let cell = linear_to_cell(index); var value = vec4<f32>(0); if (u32(lattice.data_config.y + 0.5) != 2u) { value = load_value(index); } if (!cell_visible(index, value)) { return invalid_vertex(); } let face = vertex_index / 6u; if (internal_face(cell, face)) { return invalid_vertex(); } let local = lattice.origin.xyz + vec3<f32>(cell) * lattice.spacing.xyz + cube_vertex(vertex_index) * lattice.spacing.xyz * lattice.cell_scale.xyz; let world = model.model * vec4<f32>(local, 1.0); var out: VertexOutput; out.position = camera.view_proj * world; out.world_position = world.xyz; out.normal = normalize((model.normal * vec4<f32>(face_normal(face), 0.0)).xyz); out.local_position = local; out.value = value; return out; } fn shade_cell(in: VertexOutput, value: vec4<f32>) -> vec4<f32> { let mode = u32(lattice.data_config.y + 0.5); var color: vec4<f32>; if (mode == 0u) { color = map_color(scale_value(select_scalar(value))); } else if (mode == 1u) { color = value; if (lattice.data_config.z > 0.5) { color = vec4<f32>(linear_from_srgb(color.rgb), color.a); } } else { color = lattice.solid_color; } var rgb = max(color.rgb, vec3<f32>(0)); if (lattice.visual.y > 0.5) { rgb = apply_lighting(in.world_position, normalize(in.normal), rgb); } return vec4<f32>( srgb_from_linear(rgb), clamp(color.a, 0.0, 1.0) * clamp(lattice.visual.x, 0.0, 1.0), ); } @fragment fn fs_2d(in: VertexOutput) -> @location(0) vec4<f32> { let relative = (in.local_position.xy - (lattice.origin.xy - 0.5 * lattice.spacing.xy)) / lattice.spacing.xy; let cell = vec2<u32>(floor(relative)); let index = cell.x + u32(lattice.dimensions.x) * cell.y; if ( any(cell < vec2<u32>(lattice.range_min.xy)) || any(cell >= vec2<u32>(lattice.range_max.xy)) ) { discard; } let center = lattice.origin.xy + vec2<f32>(cell) * lattice.spacing.xy; let normalized = abs((in.local_position.xy - center) / lattice.spacing.xy); if (any(normalized > 0.5 * lattice.cell_scale.xy)) { discard; } var value = vec4<f32>(0); if (u32(lattice.data_config.y + 0.5) != 2u) { value = load_value(index); } if (!cell_visible(index, value)) { discard; } return shade_cell(in, value); } @fragment fn fs_3d(in: VertexOutput) -> @location(0) vec4<f32> { return shade_cell(in, in.value); }";
 
 // wgsl/world/latticespace-sort.wgsl
-var latticespace_sort_default = "struct SortTransform { mvp: mat4x4<f32>, } struct LatticeUniforms { dimensions: vec4<f32>, origin: vec4<f32>, spacing: vec4<f32>, cell_scale: vec4<f32>, range_min: vec4<f32>, range_max: vec4<f32>, data_config: vec4<f32>, visual: vec4<f32>, filters: vec4<f32>, solid_color: vec4<f32>, scale_source: vec4<f32>, scale_domain: vec4<f32>, scale_clamp: vec4<f32>, scale_params: vec4<f32>, scale_flags: vec4<f32>, colors: array<vec4<f32>, 8>, } @group(0) @binding(0) var<uniform> lattice: LatticeUniforms; @group(0) @binding(1) var<uniform> sort_transform: SortTransform; @group(0) @binding(2) var<storage, read_write> keys_out: array<u32>; @group(0) @binding(3) var<storage, read_write> indices_out: array<u32>; fn ordinal_to_cell(ordinal: u32) -> vec3<u32> { let size = vec3<u32>(lattice.range_max.xyz - lattice.range_min.xyz); return vec3<u32>(lattice.range_min.xyz) + vec3<u32>( ordinal % size.x, (ordinal / size.x) % size.y, ordinal / max(1u, size.x * size.y), ); } @compute @workgroup_size(256) fn main(@builtin(global_invocation_id) gid: vec3<u32>) { let ordinal = gid.x; if (ordinal >= arrayLength(&keys_out)) { return; } let cell = ordinal_to_cell(ordinal); let dims = vec3<u32>(lattice.dimensions.xyz); let index = cell.x + dims.x * (cell.y + dims.y * cell.z); let center = lattice.origin.xyz + vec3<f32>(cell) * lattice.spacing.xyz; let clip = sort_transform.mvp * vec4<f32>(center, 1.0); if (clip.w <= 1e-6 || clip.z < -1e-6 || clip.z > clip.w + 1e-6) { keys_out[ordinal] = 0xffffffffu; indices_out[ordinal] = index; return; } let depth = clamp(clip.z / max(clip.w, 1e-6), 0.0, 1.0); keys_out[ordinal] = u32(round((1.0 - depth) * 4294967040.0)); indices_out[ordinal] = index; }";
+var latticespace_sort_default = "struct SortTransform { mvp: mat4x4<f32>, } struct LatticeUniforms { dimensions: vec4<f32>, origin: vec4<f32>, spacing: vec4<f32>, cell_scale: vec4<f32>, range_min: vec4<f32>, range_max: vec4<f32>, data_config: vec4<f32>, visual: vec4<f32>, filters: vec4<f32>, solid_color: vec4<f32>, scale_source: vec4<f32>, scale_domain: vec4<f32>, scale_clamp: vec4<f32>, scale_params: vec4<f32>, scale_flags: vec4<f32>, } @group(0) @binding(0) var<uniform> lattice: LatticeUniforms; @group(0) @binding(1) var<uniform> sort_transform: SortTransform; @group(0) @binding(2) var<storage, read_write> keys_out: array<u32>; @group(0) @binding(3) var<storage, read_write> indices_out: array<u32>; fn ordinal_to_cell(ordinal: u32) -> vec3<u32> { let size = vec3<u32>(lattice.range_max.xyz - lattice.range_min.xyz); return vec3<u32>(lattice.range_min.xyz) + vec3<u32>( ordinal % size.x, (ordinal / size.x) % size.y, ordinal / max(1u, size.x * size.y), ); } fn invocation_index(wid: vec3<u32>, nwg: vec3<u32>, lid: u32) -> u32 { return (wid.y * nwg.x + wid.x) * 256u + lid; } @compute @workgroup_size(256) fn main( @builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>, @builtin(local_invocation_index) lid: u32, ) { let ordinal = invocation_index(wid, nwg, lid); if (ordinal >= arrayLength(&keys_out)) { return; } let cell = ordinal_to_cell(ordinal); let dims = vec3<u32>(lattice.dimensions.xyz); let index = cell.x + dims.x * (cell.y + dims.y * cell.z); let center = lattice.origin.xyz + vec3<f32>(cell) * lattice.spacing.xyz; let clip = sort_transform.mvp * vec4<f32>(center, 1.0); if (clip.w <= 1e-6 || clip.z < -1e-6 || clip.z > clip.w + 1e-6) { keys_out[ordinal] = 0xffffffffu; indices_out[ordinal] = index; return; } let depth = clamp(clip.z / max(clip.w, 1e-6), 0.0, 1.0); keys_out[ordinal] = u32(round((1.0 - depth) * 4294967040.0)); indices_out[ordinal] = index; } @compute @workgroup_size(256) fn identity( @builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>, @builtin(local_invocation_index) lid: u32, ) { let ordinal = invocation_index(wid, nwg, lid); if (ordinal >= arrayLength(&indices_out)) { return; } let cell = ordinal_to_cell(ordinal); let dims = vec3<u32>(lattice.dimensions.xyz); indices_out[ordinal] = cell.x + dims.x * (cell.y + dims.y * cell.z); }";
 
 // wgsl/world/latticespace-radix-flags.wgsl
-var latticespace_radix_flags_default = "override BIT: u32 = 0u; const WORKGROUP_SIZE: u32 = 256u; const ELEMENTS_PER_INVOCATION: u32 = 4u; const ELEMENTS_PER_WORKGROUP: u32 = WORKGROUP_SIZE * ELEMENTS_PER_INVOCATION; @group(0) @binding(0) var<storage, read> keys: array<u32>; @group(0) @binding(1) var<storage, read_write> prefix: array<u32>; @group(0) @binding(2) var<storage, read_write> block_sums: array<u32>; var<workgroup> temp: array<u32, 256>; fn zero_bit(i: u32, n: u32) -> u32 { if (i >= n) { return 0u; } return select(0u, 1u, ((keys[i] >> BIT) & 1u) == 0u); } @compute @workgroup_size(256) fn main(@builtin(local_invocation_id) lid: vec3<u32>, @builtin(workgroup_id) wid: vec3<u32>) { let tid = lid.x; let n = arrayLength(&keys); let base = wid.x * ELEMENTS_PER_WORKGROUP; let i0 = base + tid * ELEMENTS_PER_INVOCATION; let i1 = i0 + 1u; let i2 = i0 + 2u; let i3 = i0 + 3u; let v0 = zero_bit(i0, n); let v1 = zero_bit(i1, n); let v2 = zero_bit(i2, n); let v3 = zero_bit(i3, n); temp[tid] = v0 + v1 + v2 + v3; var offset = 1u; var d = WORKGROUP_SIZE / 2u; loop { workgroupBarrier(); if (d == 0u) { break; } if (tid < d) { let ai = offset * ((tid * 2u) + 1u) - 1u; let bi = offset * ((tid * 2u) + 2u) - 1u; temp[bi] = temp[bi] + temp[ai]; } offset = offset * 2u; d = d / 2u; } if (tid == 0u) { block_sums[wid.x] = temp[WORKGROUP_SIZE - 1u]; temp[WORKGROUP_SIZE - 1u] = 0u; } d = 1u; loop { offset = offset / 2u; workgroupBarrier(); if (d >= WORKGROUP_SIZE) { break; } if (tid < d) { let ai = offset * ((tid * 2u) + 1u) - 1u; let bi = offset * ((tid * 2u) + 2u) - 1u; let t = temp[ai]; temp[ai] = temp[bi]; temp[bi] = temp[bi] + t; } d = d * 2u; } workgroupBarrier(); let thread_offset = temp[tid]; if (i0 < n) { prefix[i0] = thread_offset; } if (i1 < n) { prefix[i1] = thread_offset + v0; } if (i2 < n) { prefix[i2] = thread_offset + v0 + v1; } if (i3 < n) { prefix[i3] = thread_offset + v0 + v1 + v2; } }";
+var latticespace_radix_flags_default = "const WORKGROUP_SIZE: u32 = 256u; const ELEMENTS_PER_INVOCATION: u32 = 4u; const ELEMENTS_PER_WORKGROUP: u32 = WORKGROUP_SIZE * ELEMENTS_PER_INVOCATION; const RADIX: u32 = 16u; const NO_DIGIT: u32 = 0xffffffffu; @group(0) @binding(0) var<storage, read> keys: array<u32>; @group(0) @binding(1) var<storage, read_write> ranks: array<u32>; @group(0) @binding(2) var<storage, read_write> counts: array<u32>; @group(0) @binding(3) var<uniform> shift: u32; var<workgroup> low: array<vec4<u32>, 256>; var<workgroup> high: array<vec4<u32>, 256>; var<workgroup> totals: array<vec4<u32>, 2>; fn digit(i: u32, n: u32) -> u32 { if (i >= n) { return NO_DIGIT; } return (keys[i] >> shift) & (RADIX - 1u); } fn lanes(d: u32, word: u32) -> vec4<u32> { let words = vec4<u32>(word, word + 1u, word + 2u, word + 3u); return select(vec4<u32>(0u), vec4<u32>(1u << ((d & 1u) * 16u)), words == vec4<u32>(d >> 1u)); } fn count_of(lo: vec4<u32>, hi: vec4<u32>, d: u32) -> u32 { let word = d >> 1u; let packed = select(hi[(word - 4u) & 3u], lo[word & 3u], word < 4u); return (packed >> ((d & 1u) * 16u)) & 0xffffu; } fn workgroup_index(wid: vec3<u32>, nwg: vec3<u32>) -> u32 { return wid.y * nwg.x + wid.x; } @compute @workgroup_size(256) fn main( @builtin(local_invocation_id) lid: vec3<u32>, @builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>, ) { let tid = lid.x; let n = arrayLength(&keys); let block = workgroup_index(wid, nwg); let i0 = block * ELEMENTS_PER_WORKGROUP + tid * ELEMENTS_PER_INVOCATION; let i1 = i0 + 1u; let i2 = i0 + 2u; let i3 = i0 + 3u; let d0 = digit(i0, n); let d1 = digit(i1, n); let d2 = digit(i2, n); let d3 = digit(i3, n); low[tid] = lanes(d0, 0u) + lanes(d1, 0u) + lanes(d2, 0u) + lanes(d3, 0u); high[tid] = lanes(d0, 4u) + lanes(d1, 4u) + lanes(d2, 4u) + lanes(d3, 4u); var offset = 1u; var d = WORKGROUP_SIZE / 2u; loop { workgroupBarrier(); if (d == 0u) { break; } if (tid < d) { let ai = offset * ((tid * 2u) + 1u) - 1u; let bi = offset * ((tid * 2u) + 2u) - 1u; low[bi] = low[bi] + low[ai]; high[bi] = high[bi] + high[ai]; } offset = offset * 2u; d = d / 2u; } if (tid == 0u) { totals[0] = low[WORKGROUP_SIZE - 1u]; totals[1] = high[WORKGROUP_SIZE - 1u]; low[WORKGROUP_SIZE - 1u] = vec4<u32>(0u); high[WORKGROUP_SIZE - 1u] = vec4<u32>(0u); } d = 1u; loop { offset = offset / 2u; workgroupBarrier(); if (d >= WORKGROUP_SIZE) { break; } if (tid < d) { let ai = offset * ((tid * 2u) + 1u) - 1u; let bi = offset * ((tid * 2u) + 2u) - 1u; let t_low = low[ai]; let t_high = high[ai]; low[ai] = low[bi]; high[ai] = high[bi]; low[bi] = low[bi] + t_low; high[bi] = high[bi] + t_high; } d = d * 2u; } workgroupBarrier(); let lo = low[tid]; let hi = high[tid]; if (i0 < n) { ranks[i0] = count_of(lo, hi, d0); } if (i1 < n) { ranks[i1] = count_of(lo, hi, d1) + select(0u, 1u, d0 == d1); } if (i2 < n) { ranks[i2] = count_of(lo, hi, d2) + select(0u, 1u, d0 == d2) + select(0u, 1u, d1 == d2); } if (i3 < n) { ranks[i3] = count_of(lo, hi, d3) + select(0u, 1u, d0 == d3) + select(0u, 1u, d1 == d3) + select(0u, 1u, d2 == d3); } let num_blocks = arrayLength(&counts) / RADIX; if (tid < RADIX && block < num_blocks) { counts[tid * num_blocks + block] = count_of(totals[0], totals[1], tid); } }";
 
 // wgsl/world/latticespace-radix-scatter-pairs.wgsl
-var latticespace_radix_scatter_pairs_default = "override BIT: u32 = 0u; @group(0) @binding(0) var<storage, read> keys_in: array<u32>; @group(0) @binding(1) var<storage, read> values_in: array<u32>; @group(0) @binding(2) var<storage, read> prefix: array<u32>; @group(0) @binding(3) var<storage, read_write> keys_out: array<u32>; @group(0) @binding(4) var<storage, read_write> values_out: array<u32>; @compute @workgroup_size(256) fn main(@builtin(global_invocation_id) gid: vec3<u32>) { let i = gid.x; let n = arrayLength(&keys_in); if (i >= n) { return; } let k = keys_in[i]; let is_zero = ((k >> BIT) & 1u) == 0u; let zero_pos = prefix[i]; let last_key = keys_in[n - 1u]; let zero_count = prefix[n - 1u] + select(0u, 1u, ((last_key >> BIT) & 1u) == 0u); let one_pos = zero_count + (i - zero_pos); let dst = select(one_pos, zero_pos, is_zero); keys_out[dst] = k; values_out[dst] = values_in[i]; }";
+var latticespace_radix_scatter_pairs_default = "override SHIFT: u32 = 0u; const RADIX: u32 = 16u; @group(0) @binding(0) var<storage, read> keys_in: array<u32>; @group(0) @binding(1) var<storage, read> values_in: array<u32>; @group(0) @binding(2) var<storage, read> ranks: array<u32>; @group(0) @binding(3) var<storage, read_write> keys_out: array<u32>; @group(0) @binding(4) var<storage, read_write> values_out: array<u32>; @group(0) @binding(5) var<storage, read> offsets: array<u32>; fn invocation_index(wid: vec3<u32>, nwg: vec3<u32>, lid: u32) -> u32 { return (wid.y * nwg.x + wid.x) * 256u + lid; } @compute @workgroup_size(256) fn main( @builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>, @builtin(local_invocation_index) lid: u32, ) { let i = invocation_index(wid, nwg, lid); let n = arrayLength(&keys_in); if (i >= n) { return; } let k = keys_in[i]; let d = (k >> SHIFT) & (RADIX - 1u); let dst = offsets[d * (arrayLength(&offsets) / RADIX) + i / 1024u] + ranks[i]; keys_out[dst] = k; values_out[dst] = values_in[i]; }";
 
 // wgsl/compute/scan-block-exclusive-u32.wgsl
-var scan_block_exclusive_u32_default = "const WORKGROUP_SIZE: u32 = 256u; const ELEMENTS_PER_INVOCATION: u32 = 4u; const ELEMENTS_PER_WORKGROUP: u32 = WORKGROUP_SIZE * ELEMENTS_PER_INVOCATION; @group(0) @binding(0) var<storage, read> input: array<u32>; @group(0) @binding(1) var<storage, read_write> output: array<u32>; @group(0) @binding(2) var<storage, read_write> block_sums: array<u32>; var<workgroup> temp: array<u32, 256>; @compute @workgroup_size(256) fn main(@builtin(local_invocation_id) lid: vec3<u32>, @builtin(workgroup_id) wid: vec3<u32>) { let tid = lid.x; let n = arrayLength(&input); let base = wid.x * ELEMENTS_PER_WORKGROUP; let i0 = base + tid * ELEMENTS_PER_INVOCATION; let i1 = i0 + 1u; let i2 = i0 + 2u; let i3 = i0 + 3u; let v0 = select(0u, input[i0], i0 < n); let v1 = select(0u, input[i1], i1 < n); let v2 = select(0u, input[i2], i2 < n); let v3 = select(0u, input[i3], i3 < n); temp[tid] = v0 + v1 + v2 + v3; var offset = 1u; var d = WORKGROUP_SIZE / 2u; loop { workgroupBarrier(); if (d == 0u) { break; } if (tid < d) { let i1 = offset * ((tid * 2u) + 1u) - 1u; let i2 = offset * ((tid * 2u) + 2u) - 1u; temp[i2] = temp[i2] + temp[i1]; } offset = offset * 2u; d = d / 2u; } if (tid == 0u) { block_sums[wid.x] = temp[WORKGROUP_SIZE - 1u]; temp[WORKGROUP_SIZE - 1u] = 0u; } d = 1u; loop { offset = offset / 2u; workgroupBarrier(); if (d >= WORKGROUP_SIZE) { break; } if (tid < d) { let i1 = offset * ((tid * 2u) + 1u) - 1u; let i2 = offset * ((tid * 2u) + 2u) - 1u; let t = temp[i1]; temp[i1] = temp[i2]; temp[i2] = temp[i2] + t; } d = d * 2u; } workgroupBarrier(); let thread_offset = temp[tid]; if (i0 < n) { output[i0] = thread_offset; } if (i1 < n) { output[i1] = thread_offset + v0; } if (i2 < n) { output[i2] = thread_offset + v0 + v1; } if (i3 < n) { output[i3] = thread_offset + v0 + v1 + v2; } }";
+var scan_block_exclusive_u32_default = "const WORKGROUP_SIZE: u32 = 256u; const ELEMENTS_PER_INVOCATION: u32 = 4u; const ELEMENTS_PER_WORKGROUP: u32 = WORKGROUP_SIZE * ELEMENTS_PER_INVOCATION; @group(0) @binding(0) var<storage, read> input: array<u32>; @group(0) @binding(1) var<storage, read_write> output: array<u32>; @group(0) @binding(2) var<storage, read_write> block_sums: array<u32>; var<workgroup> temp: array<u32, 256>; fn workgroup_index(wid: vec3<u32>, nwg: vec3<u32>) -> u32 { return wid.y * nwg.x + wid.x; } @compute @workgroup_size(256) fn main( @builtin(local_invocation_id) lid: vec3<u32>, @builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>, ) { let tid = lid.x; let n = arrayLength(&input); let block = workgroup_index(wid, nwg); let base = block * ELEMENTS_PER_WORKGROUP; let i0 = base + tid * ELEMENTS_PER_INVOCATION; let i1 = i0 + 1u; let i2 = i0 + 2u; let i3 = i0 + 3u; let v0 = select(0u, input[i0], i0 < n); let v1 = select(0u, input[i1], i1 < n); let v2 = select(0u, input[i2], i2 < n); let v3 = select(0u, input[i3], i3 < n); temp[tid] = v0 + v1 + v2 + v3; var offset = 1u; var d = WORKGROUP_SIZE / 2u; loop { workgroupBarrier(); if (d == 0u) { break; } if (tid < d) { let i1 = offset * ((tid * 2u) + 1u) - 1u; let i2 = offset * ((tid * 2u) + 2u) - 1u; temp[i2] = temp[i2] + temp[i1]; } offset = offset * 2u; d = d / 2u; } if (tid == 0u) { if (block < arrayLength(&block_sums)) { block_sums[block] = temp[WORKGROUP_SIZE - 1u]; } temp[WORKGROUP_SIZE - 1u] = 0u; } d = 1u; loop { offset = offset / 2u; workgroupBarrier(); if (d >= WORKGROUP_SIZE) { break; } if (tid < d) { let i1 = offset * ((tid * 2u) + 1u) - 1u; let i2 = offset * ((tid * 2u) + 2u) - 1u; let t = temp[i1]; temp[i1] = temp[i2]; temp[i2] = temp[i2] + t; } d = d * 2u; } workgroupBarrier(); let thread_offset = temp[tid]; if (i0 < n) { output[i0] = thread_offset; } if (i1 < n) { output[i1] = thread_offset + v0; } if (i2 < n) { output[i2] = thread_offset + v0 + v1; } if (i3 < n) { output[i3] = thread_offset + v0 + v1 + v2; } }";
 
 // wgsl/compute/scan-add-block-offsets-u32.wgsl
-var scan_add_block_offsets_u32_default = "const ELEMENTS_PER_WORKGROUP: u32 = 1024u; @group(0) @binding(0) var<storage, read_write> data: array<u32>; @group(0) @binding(1) var<storage, read> block_offsets: array<u32>; @compute @workgroup_size(256) fn main(@builtin(global_invocation_id) gid: vec3<u32>) { let i = gid.x; let n = arrayLength(&data); if (i >= n) { return; } let block = i / ELEMENTS_PER_WORKGROUP; let off = block_offsets[block]; data[i] = data[i] + off; }";
+var scan_add_block_offsets_u32_default = "const ELEMENTS_PER_WORKGROUP: u32 = 1024u; @group(0) @binding(0) var<storage, read_write> data: array<u32>; @group(0) @binding(1) var<storage, read> block_offsets: array<u32>; fn invocation_index(wid: vec3<u32>, nwg: vec3<u32>, lid: u32) -> u32 { return (wid.y * nwg.x + wid.x) * 256u + lid; } @compute @workgroup_size(256) fn main( @builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>, @builtin(local_invocation_index) lid: u32, ) { let i = invocation_index(wid, nwg, lid); let n = arrayLength(&data); if (i >= n) { return; } let block = i / ELEMENTS_PER_WORKGROUP; let off = block_offsets[block]; data[i] = data[i] + off; }";
 
 // typescript/core/resources.ts
 var refreshWasmStagingViews = (ctx) => {
@@ -14410,9 +17804,22 @@ var getOrCreatePipeline = (ctx, material, instanced = false, skinned = false, sk
   if (instanced && skinned) throw new Error("Renderer: instanced + skinned pipelines are not supported (attribute layout conflict).");
   if (skinned8 && !skinned) skinned = true;
   const shadows = receiveShadow && material instanceof StandardMaterial && ctx.shadowRenderer.activeViewCount > 0;
+  const plan = material instanceof StandardMaterial ? material.getLayoutPlan() : null;
+  const variant = (instanced ? 1 : 0) | (skinned ? 2 : 0) | (skinned8 ? 4 : 0) | (mirrored ? 8 : 0) | (forceNoDepthWrite ? 16 : 0) | (shadows ? 32 : 0);
+  let memos = ctx.materialPipelineMemos.get(material);
+  const memo = memos?.[variant];
+  if (memo && memo.blendMode === material.blendMode && memo.cullMode === material.cullMode && memo.depthWrite === material.depthWrite && memo.depthTest === material.depthTest && memo.plan === plan) return memo.pipeline;
+  if (!memos) {
+    memos = [];
+    ctx.materialPipelineMemos.set(material, memos);
+  }
+  const remember = (pipeline2) => {
+    memos[variant] = { blendMode: material.blendMode, cullMode: material.cullMode, depthWrite: material.depthWrite, depthTest: material.depthTest, plan, pipeline: pipeline2 };
+    return pipeline2;
+  };
   const key = getPipelineCacheKey(ctx, material, instanced, skinned, skinned8, mirrored, forceNoDepthWrite, shadows);
   let pipeline = ctx.pipelineCache.get(key);
-  if (pipeline) return pipeline;
+  if (pipeline) return remember(pipeline);
   const shaderCode = material.getShaderCode({ instanced, skinned, skinned8, shadows, shadowGroup: skinned ? 3 : 2 });
   let shaderModule = ctx.shaderCache.get(shaderCode);
   if (!shaderModule) {
@@ -14574,7 +17981,7 @@ var getOrCreatePipeline = (ctx, material, instanced = false, skinned = false, sk
     }
   });
   ctx.pipelineCache.set(key, pipeline);
-  return pipeline;
+  return remember(pipeline);
 };
 var getPipelineCacheKey = (ctx, material, instanced, skinned, skinned8, mirrored, forceNoDepthWrite = false, receiveShadow = false) => {
   const ctorId = getObjectId(ctx, material.constructor);
@@ -15124,7 +18531,7 @@ var drawInstancedRun = (ctx, pass, geometry, material, items, start, count) => {
   const cacheIndex = ctx.instanceRunCacheIndex++;
   let cache = ctx.instanceRunCache[cacheIndex];
   const store = TransformStore.global();
-  const world = store.f32();
+  const world = store.u32();
   let reusable = !!cache && cache.generation === ctx.instanceBufferGeneration && cache.offset === dstOffset && cache.count === count;
   if (reusable) {
     for (let i = 0; i < count && reusable; i++) {
@@ -15135,7 +18542,7 @@ var drawInstancedRun = (ctx, pass, geometry, material, items, start, count) => {
       }
       const base = mesh.transform.worldMatrixPtr >>> 2;
       const snapshotBase = i * 16;
-      for (let j = 0; j < 16; j++) if (!Object.is(cache.matrices[snapshotBase + j], world[base + j])) {
+      for (let j = 0; j < 16; j++) if (cache.matrices[snapshotBase + j] !== world[base + j]) {
         reusable = false;
         break;
       }
@@ -15143,10 +18550,10 @@ var drawInstancedRun = (ctx, pass, geometry, material, items, start, count) => {
   }
   if (!reusable) {
     const ptrsPtr = frameArena.alloc(count * 4, 4);
-    const u32 = store.u32();
+    const u32 = world;
     const ptrsBase = ptrsPtr >>> 2;
     if (!cache || cache.count !== count) {
-      cache = { generation: ctx.instanceBufferGeneration, offset: dstOffset, count, meshes: new Array(count), matrices: new Float32Array(count * 16) };
+      cache = { generation: ctx.instanceBufferGeneration, offset: dstOffset, count, meshes: new Array(count), matrices: new Uint32Array(count * 16) };
       ctx.instanceRunCache[cacheIndex] = cache;
     }
     cache.generation = ctx.instanceBufferGeneration;
@@ -15178,10 +18585,48 @@ var drawInstancedRun = (ctx, pass, geometry, material, items, start, count) => {
   else pass.draw(geometry.vertexCount, count);
   ctx.instanceBufferOffset = dstEnd;
 };
+var SORT_DIGIT_BITS = 4;
+var SORT_RADIX = 1 << SORT_DIGIT_BITS;
+var SORT_PASSES = 32 / SORT_DIGIT_BITS;
+var SORT_SHIFT_STRIDE = 256;
+var getSortShiftBuffer = (ctx) => {
+  if (ctx.sortShiftBuffer) return ctx.sortShiftBuffer;
+  const buffer = ctx.device.createBuffer({ label: "RadixSort.shifts", size: SORT_PASSES * SORT_SHIFT_STRIDE, usage: GPUBufferUsage.UNIFORM, mappedAtCreation: true });
+  const words = new Uint32Array(buffer.getMappedRange());
+  for (let pass = 0; pass < SORT_PASSES; pass++) words[pass * SORT_SHIFT_STRIDE >>> 2] = pass * SORT_DIGIT_BITS;
+  buffer.unmap();
+  ctx.sortShiftBuffer = buffer;
+  return buffer;
+};
+var sortShiftOffsets = Array.from({ length: SORT_PASSES }, (_, pass) => [pass * SORT_SHIFT_STRIDE]);
+var sortScanKey = (ctx, levels, blocks) => {
+  let key = "";
+  for (let level = 1, count = blocks; count > 1; level++) {
+    count = ceilDiv(count, 1024);
+    key += `:${getObjectId(ctx, levels[level].blockSums)}:${getObjectId(ctx, levels[level].blockOffsets)}`;
+  }
+  return key;
+};
+var encodeSortScanSteps = (pass, steps) => {
+  for (const step of steps) {
+    pass.setPipeline(step.pipeline);
+    pass.setBindGroup(0, step.bindGroup);
+    pass.dispatchWorkgroups(...step.workgroups);
+  }
+};
+var assertSortBinding = (ctx, label, count, bytes) => {
+  const limit = ctx.device.limits.maxStorageBufferBindingSize;
+  assert(bytes <= limit, `${label}: sorting ${count} elements needs a ${bytes}-byte binding, which exceeds device.limits.maxStorageBufferBindingSize (${limit}); request larger maxStorageBufferBindingSize and maxBufferSize limits through the renderer's device descriptor`);
+};
+var clampSortCapacity = (ctx, label, count, capacity) => {
+  const limit = ctx.device.limits.maxBufferSize;
+  assert(count * 4 <= limit, `${label}: sorting ${count} elements needs a ${count * 4}-byte buffer, which exceeds device.limits.maxBufferSize (${limit}); request larger maxStorageBufferBindingSize and maxBufferSize limits through the renderer's device descriptor`);
+  return Math.max(count, Math.min(capacity, Math.floor(limit / 4)));
+};
 var getOrCreateSplatFieldSortState = (ctx, field) => {
   let state = ctx.splatFieldSortStates.get(field);
   if (!state) {
-    state = { sortedIndexBuffer: null, sortedIndexCapacity: 0, transformBuffer: null, lastMvp: new Float32Array(16), lastRevision: -1, lastCount: -1, valid: false, sortCount: 0, radixBindGroupKey: null, radixBindGroups: [] };
+    state = { sortedIndexBuffer: null, sortedIndexCapacity: 0, transformBuffer: null, lastMvp: new Float32Array(16), lastRevision: -1, lastCount: -1, valid: false, sortCount: 0, radixBindGroupKey: null, radixBindGroups: [], scanSteps: [], elementWorkgroups: [0, 1, 1], blockWorkgroups: [0, 1, 1] };
     ctx.splatFieldSortStates.set(field, state);
   }
   if (!state.transformBuffer) state.transformBuffer = ctx.device.createBuffer({ size: 16 * 4, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
@@ -15189,6 +18634,8 @@ var getOrCreateSplatFieldSortState = (ctx, field) => {
     state.sortedIndexBuffer?.destroy();
     let cap = Math.max(1, state.sortedIndexCapacity || 256);
     while (cap < field.splatCount) cap *= 2;
+    assertSortBinding(ctx, "SplatField", field.splatCount, field.splatCount * 4);
+    cap = clampSortCapacity(ctx, "SplatField", field.splatCount, Math.min(cap, Math.floor(ctx.device.limits.maxStorageBufferBindingSize / 4)));
     state.sortedIndexCapacity = cap;
     state.sortedIndexBuffer = ctx.device.createBuffer({ size: cap * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC });
     state.valid = false;
@@ -15207,6 +18654,7 @@ var ensureSplatSortCapacity = (ctx, count) => {
   if (count <= ctx.splatSortCapacity) return;
   let cap = Math.max(1, ctx.splatSortCapacity || 256);
   while (cap < count) cap *= 2;
+  cap = clampSortCapacity(ctx, "SplatField", count, cap);
   const keyUsage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST;
   const indexUsage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST;
   ctx.splatSortKeyA?.destroy();
@@ -15228,6 +18676,7 @@ var ensureSplatSortScanLevel = (ctx, level, count) => {
     scanLevel.blockSums?.destroy();
     let cap = Math.max(1, scanLevel.blockSumsCapacity || 1);
     while (cap < count) cap *= 2;
+    cap = clampSortCapacity(ctx, "SplatField", count, cap);
     scanLevel.blockSumsCapacity = cap;
     scanLevel.blockSums = ctx.device.createBuffer({ size: cap * 4, usage: GPUBufferUsage.STORAGE });
   }
@@ -15235,17 +18684,21 @@ var ensureSplatSortScanLevel = (ctx, level, count) => {
     scanLevel.blockOffsets?.destroy();
     let cap = Math.max(1, scanLevel.blockOffsetsCapacity || 1);
     while (cap < count) cap *= 2;
+    cap = clampSortCapacity(ctx, "SplatField", count, cap);
     scanLevel.blockOffsetsCapacity = cap;
     scanLevel.blockOffsets = ctx.device.createBuffer({ size: cap * 4, usage: GPUBufferUsage.STORAGE });
   }
   return scanLevel;
 };
-var ensureSplatSortFrameCapacity = (ctx, count, level = 0) => {
+var ensureSplatSortFrameCapacity = (ctx, count) => {
   if (count <= 0) return;
-  if (level === 0) ensureSplatSortCapacity(ctx, count);
-  const numBlocks = ceilDiv(count, 512);
-  ensureSplatSortScanLevel(ctx, level, numBlocks);
-  if (numBlocks > 1) ensureSplatSortFrameCapacity(ctx, numBlocks, level + 1);
+  ensureSplatSortCapacity(ctx, count);
+  let entries = SORT_RADIX * ceilDiv(count, 1024);
+  ensureSplatSortScanLevel(ctx, 0, entries);
+  for (let level = 1; entries > 1; level++) {
+    entries = ceilDiv(entries, 1024);
+    ensureSplatSortScanLevel(ctx, level, entries);
+  }
 };
 var getSplatFieldBindGroupLayout = (ctx) => {
   if (ctx.splatFieldBindGroupLayout) return ctx.splatFieldBindGroupLayout;
@@ -15298,11 +18751,11 @@ var getSplatFieldBindGroupKey = (ctx, field, state) => {
   const centerOpacity = field.centerOpacityBuffer;
   const rotation = field.rotationBuffer;
   const scale = field.scaleBuffer;
-  const color = field.colorBuffer;
+  const color2 = field.colorBuffer;
   const uniform = field.uniformBuffer;
   const sorted = state.sortedIndexBuffer;
   const sh = field.shBuffer;
-  return `splatfield:${centerOpacity ? getObjectId(ctx, centerOpacity) : 0}:${rotation ? getObjectId(ctx, rotation) : 0}:${scale ? getObjectId(ctx, scale) : 0}:${color ? getObjectId(ctx, color) : 0}:${sorted ? getObjectId(ctx, sorted) : 0}:${uniform ? getObjectId(ctx, uniform) : 0}:${sh ? getObjectId(ctx, sh) : 0}`;
+  return `splatfield:${centerOpacity ? getObjectId(ctx, centerOpacity) : 0}:${rotation ? getObjectId(ctx, rotation) : 0}:${scale ? getObjectId(ctx, scale) : 0}:${color2 ? getObjectId(ctx, color2) : 0}:${sorted ? getObjectId(ctx, sorted) : 0}:${uniform ? getObjectId(ctx, uniform) : 0}:${sh ? getObjectId(ctx, sh) : 0}`;
 };
 var ensureSplatFieldBindGroup = (ctx, field) => {
   field.upload(ctx.device, ctx.queue);
@@ -15357,7 +18810,8 @@ var getSplatSortFlagsBindGroupLayout = (ctx) => {
     entries: [
       { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: "read-only-storage" } },
       { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: "storage" } },
-      { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: "storage" } }
+      { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: "storage" } },
+      { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: "uniform", hasDynamicOffset: true, minBindingSize: 4 } }
     ]
   });
   return ctx.splatSortFlagsBindGroupLayout;
@@ -15391,7 +18845,8 @@ var getSplatSortScatterBindGroupLayout = (ctx) => {
       { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: "read-only-storage" } },
       { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: "read-only-storage" } },
       { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: "storage" } },
-      { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: "storage" } }
+      { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: "storage" } },
+      { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: "read-only-storage" } }
     ]
   });
   return ctx.splatSortScatterBindGroupLayout;
@@ -15410,16 +18865,15 @@ var getOrCreateSplatSortKeygenPipeline = (ctx) => {
   ctx.computePipelineCache.set(key, pipeline);
   return pipeline;
 };
-var getOrCreateSplatSortFlagsPipeline = (ctx, bit) => {
-  const key = `splat:sort:flags:${bit | 0}`;
+var getOrCreateSplatSortFlagsPipeline = (ctx) => {
+  const key = "splat:sort:flags";
   const cached = ctx.computePipelineCache.get(key);
   if (cached) return cached;
   const pipeline = ctx.device.createComputePipeline({
     layout: ctx.device.createPipelineLayout({ bindGroupLayouts: [getSplatSortFlagsBindGroupLayout(ctx)] }),
     compute: {
       module: getOrCreateShaderModule(ctx, splatfield_radix_flags_default),
-      entryPoint: "main",
-      constants: { BIT: bit | 0 }
+      entryPoint: "main"
     }
   });
   ctx.computePipelineCache.set(key, pipeline);
@@ -15453,8 +18907,8 @@ var getOrCreateSplatSortScanAddPipeline = (ctx) => {
   ctx.computePipelineCache.set(key, pipeline);
   return pipeline;
 };
-var getOrCreateSplatSortScatterPipeline = (ctx, bit) => {
-  const key = `splat:sort:scatter:${bit | 0}`;
+var getOrCreateSplatSortScatterPipeline = (ctx, shift) => {
+  const key = `splat:sort:scatter:${shift | 0}`;
   const cached = ctx.computePipelineCache.get(key);
   if (cached) return cached;
   const pipeline = ctx.device.createComputePipeline({
@@ -15462,39 +18916,27 @@ var getOrCreateSplatSortScatterPipeline = (ctx, bit) => {
     compute: {
       module: getOrCreateShaderModule(ctx, splatfield_radix_scatter_pairs_default),
       entryPoint: "main",
-      constants: { BIT: bit | 0 }
+      constants: { SHIFT: shift | 0 }
     }
   });
   ctx.computePipelineCache.set(key, pipeline);
   return pipeline;
 };
-var encodeSplatSortScanExclusive = (ctx, pass, input, count, out, level = 0) => {
-  if (count <= 0) return;
-  const numBlocks = ceilDiv(count, 512);
+var buildSplatSortScanSteps = (ctx, input, count, out, level, steps) => {
+  const numBlocks = ceilDiv(count, 1024);
   const scanLevel = ensureSplatSortScanLevel(ctx, level, numBlocks);
-  const scanBlocksBg = ctx.device.createBindGroup({
-    layout: getSplatSortScanBlockBindGroupLayout(ctx),
-    entries: [
-      { binding: 0, resource: bindSizedBuffer(ctx, input, count * 4) },
-      { binding: 1, resource: bindSizedBuffer(ctx, out, count * 4) },
-      { binding: 2, resource: bindSizedBuffer(ctx, scanLevel.blockSums, numBlocks * 4) }
-    ]
-  });
-  pass.setPipeline(getOrCreateSplatSortScanBlockPipeline(ctx));
-  pass.setBindGroup(0, scanBlocksBg);
-  pass.dispatchWorkgroups(numBlocks, 1, 1);
+  const max = ctx.device.limits.maxComputeWorkgroupsPerDimension;
+  steps.push({ pipeline: getOrCreateSplatSortScanBlockPipeline(ctx), workgroups: workgroupsFolded(count, 1024, max), bindGroup: ctx.device.createBindGroup({ layout: getSplatSortScanBlockBindGroupLayout(ctx), entries: [
+    { binding: 0, resource: bindSizedBuffer(ctx, input, count * 4) },
+    { binding: 1, resource: bindSizedBuffer(ctx, out, count * 4) },
+    { binding: 2, resource: bindSizedBuffer(ctx, scanLevel.blockSums, numBlocks * 4) }
+  ] }) });
   if (numBlocks <= 1) return;
-  encodeSplatSortScanExclusive(ctx, pass, scanLevel.blockSums, numBlocks, scanLevel.blockOffsets, level + 1);
-  const addOffsetsBg = ctx.device.createBindGroup({
-    layout: getSplatSortScanAddBindGroupLayout(ctx),
-    entries: [
-      { binding: 0, resource: bindSizedBuffer(ctx, out, count * 4) },
-      { binding: 1, resource: bindSizedBuffer(ctx, scanLevel.blockOffsets, numBlocks * 4) }
-    ]
-  });
-  pass.setPipeline(getOrCreateSplatSortScanAddPipeline(ctx));
-  pass.setBindGroup(0, addOffsetsBg);
-  pass.dispatchWorkgroups(ceilDiv(count, 256), 1, 1);
+  buildSplatSortScanSteps(ctx, scanLevel.blockSums, numBlocks, scanLevel.blockOffsets, level + 1, steps);
+  steps.push({ pipeline: getOrCreateSplatSortScanAddPipeline(ctx), workgroups: workgroupsFolded(count, 256, max), bindGroup: ctx.device.createBindGroup({ layout: getSplatSortScanAddBindGroupLayout(ctx), entries: [
+    { binding: 0, resource: bindSizedBuffer(ctx, out, count * 4) },
+    { binding: 1, resource: bindSizedBuffer(ctx, scanLevel.blockOffsets, numBlocks * 4) }
+  ] }) });
 };
 var encodeSplatFieldSort = (ctx, pass, field, state) => {
   if (!field.centerOpacityBuffer) return null;
@@ -15505,21 +18947,23 @@ var encodeSplatFieldSort = (ctx, pass, field, state) => {
   const mvpPtr = frameArena.allocF32(16);
   mat4f.mul(mvpPtr, ctx.cameraUniformStagingPtr, field.transform.worldMatrixPtr);
   ctx.queue.writeBuffer(state.transformBuffer, 0, driver.bytes(), mvpPtr, 16 * 4);
-  const blocks = ceilDiv(count, 1024);
-  const scan = ensureSplatSortScanLevel(ctx, 0, blocks);
-  const bindGroupKey = [count, field.centerOpacityBuffer, state.transformBuffer, ctx.splatSortKeyA, ctx.splatSortKeyB, ctx.splatSortIndexA, ctx.splatSortIndexB, ctx.splatSortPrefix, scan.blockSums, scan.blockOffsets].map((value) => typeof value === "number" ? value : getObjectId(ctx, value)).join(":");
+  const digits = SORT_RADIX * ceilDiv(count, 1024);
+  const scan = ensureSplatSortScanLevel(ctx, 0, digits);
+  const bindGroupKey = [count, field.centerOpacityBuffer, state.transformBuffer, ctx.splatSortKeyA, ctx.splatSortKeyB, ctx.splatSortIndexA, ctx.splatSortIndexB, ctx.splatSortPrefix, scan.blockSums, scan.blockOffsets].map((value) => typeof value === "number" ? value : getObjectId(ctx, value)).join(":") + sortScanKey(ctx, ctx.splatSortScanLevels, digits);
   if (state.radixBindGroupKey !== bindGroupKey) {
     const flags = (keys) => ctx.device.createBindGroup({ layout: getSplatSortFlagsBindGroupLayout(ctx), entries: [
       { binding: 0, resource: bindSizedBuffer(ctx, keys, count * 4) },
       { binding: 1, resource: bindSizedBuffer(ctx, ctx.splatSortPrefix, count * 4) },
-      { binding: 2, resource: bindSizedBuffer(ctx, scan.blockSums, blocks * 4) }
+      { binding: 2, resource: bindSizedBuffer(ctx, scan.blockSums, digits * 4) },
+      { binding: 3, resource: { buffer: getSortShiftBuffer(ctx), offset: 0, size: 4 } }
     ] });
     const scatter = (keysIn, valuesIn, keysOut, valuesOut) => ctx.device.createBindGroup({ layout: getSplatSortScatterBindGroupLayout(ctx), entries: [
       { binding: 0, resource: bindSizedBuffer(ctx, keysIn, count * 4) },
       { binding: 1, resource: bindSizedBuffer(ctx, valuesIn, count * 4) },
       { binding: 2, resource: bindSizedBuffer(ctx, ctx.splatSortPrefix, count * 4) },
       { binding: 3, resource: bindSizedBuffer(ctx, keysOut, count * 4) },
-      { binding: 4, resource: bindSizedBuffer(ctx, valuesOut, count * 4) }
+      { binding: 4, resource: bindSizedBuffer(ctx, valuesOut, count * 4) },
+      { binding: 5, resource: bindSizedBuffer(ctx, scan.blockOffsets, digits * 4) }
     ] });
     state.radixBindGroups = [
       ctx.device.createBindGroup({ layout: getSplatSortKeygenBindGroupLayout(ctx), entries: [
@@ -15531,34 +18975,29 @@ var encodeSplatFieldSort = (ctx, pass, field, state) => {
       flags(ctx.splatSortKeyA),
       flags(ctx.splatSortKeyB),
       scatter(ctx.splatSortKeyA, ctx.splatSortIndexA, ctx.splatSortKeyB, ctx.splatSortIndexB),
-      scatter(ctx.splatSortKeyB, ctx.splatSortIndexB, ctx.splatSortKeyA, ctx.splatSortIndexA),
-      blocks > 1 ? ctx.device.createBindGroup({ layout: getSplatSortScanAddBindGroupLayout(ctx), entries: [
-        { binding: 0, resource: bindSizedBuffer(ctx, ctx.splatSortPrefix, count * 4) },
-        { binding: 1, resource: bindSizedBuffer(ctx, scan.blockOffsets, blocks * 4) }
-      ] }) : null
+      scatter(ctx.splatSortKeyB, ctx.splatSortIndexB, ctx.splatSortKeyA, ctx.splatSortIndexA)
     ];
+    state.scanSteps = [];
+    buildSplatSortScanSteps(ctx, scan.blockSums, digits, scan.blockOffsets, 1, state.scanSteps);
     state.radixBindGroupKey = bindGroupKey;
+    state.elementWorkgroups = workgroupsFolded(count, 256, ctx.device.limits.maxComputeWorkgroupsPerDimension);
+    state.blockWorkgroups = workgroupsFolded(count, 1024, ctx.device.limits.maxComputeWorkgroupsPerDimension);
   }
   pass.setPipeline(getOrCreateSplatSortKeygenPipeline(ctx));
   pass.setBindGroup(0, state.radixBindGroups[0]);
-  pass.dispatchWorkgroups(ceilDiv(count, 256), 1, 1);
+  pass.dispatchWorkgroups(...state.elementWorkgroups);
   let keyIn = ctx.splatSortKeyA;
   let keyOut = ctx.splatSortKeyB;
   let valueIn = ctx.splatSortIndexA;
   let valueOut = ctx.splatSortIndexB;
-  for (let bit = 0; bit < 32; bit++) {
-    pass.setPipeline(getOrCreateSplatSortFlagsPipeline(ctx, bit));
-    pass.setBindGroup(0, state.radixBindGroups[1 + (bit & 1)]);
-    pass.dispatchWorkgroups(blocks, 1, 1);
-    if (blocks > 1) {
-      encodeSplatSortScanExclusive(ctx, pass, scan.blockSums, blocks, scan.blockOffsets, 1);
-      pass.setPipeline(getOrCreateSplatSortScanAddPipeline(ctx));
-      pass.setBindGroup(0, state.radixBindGroups[5]);
-      pass.dispatchWorkgroups(ceilDiv(count, 256), 1, 1);
-    }
-    pass.setPipeline(getOrCreateSplatSortScatterPipeline(ctx, bit));
-    pass.setBindGroup(0, state.radixBindGroups[3 + (bit & 1)]);
-    pass.dispatchWorkgroups(ceilDiv(count, 256), 1, 1);
+  for (let shift = 0, parity = 0; shift < 32; shift += SORT_DIGIT_BITS, parity ^= 1) {
+    pass.setPipeline(getOrCreateSplatSortFlagsPipeline(ctx));
+    pass.setBindGroup(0, state.radixBindGroups[1 + parity], sortShiftOffsets[shift / SORT_DIGIT_BITS]);
+    pass.dispatchWorkgroups(...state.blockWorkgroups);
+    encodeSortScanSteps(pass, state.scanSteps);
+    pass.setPipeline(getOrCreateSplatSortScatterPipeline(ctx, shift));
+    pass.setBindGroup(0, state.radixBindGroups[3 + parity]);
+    pass.dispatchWorkgroups(...state.elementWorkgroups);
     const nextKeyIn = keyOut;
     keyOut = keyOut === ctx.splatSortKeyA ? ctx.splatSortKeyB : ctx.splatSortKeyA;
     keyIn = nextKeyIn;
@@ -15575,6 +19014,7 @@ var encodeSplatFieldSorts = (ctx, encoder) => {
     const field = item.field;
     if (!field.visible) continue;
     if (field.splatCount <= 0) continue;
+    assertSortBinding(ctx, "SplatField", field.splatCount, field.splatCount * 16);
     if (field.splatCount > maxCount) maxCount = field.splatCount;
   }
   ensureSplatSortFrameCapacity(ctx, maxCount);
@@ -15587,7 +19027,7 @@ var encodeSplatFieldSorts = (ctx, encoder) => {
     const signaturePtr = frameArena.allocF32(16);
     mat4f.mul(signaturePtr, ctx.cameraUniformStagingPtr, field.transform.worldMatrixPtr);
     const signature = wasm.f32view(signaturePtr, 16);
-    let unchanged = field.sortCacheable && state.valid && state.lastRevision === field.sortRevision && state.lastCount === field.splatCount;
+    let unchanged = state.valid && state.lastRevision === field.sortRevision && state.lastCount === field.splatCount;
     for (let i = 0; i < 16 && unchanged; i++) if (!Object.is(state.lastMvp[i], signature[i])) unchanged = false;
     if (unchanged) continue;
     const computePass = encoder.beginComputePass();
@@ -15598,7 +19038,7 @@ var encodeSplatFieldSorts = (ctx, encoder) => {
       state.lastMvp.set(signature);
       state.lastRevision = field.sortRevision;
       state.lastCount = field.splatCount;
-      state.valid = field.sortCacheable;
+      state.valid = true;
       state.sortCount++;
     }
   }
@@ -15606,7 +19046,7 @@ var encodeSplatFieldSorts = (ctx, encoder) => {
 var getOrCreateLatticeSpaceSortState = (ctx, space) => {
   let state = ctx.latticeSpaceSortStates.get(space);
   if (!state) {
-    state = { sortedIndexBuffer: null, sortedIndexCapacity: 0, identityKey: null, transformBuffer: null, lastMvp: new Float32Array(16), lastRevision: -1, lastCount: -1, valid: false, sortCount: 0, radixBindGroupKey: null, radixBindGroups: [] };
+    state = { sortedIndexBuffer: null, sortedIndexCapacity: 0, identityRevision: -1, identityBindGroup: null, identityBindGroupKey: null, transformBuffer: null, lastMvp: new Float32Array(16), lastRevision: -1, lastCount: -1, valid: false, sortCount: 0, radixBindGroupKey: null, radixBindGroups: [], scanSteps: [], elementWorkgroups: [0, 1, 1], blockWorkgroups: [0, 1, 1] };
     ctx.latticeSpaceSortStates.set(space, state);
   }
   if (!state.transformBuffer) state.transformBuffer = ctx.device.createBuffer({ label: "LatticeSpace.sortTransform", size: 64, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
@@ -15614,6 +19054,8 @@ var getOrCreateLatticeSpaceSortState = (ctx, space) => {
     state.sortedIndexBuffer?.destroy();
     let capacity = Math.max(256, state.sortedIndexCapacity || 256);
     while (capacity < space.drawCellCount) capacity *= 2;
+    assertSortBinding(ctx, "LatticeSpace", space.drawCellCount, space.drawCellCount * 4);
+    capacity = clampSortCapacity(ctx, "LatticeSpace", space.drawCellCount, Math.min(capacity, Math.floor(ctx.device.limits.maxStorageBufferBindingSize / 4)));
     state.sortedIndexCapacity = capacity;
     state.sortedIndexBuffer = ctx.device.createBuffer({
       label: "LatticeSpace.sortedIndices",
@@ -15622,24 +19064,28 @@ var getOrCreateLatticeSpaceSortState = (ctx, space) => {
     });
     state.valid = false;
     state.radixBindGroupKey = null;
-    state.identityKey = null;
+    state.identityRevision = -1;
   }
-  const range = space.indexRange;
-  const identityKey = `${space.dimensionCount}:${range.min.join(",")}:${range.max.join(",")}`;
-  const needsIdentity = space.dimensionCount !== 3 || space.blendMode === "opaque" /* Opaque */;
-  if (needsIdentity && state.sortedIndexBuffer && state.identityKey !== identityKey) {
-    const sizeX = range.max[0] - range.min[0];
-    const sizeY = range.max[1] - range.min[1];
-    const indices = new Uint32Array(space.drawCellCount);
-    for (let ordinal = 0; ordinal < indices.length; ordinal++) {
-      const x = range.min[0] + ordinal % sizeX;
-      const y = range.min[1] + Math.floor(ordinal / sizeX) % sizeY;
-      const z = space.dimensionCount === 3 ? (range.min[2] ?? 0) + Math.floor(ordinal / (sizeX * sizeY)) : 0;
-      indices[ordinal] = space.mapCellIndexToLinear(space.dimensionCount === 3 ? [x, y, z] : [x, y]);
+  const revision = space.identityRevision;
+  if (space.blendMode === "opaque" /* Opaque */ && state.sortedIndexBuffer && state.identityRevision !== revision && space.uniformBuffer) {
+    const count = space.drawCellCount;
+    const key = `${getObjectId(ctx, space.uniformBuffer)}:${getObjectId(ctx, state.sortedIndexBuffer)}:${count}`;
+    if (state.identityBindGroupKey !== key) {
+      state.identityBindGroup = ctx.device.createBindGroup({ layout: getLatticeIdentityLayout(ctx), entries: [
+        { binding: 0, resource: { buffer: space.uniformBuffer } },
+        { binding: 3, resource: bindSizedBuffer(ctx, state.sortedIndexBuffer, count * 4) }
+      ] });
+      state.identityBindGroupKey = key;
     }
-    ctx.queue.writeBuffer(state.sortedIndexBuffer, 0, indices);
-    state.identityKey = identityKey;
-    space.bindGroupKey = null;
+    const encoder = ctx.device.createCommandEncoder();
+    const pass = encoder.beginComputePass();
+    pass.setPipeline(latticePipeline(ctx, "lattice:sort:identity", latticespace_sort_default, getLatticeIdentityLayout(ctx), void 0, "identity"));
+    pass.setBindGroup(0, state.identityBindGroup);
+    pass.dispatchWorkgroups(...workgroupsFolded(count, 256, ctx.device.limits.maxComputeWorkgroupsPerDimension));
+    pass.end();
+    ctx.queue.submit([encoder.finish()]);
+    state.identityRevision = revision;
+    state.valid = false;
   }
   return state;
 };
@@ -15653,6 +19099,7 @@ var ensureLatticeSortCapacity = (ctx, count) => {
   if (count <= ctx.latticeSortCapacity) return;
   let capacity = Math.max(256, ctx.latticeSortCapacity || 256);
   while (capacity < count) capacity *= 2;
+  capacity = clampSortCapacity(ctx, "LatticeSpace", count, capacity);
   for (const buffer of [ctx.latticeSortKeyA, ctx.latticeSortKeyB, ctx.latticeSortIndexA, ctx.latticeSortIndexB, ctx.latticeSortPrefix]) buffer?.destroy();
   const usage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST;
   ctx.latticeSortCapacity = capacity;
@@ -15669,6 +19116,7 @@ var ensureLatticeSortScanLevel = (ctx, level, count) => {
     scan.blockSums?.destroy();
     let capacity = Math.max(1, scan.blockSumsCapacity);
     while (capacity < count) capacity *= 2;
+    capacity = clampSortCapacity(ctx, "LatticeSpace", count, capacity);
     scan.blockSumsCapacity = capacity;
     scan.blockSums = ctx.device.createBuffer({ size: capacity * 4, usage: GPUBufferUsage.STORAGE });
   }
@@ -15676,51 +19124,60 @@ var ensureLatticeSortScanLevel = (ctx, level, count) => {
     scan.blockOffsets?.destroy();
     let capacity = Math.max(1, scan.blockOffsetsCapacity);
     while (capacity < count) capacity *= 2;
+    capacity = clampSortCapacity(ctx, "LatticeSpace", count, capacity);
     scan.blockOffsetsCapacity = capacity;
     scan.blockOffsets = ctx.device.createBuffer({ size: capacity * 4, usage: GPUBufferUsage.STORAGE });
   }
   return scan;
 };
-var ensureLatticeSortFrameCapacity = (ctx, count, level = 0) => {
+var ensureLatticeSortFrameCapacity = (ctx, count) => {
   if (count <= 0) return;
-  if (level === 0) ensureLatticeSortCapacity(ctx, count);
-  const blocks = ceilDiv(count, 512);
-  ensureLatticeSortScanLevel(ctx, level, blocks);
-  if (blocks > 1) ensureLatticeSortFrameCapacity(ctx, blocks, level + 1);
+  ensureLatticeSortCapacity(ctx, count);
+  let entries = SORT_RADIX * ceilDiv(count, 1024);
+  ensureLatticeSortScanLevel(ctx, 0, entries);
+  for (let level = 1; entries > 1; level++) {
+    entries = ceilDiv(entries, 1024);
+    ensureLatticeSortScanLevel(ctx, level, entries);
+  }
 };
 var getLatticeSpaceBindGroupLayout = (ctx) => {
   if (ctx.latticeSpaceBindGroupLayout) return ctx.latticeSpaceBindGroupLayout;
   ctx.latticeSpaceBindGroupLayout = ctx.device.createBindGroupLayout({ entries: [
     { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: "read-only-storage" } },
-    { binding: 1, visibility: GPUShaderStage.FRAGMENT, buffer: { type: "read-only-storage" } },
+    { binding: 1, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: "read-only-storage" } },
     { binding: 2, visibility: GPUShaderStage.VERTEX, buffer: { type: "read-only-storage" } },
-    { binding: 3, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT | GPUShaderStage.COMPUTE, buffer: { type: "uniform", minBindingSize: 368 } },
+    { binding: 3, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT | GPUShaderStage.COMPUTE, buffer: { type: "uniform", minBindingSize: 240 } },
     { binding: 4, visibility: GPUShaderStage.FRAGMENT, sampler: { type: "filtering" } },
     { binding: 5, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: "float", viewDimension: "1d" } }
   ] });
   return ctx.latticeSpaceBindGroupLayout;
 };
 var getOrCreateLatticeSpacePipeline = (ctx, space) => {
+  const variant = (space.dimensionCount === 3 ? 1 : 0) | (space.blendMode === "opaque" /* Opaque */ ? 0 : space.blendMode === "transparent" /* Transparent */ ? 2 : 4) | (space.cullMode === "back" /* Back */ ? 0 : space.cullMode === "front" /* Front */ ? 8 : 16) | (space.depthTest ? 32 : 0) | (space.depthWrite ? 64 : 0);
+  const known = ctx.latticeSpacePipelines.get(variant);
+  if (known) return known;
   const key = ["latticespace", `rank=${space.dimensionCount}`, `blend=${space.blendMode}`, `cull=${space.cullMode}`, `depthTest=${space.depthTest ? 1 : 0}`, `depthWrite=${space.depthWrite ? 1 : 0}`, `fmt=${ctx.format}`].join("|");
   const cached = ctx.pipelineCache.get(key);
-  if (cached) return cached;
+  if (cached) {
+    ctx.latticeSpacePipelines.set(variant, cached);
+    return cached;
+  }
   const module = getOrCreateShaderModule(ctx, latticespace_default);
   const pipeline = ctx.device.createRenderPipeline({
     label: key,
     layout: ctx.device.createPipelineLayout({ bindGroupLayouts: [ctx.globalBindGroupLayout, getLatticeSpaceBindGroupLayout(ctx)] }),
     vertex: { module, entryPoint: space.dimensionCount === 2 ? "vs_2d" : "vs_3d", buffers: [] },
-    fragment: { module, entryPoint: "fs_main", targets: [{ format: ctx.format, blend: getBlendState(ctx, space.blendMode) }] },
+    fragment: { module, entryPoint: space.dimensionCount === 2 ? "fs_2d" : "fs_3d", targets: [{ format: ctx.format, blend: getBlendState(ctx, space.blendMode) }] },
     primitive: { topology: "triangle-list", cullMode: space.dimensionCount === 2 ? "none" : getCullMode(ctx, space.cullMode) },
     depthStencil: { format: "depth24plus", depthWriteEnabled: space.depthWrite, depthCompare: space.depthTest ? "less" : "always" }
   });
   ctx.pipelineCache.set(key, pipeline);
+  ctx.latticeSpacePipelines.set(variant, pipeline);
   return pipeline;
 };
 var ensureLatticeSpaceBindGroup = (ctx, space) => {
   space.upload(ctx.device, ctx.queue);
   if (space.colorMode !== "solid" && !space.dataBuffer) return;
-  const state = getOrCreateLatticeSpaceSortState(ctx, space);
-  if (!state.sortedIndexBuffer) return;
   if (!space.uniformBuffer) {
     space.uniformBuffer = ctx.device.createBuffer({ label: "LatticeSpace.uniforms", size: space.getUniformBufferSize(), usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     space.bindGroupKey = null;
@@ -15731,24 +19188,21 @@ var ensureLatticeSpaceBindGroup = (ctx, space) => {
     space.markUniformsClean();
   }
   if (!ctx.latticeSpaceDummyF32Buffer) ctx.latticeSpaceDummyF32Buffer = ctx.device.createBuffer({ size: 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
-  if (!ctx.latticeSpaceDummyU32Buffer) {
-    ctx.latticeSpaceDummyU32Buffer = ctx.device.createBuffer({ size: Math.max(16, space.cellCount * 4), usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
-    const active = new Uint32Array(space.cellCount);
-    active.fill(1);
-    ctx.queue.writeBuffer(ctx.latticeSpaceDummyU32Buffer, 0, active);
-  }
+  if (!ctx.latticeSpaceDummyU32Buffer) ctx.latticeSpaceDummyU32Buffer = ctx.device.createBuffer({ size: 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+  const sortedIndexBuffer = space.dimensionCount === 3 ? getOrCreateLatticeSpaceSortState(ctx, space).sortedIndexBuffer : ctx.latticeSpaceDummyU32Buffer;
+  if (!sortedIndexBuffer) return;
   const dataBuffer = space.dataBuffer ?? ctx.latticeSpaceDummyF32Buffer;
   const maskBuffer = space.maskBuffer ?? ctx.latticeSpaceDummyU32Buffer;
   const colormap = space.getColormapForBinding();
   const colormapGPU = colormap.getGPUResources(ctx.device, ctx.queue);
-  const key = `latticespace:${getObjectId(ctx, dataBuffer)}:${getObjectId(ctx, maskBuffer)}:${getObjectId(ctx, state.sortedIndexBuffer)}:${getObjectId(ctx, space.uniformBuffer)}:${space.getColormapKey()}`;
+  const key = `latticespace:${getObjectId(ctx, dataBuffer)}:${getObjectId(ctx, maskBuffer)}:${getObjectId(ctx, sortedIndexBuffer)}:${getObjectId(ctx, space.uniformBuffer)}:${space.getColormapKey()}`;
   if (space.bindGroup && space.bindGroupKey === key) return;
   space.bindGroup = ctx.device.createBindGroup({
     layout: getLatticeSpaceBindGroupLayout(ctx),
     entries: [
       { binding: 0, resource: { buffer: dataBuffer } },
       { binding: 1, resource: { buffer: maskBuffer } },
-      { binding: 2, resource: { buffer: state.sortedIndexBuffer } },
+      { binding: 2, resource: { buffer: sortedIndexBuffer } },
       { binding: 3, resource: { buffer: space.uniformBuffer } },
       { binding: 4, resource: colormapGPU.sampler },
       { binding: 5, resource: colormapGPU.view }
@@ -15759,7 +19213,7 @@ var ensureLatticeSpaceBindGroup = (ctx, space) => {
 var getLatticeSortKeygenLayout = (ctx) => {
   return ctx.latticeSortKeygenBindGroupLayout ??= ctx.device.createBindGroupLayout({
     entries: [
-      { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: "uniform", minBindingSize: 368 } },
+      { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: "uniform", minBindingSize: 240 } },
       { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: "uniform", minBindingSize: 64 } },
       { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: "storage" } },
       { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: "storage" } }
@@ -15771,7 +19225,8 @@ var getLatticeSortFlagsLayout = (ctx) => {
     entries: [
       { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: "read-only-storage" } },
       { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: "storage" } },
-      { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: "storage" } }
+      { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: "storage" } },
+      { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: "uniform", hasDynamicOffset: true, minBindingSize: 4 } }
     ]
   });
 };
@@ -15799,45 +19254,44 @@ var getLatticeSortScatterLayout = (ctx) => {
       { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: "read-only-storage" } },
       { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: "read-only-storage" } },
       { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: "storage" } },
-      { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: "storage" } }
+      { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: "storage" } },
+      { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: "read-only-storage" } }
     ]
   });
 };
-var latticePipeline = (ctx, key, shader, layout, constants) => {
+var getLatticeIdentityLayout = (ctx) => {
+  return ctx.latticeSortIdentityBindGroupLayout ??= ctx.device.createBindGroupLayout({
+    entries: [
+      { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: "uniform", minBindingSize: 240 } },
+      { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: "storage" } }
+    ]
+  });
+};
+var latticePipeline = (ctx, key, shader, layout, constants, entryPoint = "main") => {
   const cached = ctx.computePipelineCache.get(key);
   if (cached) return cached;
   const pipeline = ctx.device.createComputePipeline({
     layout: ctx.device.createPipelineLayout({ bindGroupLayouts: [layout] }),
-    compute: { module: getOrCreateShaderModule(ctx, shader), entryPoint: "main", ...constants ? { constants } : {} }
+    compute: { module: getOrCreateShaderModule(ctx, shader), entryPoint, ...constants ? { constants } : {} }
   });
   ctx.computePipelineCache.set(key, pipeline);
   return pipeline;
 };
-var encodeLatticeSortScanExclusive = (ctx, pass, input, count, output, level = 0) => {
-  if (count <= 0) return;
-  const blocks = ceilDiv(count, 512);
+var buildLatticeSortScanSteps = (ctx, input, count, output, level, steps) => {
+  const blocks = ceilDiv(count, 1024);
   const scan = ensureLatticeSortScanLevel(ctx, level, blocks);
-  pass.setPipeline(latticePipeline(ctx, "lattice:sort:scan:block", scan_block_exclusive_u32_default, getLatticeSortScanBlockLayout(ctx)));
-  pass.setBindGroup(0, ctx.device.createBindGroup({
-    layout: getLatticeSortScanBlockLayout(ctx),
-    entries: [
-      { binding: 0, resource: bindSizedBuffer(ctx, input, count * 4) },
-      { binding: 1, resource: bindSizedBuffer(ctx, output, count * 4) },
-      { binding: 2, resource: bindSizedBuffer(ctx, scan.blockSums, blocks * 4) }
-    ]
-  }));
-  pass.dispatchWorkgroups(blocks);
+  const max = ctx.device.limits.maxComputeWorkgroupsPerDimension;
+  steps.push({ pipeline: latticePipeline(ctx, "lattice:sort:scan:block", scan_block_exclusive_u32_default, getLatticeSortScanBlockLayout(ctx)), workgroups: workgroupsFolded(count, 1024, max), bindGroup: ctx.device.createBindGroup({ layout: getLatticeSortScanBlockLayout(ctx), entries: [
+    { binding: 0, resource: bindSizedBuffer(ctx, input, count * 4) },
+    { binding: 1, resource: bindSizedBuffer(ctx, output, count * 4) },
+    { binding: 2, resource: bindSizedBuffer(ctx, scan.blockSums, blocks * 4) }
+  ] }) });
   if (blocks <= 1) return;
-  encodeLatticeSortScanExclusive(ctx, pass, scan.blockSums, blocks, scan.blockOffsets, level + 1);
-  pass.setPipeline(latticePipeline(ctx, "lattice:sort:scan:add", scan_add_block_offsets_u32_default, getLatticeSortScanAddLayout(ctx)));
-  pass.setBindGroup(0, ctx.device.createBindGroup({
-    layout: getLatticeSortScanAddLayout(ctx),
-    entries: [
-      { binding: 0, resource: bindSizedBuffer(ctx, output, count * 4) },
-      { binding: 1, resource: bindSizedBuffer(ctx, scan.blockOffsets, blocks * 4) }
-    ]
-  }));
-  pass.dispatchWorkgroups(ceilDiv(count, 256));
+  buildLatticeSortScanSteps(ctx, scan.blockSums, blocks, scan.blockOffsets, level + 1, steps);
+  steps.push({ pipeline: latticePipeline(ctx, "lattice:sort:scan:add", scan_add_block_offsets_u32_default, getLatticeSortScanAddLayout(ctx)), workgroups: workgroupsFolded(count, 256, max), bindGroup: ctx.device.createBindGroup({ layout: getLatticeSortScanAddLayout(ctx), entries: [
+    { binding: 0, resource: bindSizedBuffer(ctx, output, count * 4) },
+    { binding: 1, resource: bindSizedBuffer(ctx, scan.blockOffsets, blocks * 4) }
+  ] }) });
 };
 var encodeLatticeSpaceSort = (ctx, pass, space, state) => {
   const count = space.drawCellCount;
@@ -15846,21 +19300,23 @@ var encodeLatticeSpaceSort = (ctx, pass, space, state) => {
   const mvpPtr = frameArena.allocF32(16);
   mat4f.mul(mvpPtr, ctx.cameraUniformStagingPtr, space.transform.worldMatrixPtr);
   ctx.queue.writeBuffer(state.transformBuffer, 0, driver.bytes(), mvpPtr, 64);
-  const blocks = ceilDiv(count, 1024);
-  const scan = ensureLatticeSortScanLevel(ctx, 0, blocks);
-  const bindGroupKey = [count, space.uniformBuffer, state.transformBuffer, ctx.latticeSortKeyA, ctx.latticeSortKeyB, ctx.latticeSortIndexA, ctx.latticeSortIndexB, ctx.latticeSortPrefix, scan.blockSums, scan.blockOffsets].map((value) => typeof value === "number" ? value : getObjectId(ctx, value)).join(":");
+  const digits = SORT_RADIX * ceilDiv(count, 1024);
+  const scan = ensureLatticeSortScanLevel(ctx, 0, digits);
+  const bindGroupKey = [count, space.uniformBuffer, state.transformBuffer, ctx.latticeSortKeyA, ctx.latticeSortKeyB, ctx.latticeSortIndexA, ctx.latticeSortIndexB, ctx.latticeSortPrefix, scan.blockSums, scan.blockOffsets].map((value) => typeof value === "number" ? value : getObjectId(ctx, value)).join(":") + sortScanKey(ctx, ctx.latticeSortScanLevels, digits);
   if (state.radixBindGroupKey !== bindGroupKey) {
     const flags = (keys) => ctx.device.createBindGroup({ layout: getLatticeSortFlagsLayout(ctx), entries: [
       { binding: 0, resource: bindSizedBuffer(ctx, keys, count * 4) },
       { binding: 1, resource: bindSizedBuffer(ctx, ctx.latticeSortPrefix, count * 4) },
-      { binding: 2, resource: bindSizedBuffer(ctx, scan.blockSums, blocks * 4) }
+      { binding: 2, resource: bindSizedBuffer(ctx, scan.blockSums, digits * 4) },
+      { binding: 3, resource: { buffer: getSortShiftBuffer(ctx), offset: 0, size: 4 } }
     ] });
     const scatter = (keysIn, valuesIn, keysOut, valuesOut) => ctx.device.createBindGroup({ layout: getLatticeSortScatterLayout(ctx), entries: [
       { binding: 0, resource: bindSizedBuffer(ctx, keysIn, count * 4) },
       { binding: 1, resource: bindSizedBuffer(ctx, valuesIn, count * 4) },
       { binding: 2, resource: bindSizedBuffer(ctx, ctx.latticeSortPrefix, count * 4) },
       { binding: 3, resource: bindSizedBuffer(ctx, keysOut, count * 4) },
-      { binding: 4, resource: bindSizedBuffer(ctx, valuesOut, count * 4) }
+      { binding: 4, resource: bindSizedBuffer(ctx, valuesOut, count * 4) },
+      { binding: 5, resource: bindSizedBuffer(ctx, scan.blockOffsets, digits * 4) }
     ] });
     state.radixBindGroups = [
       ctx.device.createBindGroup({ layout: getLatticeSortKeygenLayout(ctx), entries: [
@@ -15872,34 +19328,29 @@ var encodeLatticeSpaceSort = (ctx, pass, space, state) => {
       flags(ctx.latticeSortKeyA),
       flags(ctx.latticeSortKeyB),
       scatter(ctx.latticeSortKeyA, ctx.latticeSortIndexA, ctx.latticeSortKeyB, ctx.latticeSortIndexB),
-      scatter(ctx.latticeSortKeyB, ctx.latticeSortIndexB, ctx.latticeSortKeyA, ctx.latticeSortIndexA),
-      blocks > 1 ? ctx.device.createBindGroup({ layout: getLatticeSortScanAddLayout(ctx), entries: [
-        { binding: 0, resource: bindSizedBuffer(ctx, ctx.latticeSortPrefix, count * 4) },
-        { binding: 1, resource: bindSizedBuffer(ctx, scan.blockOffsets, blocks * 4) }
-      ] }) : null
+      scatter(ctx.latticeSortKeyB, ctx.latticeSortIndexB, ctx.latticeSortKeyA, ctx.latticeSortIndexA)
     ];
+    state.scanSteps = [];
+    buildLatticeSortScanSteps(ctx, scan.blockSums, digits, scan.blockOffsets, 1, state.scanSteps);
     state.radixBindGroupKey = bindGroupKey;
+    state.elementWorkgroups = workgroupsFolded(count, 256, ctx.device.limits.maxComputeWorkgroupsPerDimension);
+    state.blockWorkgroups = workgroupsFolded(count, 1024, ctx.device.limits.maxComputeWorkgroupsPerDimension);
   }
   pass.setPipeline(latticePipeline(ctx, "lattice:sort:keygen", latticespace_sort_default, getLatticeSortKeygenLayout(ctx)));
   pass.setBindGroup(0, state.radixBindGroups[0]);
-  pass.dispatchWorkgroups(ceilDiv(count, 256));
+  pass.dispatchWorkgroups(...state.elementWorkgroups);
   let keyIn = ctx.latticeSortKeyA;
   let keyOut = ctx.latticeSortKeyB;
   let valueIn = ctx.latticeSortIndexA;
   let valueOut = ctx.latticeSortIndexB;
-  for (let bit = 0; bit < 32; bit++) {
-    pass.setPipeline(latticePipeline(ctx, `lattice:sort:flags:${bit}`, latticespace_radix_flags_default, getLatticeSortFlagsLayout(ctx), { BIT: bit }));
-    pass.setBindGroup(0, state.radixBindGroups[1 + (bit & 1)]);
-    pass.dispatchWorkgroups(blocks);
-    if (blocks > 1) {
-      encodeLatticeSortScanExclusive(ctx, pass, scan.blockSums, blocks, scan.blockOffsets, 1);
-      pass.setPipeline(latticePipeline(ctx, "lattice:sort:scan:add", scan_add_block_offsets_u32_default, getLatticeSortScanAddLayout(ctx)));
-      pass.setBindGroup(0, state.radixBindGroups[5]);
-      pass.dispatchWorkgroups(ceilDiv(count, 256));
-    }
-    pass.setPipeline(latticePipeline(ctx, `lattice:sort:scatter:${bit}`, latticespace_radix_scatter_pairs_default, getLatticeSortScatterLayout(ctx), { BIT: bit }));
-    pass.setBindGroup(0, state.radixBindGroups[3 + (bit & 1)]);
-    pass.dispatchWorkgroups(ceilDiv(count, 256));
+  for (let shift = 0, parity = 0; shift < 32; shift += SORT_DIGIT_BITS, parity ^= 1) {
+    pass.setPipeline(latticePipeline(ctx, "lattice:sort:flags", latticespace_radix_flags_default, getLatticeSortFlagsLayout(ctx)));
+    pass.setBindGroup(0, state.radixBindGroups[1 + parity], sortShiftOffsets[shift / SORT_DIGIT_BITS]);
+    pass.dispatchWorkgroups(...state.blockWorkgroups);
+    encodeSortScanSteps(pass, state.scanSteps);
+    pass.setPipeline(latticePipeline(ctx, `lattice:sort:scatter:${shift}`, latticespace_radix_scatter_pairs_default, getLatticeSortScatterLayout(ctx), { SHIFT: shift }));
+    pass.setBindGroup(0, state.radixBindGroups[3 + parity]);
+    pass.dispatchWorkgroups(...state.elementWorkgroups);
     [keyIn, keyOut] = [keyOut, keyIn];
     [valueIn, valueOut] = [valueOut, valueIn];
   }
@@ -15907,7 +19358,11 @@ var encodeLatticeSpaceSort = (ctx, pass, space, state) => {
 };
 var encodeLatticeSpaceSorts = (ctx, encoder) => {
   let maximum = 0;
-  for (const item of ctx.transparentLatticeSpaceDrawList) if (item.space.dimensionCount === 3) maximum = Math.max(maximum, item.space.drawCellCount);
+  for (const item of ctx.transparentLatticeSpaceDrawList) {
+    if (item.space.dimensionCount !== 3 || item.space.drawCellCount <= 0) continue;
+    assertSortBinding(ctx, "LatticeSpace", item.space.drawCellCount, item.space.drawCellCount * 4);
+    maximum = Math.max(maximum, item.space.drawCellCount);
+  }
   if (maximum <= 0) return;
   ensureLatticeSortFrameCapacity(ctx, maximum);
   for (const item of ctx.transparentLatticeSpaceDrawList) {
@@ -15931,7 +19386,7 @@ var encodeLatticeSpaceSorts = (ctx, encoder) => {
       state.lastCount = space.drawCellCount;
       state.valid = true;
       state.sortCount++;
-      state.identityKey = null;
+      state.identityRevision = -1;
     }
   }
 };
@@ -15947,7 +19402,7 @@ var getPointCloudBindGroupLayout = (ctx) => {
       {
         binding: 1,
         visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
-        buffer: { type: "uniform", minBindingSize: 240 }
+        buffer: { type: "uniform", minBindingSize: 112 }
       },
       {
         binding: 2,
@@ -15972,9 +19427,15 @@ var getPointCloudPipelineCacheKey = (ctx, cloud) => {
   return ["pointcloud", `blend=${cloud.blendMode}`, `depthTest=${cloud.depthTest ? 1 : 0}`, `depthWrite=${cloud.depthWrite ? 1 : 0}`, `fmt=${ctx.format}`].join("|");
 };
 var getOrCreatePointCloudPipeline = (ctx, cloud) => {
+  const variant = (cloud.blendMode === "opaque" /* Opaque */ ? 0 : cloud.blendMode === "transparent" /* Transparent */ ? 1 : 2) | (cloud.depthTest ? 4 : 0) | (cloud.depthWrite ? 8 : 0);
+  const known = ctx.pointCloudPipelines.get(variant);
+  if (known) return known;
   const key = getPointCloudPipelineCacheKey(ctx, cloud);
   const cached = ctx.pipelineCache.get(key);
-  if (cached) return cached;
+  if (cached) {
+    ctx.pointCloudPipelines.set(variant, cached);
+    return cached;
+  }
   let shaderModule = ctx.shaderCache.get(pointcloud_default);
   if (!shaderModule) {
     shaderModule = ctx.device.createShaderModule({ code: pointcloud_default });
@@ -16014,6 +19475,7 @@ var getOrCreatePointCloudPipeline = (ctx, cloud) => {
     } : void 0
   });
   ctx.pipelineCache.set(key, pipeline);
+  ctx.pointCloudPipelines.set(variant, pipeline);
   return pipeline;
 };
 var getPointCloudBindGroupKey = (ctx, cloud) => {
@@ -16089,7 +19551,7 @@ var getGlyphFieldBindGroupLayout = (ctx) => {
       {
         binding: 4,
         visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
-        buffer: { type: "uniform", minBindingSize: 240 }
+        buffer: { type: "uniform", minBindingSize: 112 }
       },
       {
         binding: 5,
@@ -16217,7 +19679,7 @@ var getNodeLinkBindGroupLayout = (ctx) => {
       { binding: 4, visibility: GPUShaderStage.VERTEX, buffer: { type: "read-only-storage" } },
       { binding: 5, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: "read-only-storage" } },
       { binding: 6, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: "read-only-storage" } },
-      { binding: 7, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: "uniform", minBindingSize: 512 } },
+      { binding: 7, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: "uniform", minBindingSize: 256 } },
       { binding: 8, visibility: GPUShaderStage.FRAGMENT, sampler: { type: "filtering" } },
       { binding: 9, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: "float", viewDimension: "1d" } },
       { binding: 10, visibility: GPUShaderStage.FRAGMENT, sampler: { type: "filtering" } },
@@ -18192,9 +21654,8 @@ var executeTransparentMergedDrawList = (ctx, pass) => {
 
 // typescript/world/latticespace.ts
 var BASE_UNIFORM_FLOAT_COUNT = 10 * 4;
-var UNIFORM_FLOAT_COUNT5 = BASE_UNIFORM_FLOAT_COUNT + SCALE_UNIFORM_FLOAT_COUNT + 8 * 4;
+var UNIFORM_FLOAT_COUNT5 = BASE_UNIFORM_FLOAT_COUNT + SCALE_UNIFORM_FLOAT_COUNT;
 var UNIFORM_BYTE_SIZE5 = UNIFORM_FLOAT_COUNT5 * 4;
-var DEFAULT_STOPS = [[0.267, 487e-5, 0.32942, 1], [0.99325, 0.90616, 0.14394, 1]];
 var colorModeId4 = (mode) => mode === "scalar" ? 0 : mode === "rgba" ? 1 : 2;
 var colorSpaceId = (space) => space === "srgb" ? 1 : 0;
 var blendModeId = (mode) => mode === "opaque" /* Opaque */ ? 1 : mode === "transparent" /* Transparent */ ? 2 : 3;
@@ -18213,7 +21674,7 @@ var normalizeDimensions = (dimensions) => {
     assert(Number.isSafeInteger(value) && value > 0, "LatticeSpace: dimensions must contain positive safe integers.");
     return value;
   });
-  const count = out.reduce((product, value) => product * value, 1);
+  const count = out.reduce((product2, value) => product2 * value, 1);
   assert(Number.isSafeInteger(count) && count <= 4294967295, "LatticeSpace: cellCount must fit in an unsigned 32-bit index.");
   return out;
 };
@@ -18259,7 +21720,6 @@ var LatticeSpace = class {
   _colorSpace = "linear";
   _solidColor = [1, 1, 1, 1];
   _colormap = "viridis";
-  _colormapStops = DEFAULT_STOPS.map((stop) => [stop[0], stop[1], stop[2], stop[3]]);
   _scaleTransform;
   _dataCPU = null;
   _maskCPU = null;
@@ -18284,7 +21744,7 @@ var LatticeSpace = class {
     assert(!!desc, "LatticeSpace: descriptor is required.");
     this.dimensions = normalizeDimensions(desc.dimensions);
     this.dimensionCount = this.dimensions.length;
-    this.cellCount = this.dimensions.reduce((product, value) => product * value, 1);
+    this.cellCount = this.dimensions.reduce((product2, value) => product2 * value, 1);
     const componentCount = desc.componentCount ?? 1;
     assert(Number.isInteger(componentCount) && componentCount >= 1 && componentCount <= 4, "LatticeSpace: componentCount must be 1, 2, 3, or 4.");
     this.componentCount = componentCount;
@@ -18306,7 +21766,6 @@ var LatticeSpace = class {
     if (desc.colorSpace !== void 0) this.colorSpace = desc.colorSpace;
     if (desc.solidColor !== void 0) this.solidColor = desc.solidColor;
     if (desc.colormap !== void 0) this._colormap = desc.colormap;
-    if (desc.colormapStops !== void 0) this._colormapStops = normalizeColorStops(desc.colormapStops);
     if (desc.valueRange !== void 0) this.valueRange = desc.valueRange;
     this._keepCPUData = !!desc.keepCPUData;
     const dataSources = Number(!!desc.data) + Number(!!desc.wasmData) + Number(!!desc.dataBuffer);
@@ -18447,14 +21906,6 @@ var LatticeSpace = class {
     this.bindGroupKey = null;
     this.emitVisualChange("colormap");
   }
-  get colormapStops() {
-    return this._colormapStops;
-  }
-  set colormapStops(value) {
-    this._colormapStops = normalizeColorStops(value);
-    this._uniformDirty = true;
-    this.emitVisualChange("colormap");
-  }
   get scaleTransform() {
     return cloneScaleTransform(this._scaleTransform);
   }
@@ -18465,7 +21916,7 @@ var LatticeSpace = class {
     return !!this.maskBuffer || !!this._maskCPU || !!this._wasmMaskSource;
   }
   get drawCellCount() {
-    return this._indexRange.max.reduce((product, value, axis) => product * (value - this._indexRange.min[axis]), 1);
+    return this._indexRange.max.reduce((product2, value, axis) => product2 * (value - this._indexRange.min[axis]), 1);
   }
   get occluderRevision() {
     let hash = 2166136261 >>> 0;
@@ -18481,12 +21932,30 @@ var LatticeSpace = class {
     hash = mixRevision(hash, this._scaleTransform.valueMode === "magnitude" ? 1 : 0);
     hash = mixRevision(hash, this._scaleTransform.componentCount);
     hash = mixRevision(hash, this._scaleTransform.componentIndex);
-    for (const value of [...this.dimensions, ...this._indexRange.min, ...this._indexRange.max]) hash = mixRevision(hash, value);
-    for (const value of [...this._origin, ...this._spacing, ...this._cellScale]) hash = mixRevisionF32(hash, value);
+    for (let axis = 0; axis < this.dimensionCount; axis++) hash = mixRevision(hash, this.dimensions[axis]);
+    for (let axis = 0; axis < this.dimensionCount; axis++) hash = mixRevision(hash, this._indexRange.min[axis]);
+    for (let axis = 0; axis < this.dimensionCount; axis++) hash = mixRevision(hash, this._indexRange.max[axis]);
+    for (let axis = 0; axis < 3; axis++) hash = mixRevisionF32(hash, this._origin[axis]);
+    for (let axis = 0; axis < 3; axis++) hash = mixRevisionF32(hash, this._spacing[axis]);
+    for (let axis = 0; axis < 3; axis++) hash = mixRevisionF32(hash, this._cellScale[axis]);
+    return hash >>> 0;
+  }
+  get identityRevision() {
+    let hash = 2166136261 >>> 0;
+    for (let axis = 0; axis < this.dimensionCount; axis++) {
+      hash = mixRevision(hash, this.dimensions[axis]);
+      hash = mixRevision(hash, this._indexRange.min[axis]);
+      hash = mixRevision(hash, this._indexRange.max[axis]);
+    }
     return hash >>> 0;
   }
   get sortRevision() {
-    return this.occluderRevision;
+    let hash = this.identityRevision;
+    for (let axis = 0; axis < 3; axis++) {
+      hash = mixRevisionF32(hash, this._origin[axis]);
+      hash = mixRevisionF32(hash, this._spacing[axis]);
+    }
+    return hash >>> 0;
   }
   setScaleTransform(transform) {
     this._scaleTransform = this.normalizeLatticeScaleTransform(transform);
@@ -18531,7 +22000,7 @@ var LatticeSpace = class {
   }
   getColormapForBinding() {
     if (this._colormap instanceof Colormap) return this._colormap;
-    return this._colormap === "custom" ? Colormap.builtin("grayscale") : Colormap.builtin(this._colormap);
+    return Colormap.builtin(this._colormap);
   }
   mapLinearIndexToCell(index) {
     if (!Number.isInteger(index) || index < 0 || index >= this.cellCount) return null;
@@ -18551,13 +22020,13 @@ var LatticeSpace = class {
     const values = [];
     if (this._dataCPU) for (let component = 0; component < this.componentCount; component++) values.push(this._dataCPU[index * this.componentCount + component]);
     const scalar = values.length ? this._scaleTransform.valueMode === "magnitude" ? Math.hypot(...values.slice(0, this._scaleTransform.componentCount)) : values[Math.min(this.componentCount - 1, this._scaleTransform.componentIndex)] : null;
-    const color = this._colorMode === "rgba" && values.length === 4 ? [values[0], values[1], values[2], values[3]] : null;
+    const color2 = this._colorMode === "rgba" && values.length === 4 ? [values[0], values[1], values[2], values[3]] : null;
     return {
       index: cell,
       center: [this._origin[0] + cell[0] * this._spacing[0], this._origin[1] + cell[1] * this._spacing[1], this._origin[2] + (cell[2] ?? 0) * this._spacing[2]],
       values,
       scalar,
-      color,
+      color: color2,
       active: this._maskCPU ? this._maskCPU[index] !== 0 : true
     };
   }
@@ -18607,6 +22076,7 @@ var LatticeSpace = class {
     this._keepCPUData = options.keepCPUData ?? this._keepCPUData;
     this._maskDirty = true;
     this._maskRevision++;
+    this._uniformDirty = true;
     this.bindGroupKey = null;
   }
   updateMask(mask, startCell = 0) {
@@ -18625,6 +22095,7 @@ var LatticeSpace = class {
     this._wasmMaskCapacity = 0;
     this.replaceMaskBuffer(buffer, !!buffer && !!options.ownBuffer);
     this._maskRevision++;
+    this._uniformDirty = true;
   }
   markMaskDirty() {
     assert(!!this.maskBuffer, "LatticeSpace: markMaskDirty requires a maskBuffer.");
@@ -18641,6 +22112,7 @@ var LatticeSpace = class {
     this.refreshWasmData(options);
   }
   setWasmMask(source, options = {}) {
+    this._uniformDirty = true;
     if (!source) {
       this._wasmMaskSource = null;
       return;
@@ -18680,10 +22152,12 @@ var LatticeSpace = class {
   clearWasmSources() {
     this._wasmDataSource = null;
     this._wasmMaskSource = null;
+    this._uniformDirty = true;
   }
   dropCPUData() {
     this._dataCPU = null;
     this._maskCPU = null;
+    this._uniformDirty = true;
   }
   getLocalBounds() {
     const min = this._indexRange.min;
@@ -18768,12 +22242,9 @@ var LatticeSpace = class {
     out.set([max[0], max[1], max[2] ?? 1, 0], 20);
     out.set([this.componentCount, colorModeId4(this._colorMode), colorSpaceId(this._colorSpace), this.hasMask ? 1 : 0], 24);
     out.set([clamp01(this._opacity), this._lit ? 1 : 0, this._valueRange ? this._valueRange[0] : 0, this._valueRange ? this._valueRange[1] : 0], 28);
-    out.set([this._valueRange ? 1 : 0, this._colormap === "custom" ? Math.min(8, Math.max(2, this._colormapStops.length)) : 0, this.dimensionCount === 3 ? 1 : 0, 0], 32);
+    out.set([this._valueRange ? 1 : 0, 0, this.dimensionCount === 3 ? 1 : 0, 0], 32);
     out.set(this._solidColor, 36);
     packScaleTransform(this._scaleTransform, out, BASE_UNIFORM_FLOAT_COUNT);
-    const stopsOffset = BASE_UNIFORM_FLOAT_COUNT + SCALE_UNIFORM_FLOAT_COUNT;
-    const count = Math.min(8, Math.max(2, this._colormapStops.length));
-    for (let i = 0; i < 8; i++) out.set(this._colormapStops[Math.min(i, count - 1)], stopsOffset + i * 4);
     return out;
   }
   get dirtyUniforms() {
@@ -18810,19 +22281,19 @@ var picking_mesh_skinned_default = "enable primitive_index; struct CameraUniform
 var picking_mesh_skinned8_default = "enable primitive_index; struct CameraUniforms { view_proj: mat4x4<f32>, position: vec3<f32>, _pad0: f32, } struct ModelUniforms { model: mat4x4<f32>, normal: mat4x4<f32>, } struct PickUniforms { object_id: u32, element_base: u32, _pad0: u32, _pad1: u32, } struct SkinBuffer { joints: array<mat4x4<f32>>, } struct VertexOutput { @builtin(position) position: vec4<f32>, } struct FragmentOutput { @location(0) id: vec2<u32>, @location(1) depth: f32, } @group(0) @binding(0) var<uniform> camera: CameraUniforms; @group(0) @binding(1) var<uniform> model: ModelUniforms; @group(1) @binding(0) var<uniform> pick: PickUniforms; @group(2) @binding(0) var<storage, read> skin: SkinBuffer; @vertex fn vs_main( @location(0) position: vec3<f32>, @location(3) joints0: vec4<u32>, @location(4) weights0: vec4<f32>, @location(5) joints1: vec4<u32>, @location(6) weights1: vec4<f32>, ) -> VertexOutput { var out: VertexOutput; let m = skin.joints[joints0.x] * weights0.x + skin.joints[joints0.y] * weights0.y + skin.joints[joints0.z] * weights0.z + skin.joints[joints0.w] * weights0.w + skin.joints[joints1.x] * weights1.x + skin.joints[joints1.y] * weights1.y + skin.joints[joints1.z] * weights1.z + skin.joints[joints1.w] * weights1.w; let local_pos = m * vec4<f32>(position, 1.0); out.position = camera.view_proj * model.model * local_pos; return out; } @fragment fn fs_main( @builtin(position) frag_coord: vec4<f32>, @builtin(primitive_index) primitive_index: u32, ) -> FragmentOutput { var out: FragmentOutput; out.id = vec2<u32>(pick.object_id, pick.element_base + primitive_index); out.depth = frag_coord.z; return out; }";
 
 // wgsl/world/picking-pointcloud.wgsl
-var picking_pointcloud_default = "struct PointData { position: vec3<f32>, scalar: f32, } struct PointCloudUniforms { size_params: vec4<f32>, scalar_params: vec4<f32>, options: vec4<f32>, colors: array<vec4<f32>, 8>, } struct CameraUniforms { view_proj: mat4x4<f32>, position: vec3<f32>, _pad0: f32, } struct ModelUniforms { model: mat4x4<f32>, normal: mat4x4<f32>, } struct PickUniforms { object_id: u32, element_base: u32, _pad0: u32, _pad1: u32, } struct VertexOutput { @builtin(position) position: vec4<f32>, @location(0) point_coord: vec2<f32>, @location(1) @interpolate(flat) point_index: u32, } struct FragmentOutput { @location(0) id: vec2<u32>, @location(1) depth: f32, } @group(0) @binding(0) var<uniform> camera: CameraUniforms; @group(0) @binding(1) var<uniform> model: ModelUniforms; @group(1) @binding(0) var<storage, read> points: array<PointData>; @group(1) @binding(1) var<uniform> pc: PointCloudUniforms; @group(2) @binding(0) var<uniform> pick: PickUniforms; @vertex fn vs_main( @builtin(vertex_index) vertex_index: u32, @builtin(instance_index) instance_index: u32, ) -> VertexOutput { let p = points[instance_index]; let world_pos = model.model * vec4<f32>(p.position, 1.0); let clip = camera.view_proj * world_pos; let dist = distance(camera.position, world_pos.xyz); let base_size = pc.size_params.x; let min_size = pc.size_params.y; let max_size = pc.size_params.z; let atten = pc.size_params.w; var size_px = base_size; if (atten > 0.0) { size_px = base_size * (atten / max(dist, 1e-6)); } size_px = clamp(size_px, min_size, max_size); var uv = vec2<f32>(0.0); if (vertex_index == 0u) { uv = vec2<f32>(0.0, 0.0); } else if (vertex_index == 1u) { uv = vec2<f32>(1.0, 0.0); } else if (vertex_index == 2u) { uv = vec2<f32>(0.0, 1.0); } else if (vertex_index == 3u) { uv = vec2<f32>(1.0, 0.0); } else if (vertex_index == 4u) { uv = vec2<f32>(1.0, 1.0); } else if (vertex_index == 5u) { uv = vec2<f32>(0.0, 1.0); } let row0 = vec3<f32>(camera.view_proj[0][0], camera.view_proj[1][0], camera.view_proj[2][0]); let row1 = vec3<f32>(camera.view_proj[0][1], camera.view_proj[1][1], camera.view_proj[2][1]); let aspect = length(row1) / max(length(row0), 1e-6); let ndc_size = (size_px * 2.0) / max(camera._pad0, 1.0); let offset_x = (uv.x - 0.5) * ndc_size / aspect * clip.w; let offset_y = -(uv.y - 0.5) * ndc_size * clip.w; var out: VertexOutput; out.position = clip + vec4<f32>(offset_x, offset_y, 0.0, 0.0); out.point_coord = uv; out.point_index = instance_index; return out; } @fragment fn fs_main(in: VertexOutput) -> FragmentOutput { let uv = in.point_coord * 2.0 - vec2<f32>(1.0, 1.0); let r2 = dot(uv, uv); if (r2 > 1.0) { discard; } var out: FragmentOutput; out.id = vec2<u32>(pick.object_id, pick.element_base + in.point_index); out.depth = in.position.z; return out; }";
+var picking_pointcloud_default = "struct PointData { position: vec3<f32>, scalar: f32, } struct PointCloudUniforms { size_params: vec4<f32>, scalar_params: vec4<f32>, options: vec4<f32>, } struct CameraUniforms { view_proj: mat4x4<f32>, position: vec3<f32>, _pad0: f32, } struct ModelUniforms { model: mat4x4<f32>, normal: mat4x4<f32>, } struct PickUniforms { object_id: u32, element_base: u32, _pad0: u32, _pad1: u32, } struct VertexOutput { @builtin(position) position: vec4<f32>, @location(0) point_coord: vec2<f32>, @location(1) @interpolate(flat) point_index: u32, } struct FragmentOutput { @location(0) id: vec2<u32>, @location(1) depth: f32, } @group(0) @binding(0) var<uniform> camera: CameraUniforms; @group(0) @binding(1) var<uniform> model: ModelUniforms; @group(1) @binding(0) var<storage, read> points: array<PointData>; @group(1) @binding(1) var<uniform> pc: PointCloudUniforms; @group(2) @binding(0) var<uniform> pick: PickUniforms; @vertex fn vs_main( @builtin(vertex_index) vertex_index: u32, @builtin(instance_index) instance_index: u32, ) -> VertexOutput { let p = points[instance_index]; let world_pos = model.model * vec4<f32>(p.position, 1.0); let clip = camera.view_proj * world_pos; let dist = distance(camera.position, world_pos.xyz); let base_size = pc.size_params.x; let min_size = pc.size_params.y; let max_size = pc.size_params.z; let atten = pc.size_params.w; var size_px = base_size; if (atten > 0.0) { size_px = base_size * (atten / max(dist, 1e-6)); } size_px = clamp(size_px, min_size, max_size); var uv = vec2<f32>(0.0); if (vertex_index == 0u) { uv = vec2<f32>(0.0, 0.0); } else if (vertex_index == 1u) { uv = vec2<f32>(1.0, 0.0); } else if (vertex_index == 2u) { uv = vec2<f32>(0.0, 1.0); } else if (vertex_index == 3u) { uv = vec2<f32>(1.0, 0.0); } else if (vertex_index == 4u) { uv = vec2<f32>(1.0, 1.0); } else if (vertex_index == 5u) { uv = vec2<f32>(0.0, 1.0); } let row0 = vec3<f32>(camera.view_proj[0][0], camera.view_proj[1][0], camera.view_proj[2][0]); let row1 = vec3<f32>(camera.view_proj[0][1], camera.view_proj[1][1], camera.view_proj[2][1]); let aspect = length(row1) / max(length(row0), 1e-6); let ndc_size = (size_px * 2.0) / max(camera._pad0, 1.0); let offset_x = (uv.x - 0.5) * ndc_size / aspect * clip.w; let offset_y = -(uv.y - 0.5) * ndc_size * clip.w; var out: VertexOutput; out.position = clip + vec4<f32>(offset_x, offset_y, 0.0, 0.0); out.point_coord = uv; out.point_index = instance_index; return out; } @fragment fn fs_main(in: VertexOutput) -> FragmentOutput { let uv = in.point_coord * 2.0 - vec2<f32>(1.0, 1.0); let r2 = dot(uv, uv); if (r2 > 1.0) { discard; } var out: FragmentOutput; out.id = vec2<u32>(pick.object_id, pick.element_base + in.point_index); out.depth = in.position.z; return out; }";
 
 // wgsl/world/picking-glyphfield.wgsl
 var picking_glyphfield_default = "struct CameraUniforms { view_proj: mat4x4<f32>, position: vec3<f32>, _pad0: f32, } struct ModelUniforms { model: mat4x4<f32>, normal: mat4x4<f32>, } struct PickUniforms { object_id: u32, element_base: u32, _pad0: u32, _pad1: u32, } struct VertexInput { @location(0) position: vec3<f32>, } struct VertexOutput { @builtin(position) position: vec4<f32>, @location(0) @interpolate(flat) instance_index: u32, } struct FragmentOutput { @location(0) id: vec2<u32>, @location(1) depth: f32, } @group(0) @binding(0) var<uniform> camera: CameraUniforms; @group(0) @binding(1) var<uniform> model: ModelUniforms; @group(1) @binding(0) var<storage, read> positions: array<vec4<f32>>; @group(1) @binding(1) var<storage, read> rotations: array<vec4<f32>>; @group(1) @binding(2) var<storage, read> scales: array<vec4<f32>>; @group(2) @binding(0) var<uniform> pick: PickUniforms; fn rotate_by_quat(v: vec3<f32>, q: vec4<f32>) -> vec3<f32> { let u = q.xyz; let s = q.w; let t = 2.0 * cross(u, v); return v + s * t + cross(u, t); } @vertex fn vs_main(in: VertexInput, @builtin(instance_index) instance_index: u32) -> VertexOutput { let p4 = positions[instance_index]; let q = rotations[instance_index]; let s4 = scales[instance_index]; let local_pos = rotate_by_quat(in.position * s4.xyz, q) + p4.xyz; let world_pos = model.model * vec4<f32>(local_pos, 1.0); var out: VertexOutput; out.position = camera.view_proj * world_pos; out.instance_index = instance_index; return out; } @fragment fn fs_main(in: VertexOutput) -> FragmentOutput { var out: FragmentOutput; out.id = vec2<u32>(pick.object_id, pick.element_base + in.instance_index); out.depth = in.position.z; return out; }";
 
 // wgsl/world/picking-nodelink.wgsl
-var picking_nodelink_default = "struct CameraUniforms { view_proj: mat4x4<f32>, position: vec3<f32>, _pad0: f32, } struct ModelUniforms { model: mat4x4<f32>, normal: mat4x4<f32>, } struct PickUniforms { object_id: u32, element_base: u32, _pad0: u32, _pad1: u32, } struct NodeLinkUniforms { global: vec4<f32>, node_scale_source: vec4<f32>, node_scale_domain: vec4<f32>, node_scale_clamp: vec4<f32>, node_scale_params: vec4<f32>, node_scale_flags: vec4<f32>, node_visual: vec4<f32>, edge_scale_source: vec4<f32>, edge_scale_domain: vec4<f32>, edge_scale_clamp: vec4<f32>, edge_scale_params: vec4<f32>, edge_scale_flags: vec4<f32>, edge_visual: vec4<f32>, node_solid: vec4<f32>, edge_solid: vec4<f32>, point_params: vec4<f32>, node_stops: array<vec4<f32>, 8>, edge_stops: array<vec4<f32>, 8>, } struct PickOutput { @builtin(position) position: vec4<f32>, @location(0) @interpolate(flat) index: u32, @location(1) point_coord: vec2<f32>, @location(2) @interpolate(flat) is_point: f32, } struct FragmentOutput { @location(0) id: vec2<u32>, @location(1) depth: f32, } @group(0) @binding(0) var<uniform> camera: CameraUniforms; @group(0) @binding(1) var<uniform> model: ModelUniforms; @group(1) @binding(0) var<storage, read> node_positions: array<vec4<f32>>; @group(1) @binding(3) var<storage, read> node_radii: array<vec4<f32>>; @group(1) @binding(4) var<storage, read> edges: array<vec2<u32>>; @group(1) @binding(7) var<uniform> nl: NodeLinkUniforms; @group(2) @binding(0) var<uniform> pick: PickUniforms; fn build_edge_frame(src: vec3<f32>, dst: vec3<f32>) -> mat3x3<f32> { let y_axis = normalize(dst - src); var fallback_axis = vec3<f32>(0.0, 0.0, 1.0); if (abs(dot(fallback_axis, y_axis)) > 0.99) { fallback_axis = vec3<f32>(1.0, 0.0, 0.0); } let x_axis = normalize(cross(fallback_axis, y_axis)); let z_axis = normalize(cross(y_axis, x_axis)); return mat3x3<f32>(x_axis, y_axis, z_axis); } @vertex fn vs_pick_node_points( @builtin(vertex_index) vertex_index: u32, @builtin(instance_index) instance_index: u32, ) -> PickOutput { let p = node_positions[instance_index].xyz; let world_pos4 = model.model * vec4<f32>(p, 1.0); let clip = camera.view_proj * world_pos4; let base_size = nl.global.x; let min_size = nl.point_params.x; let max_size = nl.point_params.y; let atten = nl.point_params.z; var size_px = base_size; if (atten > 0.0) { let dist = distance(camera.position, world_pos4.xyz); size_px = base_size * (atten / max(dist, 1e-6)); } size_px = clamp(size_px, min_size, max_size); let uv = vec2<f32>(f32((vertex_index + 2u) / 3u % 2u), f32((vertex_index + 1u) / 3u % 2u)); let row0 = vec3<f32>(camera.view_proj[0][0], camera.view_proj[1][0], camera.view_proj[2][0]); let row1 = vec3<f32>(camera.view_proj[0][1], camera.view_proj[1][1], camera.view_proj[2][1]); let aspect = length(row1) / max(length(row0), 1e-6); let ndc_size = (size_px * 2.0) / max(camera._pad0, 1.0); let offset_x = (uv.x - 0.5) * ndc_size / aspect * clip.w; let offset_y = -(uv.y - 0.5) * ndc_size * clip.w; var out: PickOutput; out.position = clip + vec4<f32>(offset_x, offset_y, 0.0, 0.0); out.index = instance_index; out.point_coord = uv * 2.0 - vec2<f32>(1.0, 1.0); out.is_point = 1.0; return out; } @vertex fn vs_pick_node_solid( @location(0) position: vec3<f32>, @builtin(instance_index) instance_index: u32, ) -> PickOutput { let center = node_positions[instance_index].xyz; let mode = u32(round(nl.node_visual.z)); let use_radii = nl.node_visual.w > 0.5; var scale_vec = vec3<f32>(max(nl.global.x, 1e-6)); if (use_radii) { let rv = max(node_radii[instance_index].xyz, vec3<f32>(1e-6)); if (mode == 2u) { scale_vec = rv * max(nl.global.x, 1e-6); } else { scale_vec = vec3<f32>(rv.x * max(nl.global.x, 1e-6)); } } let obj_pos = center + (position * scale_vec); let world_pos4 = model.model * vec4<f32>(obj_pos, 1.0); var out: PickOutput; out.position = camera.view_proj * world_pos4; out.index = instance_index; out.point_coord = vec2<f32>(0.0, 0.0); out.is_point = 0.0; return out; } @vertex fn vs_pick_edge_lines( @builtin(vertex_index) vertex_index: u32, @builtin(instance_index) instance_index: u32, ) -> PickOutput { let edge = edges[instance_index]; let src = node_positions[edge.x].xyz; let dst = node_positions[edge.y].xyz; let obj_pos = select(src, dst, (vertex_index & 1u) == 1u); let world_pos4 = model.model * vec4<f32>(obj_pos, 1.0); var out: PickOutput; out.position = camera.view_proj * world_pos4; out.index = instance_index; out.point_coord = vec2<f32>(0.0, 0.0); out.is_point = 0.0; return out; } @vertex fn vs_pick_edge_cylinders( @location(0) position: vec3<f32>, @builtin(instance_index) instance_index: u32, ) -> PickOutput { let edge = edges[instance_index]; let src = node_positions[edge.x].xyz; let dst = node_positions[edge.y].xyz; let seg = dst - src; let seg_len = max(length(seg), 1e-6); let basis = build_edge_frame(src, dst); let radius = max(nl.global.y, 1e-6); let local = vec3<f32>(position.x * radius, position.y * seg_len, position.z * radius); let obj_pos = ((src + dst) * 0.5) + (basis * local); let world_pos4 = model.model * vec4<f32>(obj_pos, 1.0); var out: PickOutput; out.position = camera.view_proj * world_pos4; out.index = instance_index; out.point_coord = vec2<f32>(0.0, 0.0); out.is_point = 0.0; return out; } @fragment fn fs_pick(in: PickOutput) -> FragmentOutput { if (in.is_point > 0.5) { let r2 = dot(in.point_coord, in.point_coord); if (r2 > 1.0) { discard; } } var out: FragmentOutput; out.id = vec2<u32>(pick.object_id, pick.element_base + in.index); out.depth = in.position.z; return out; }";
+var picking_nodelink_default = "struct CameraUniforms { view_proj: mat4x4<f32>, position: vec3<f32>, _pad0: f32, } struct ModelUniforms { model: mat4x4<f32>, normal: mat4x4<f32>, } struct PickUniforms { object_id: u32, element_base: u32, _pad0: u32, _pad1: u32, } struct NodeLinkUniforms { global: vec4<f32>, node_scale_source: vec4<f32>, node_scale_domain: vec4<f32>, node_scale_clamp: vec4<f32>, node_scale_params: vec4<f32>, node_scale_flags: vec4<f32>, node_visual: vec4<f32>, edge_scale_source: vec4<f32>, edge_scale_domain: vec4<f32>, edge_scale_clamp: vec4<f32>, edge_scale_params: vec4<f32>, edge_scale_flags: vec4<f32>, edge_visual: vec4<f32>, node_solid: vec4<f32>, edge_solid: vec4<f32>, point_params: vec4<f32>, } struct PickOutput { @builtin(position) position: vec4<f32>, @location(0) @interpolate(flat) index: u32, @location(1) point_coord: vec2<f32>, @location(2) @interpolate(flat) is_point: f32, } struct FragmentOutput { @location(0) id: vec2<u32>, @location(1) depth: f32, } @group(0) @binding(0) var<uniform> camera: CameraUniforms; @group(0) @binding(1) var<uniform> model: ModelUniforms; @group(1) @binding(0) var<storage, read> node_positions: array<vec4<f32>>; @group(1) @binding(3) var<storage, read> node_radii: array<vec4<f32>>; @group(1) @binding(4) var<storage, read> edges: array<vec2<u32>>; @group(1) @binding(7) var<uniform> nl: NodeLinkUniforms; @group(2) @binding(0) var<uniform> pick: PickUniforms; fn build_edge_frame(src: vec3<f32>, dst: vec3<f32>) -> mat3x3<f32> { let y_axis = normalize(dst - src); var fallback_axis = vec3<f32>(0.0, 0.0, 1.0); if (abs(dot(fallback_axis, y_axis)) > 0.99) { fallback_axis = vec3<f32>(1.0, 0.0, 0.0); } let x_axis = normalize(cross(fallback_axis, y_axis)); let z_axis = normalize(cross(y_axis, x_axis)); return mat3x3<f32>(x_axis, y_axis, z_axis); } @vertex fn vs_pick_node_points( @builtin(vertex_index) vertex_index: u32, @builtin(instance_index) instance_index: u32, ) -> PickOutput { let p = node_positions[instance_index].xyz; let world_pos4 = model.model * vec4<f32>(p, 1.0); let clip = camera.view_proj * world_pos4; let base_size = nl.global.x; let min_size = nl.point_params.x; let max_size = nl.point_params.y; let atten = nl.point_params.z; var size_px = base_size; if (atten > 0.0) { let dist = distance(camera.position, world_pos4.xyz); size_px = base_size * (atten / max(dist, 1e-6)); } size_px = clamp(size_px, min_size, max_size); let uv = vec2<f32>(f32((vertex_index + 2u) / 3u % 2u), f32((vertex_index + 1u) / 3u % 2u)); let row0 = vec3<f32>(camera.view_proj[0][0], camera.view_proj[1][0], camera.view_proj[2][0]); let row1 = vec3<f32>(camera.view_proj[0][1], camera.view_proj[1][1], camera.view_proj[2][1]); let aspect = length(row1) / max(length(row0), 1e-6); let ndc_size = (size_px * 2.0) / max(camera._pad0, 1.0); let offset_x = (uv.x - 0.5) * ndc_size / aspect * clip.w; let offset_y = -(uv.y - 0.5) * ndc_size * clip.w; var out: PickOutput; out.position = clip + vec4<f32>(offset_x, offset_y, 0.0, 0.0); out.index = instance_index; out.point_coord = uv * 2.0 - vec2<f32>(1.0, 1.0); out.is_point = 1.0; return out; } @vertex fn vs_pick_node_solid( @location(0) position: vec3<f32>, @builtin(instance_index) instance_index: u32, ) -> PickOutput { let center = node_positions[instance_index].xyz; let mode = u32(round(nl.node_visual.z)); let use_radii = nl.node_visual.w > 0.5; var scale_vec = vec3<f32>(max(nl.global.x, 1e-6)); if (use_radii) { let rv = max(node_radii[instance_index].xyz, vec3<f32>(1e-6)); if (mode == 2u) { scale_vec = rv * max(nl.global.x, 1e-6); } else { scale_vec = vec3<f32>(rv.x * max(nl.global.x, 1e-6)); } } let obj_pos = center + (position * scale_vec); let world_pos4 = model.model * vec4<f32>(obj_pos, 1.0); var out: PickOutput; out.position = camera.view_proj * world_pos4; out.index = instance_index; out.point_coord = vec2<f32>(0.0, 0.0); out.is_point = 0.0; return out; } @vertex fn vs_pick_edge_lines( @builtin(vertex_index) vertex_index: u32, @builtin(instance_index) instance_index: u32, ) -> PickOutput { let edge = edges[instance_index]; let src = node_positions[edge.x].xyz; let dst = node_positions[edge.y].xyz; let obj_pos = select(src, dst, (vertex_index & 1u) == 1u); let world_pos4 = model.model * vec4<f32>(obj_pos, 1.0); var out: PickOutput; out.position = camera.view_proj * world_pos4; out.index = instance_index; out.point_coord = vec2<f32>(0.0, 0.0); out.is_point = 0.0; return out; } @vertex fn vs_pick_edge_cylinders( @location(0) position: vec3<f32>, @builtin(instance_index) instance_index: u32, ) -> PickOutput { let edge = edges[instance_index]; let src = node_positions[edge.x].xyz; let dst = node_positions[edge.y].xyz; let seg = dst - src; let seg_len = max(length(seg), 1e-6); let basis = build_edge_frame(src, dst); let radius = max(nl.global.y, 1e-6); let local = vec3<f32>(position.x * radius, position.y * seg_len, position.z * radius); let obj_pos = ((src + dst) * 0.5) + (basis * local); let world_pos4 = model.model * vec4<f32>(obj_pos, 1.0); var out: PickOutput; out.position = camera.view_proj * world_pos4; out.index = instance_index; out.point_coord = vec2<f32>(0.0, 0.0); out.is_point = 0.0; return out; } @fragment fn fs_pick(in: PickOutput) -> FragmentOutput { if (in.is_point > 0.5) { let r2 = dot(in.point_coord, in.point_coord); if (r2 > 1.0) { discard; } } var out: FragmentOutput; out.id = vec2<u32>(pick.object_id, pick.element_base + in.index); out.depth = in.position.z; return out; }";
 
 // wgsl/world/picking-splatfield.wgsl
 var picking_splatfield_default = "struct CameraUniforms { view_proj: mat4x4<f32>, position: vec3<f32>, viewport_height: f32, } struct ModelUniforms { model: mat4x4<f32>, normal: mat4x4<f32>, } struct SplatFieldUniforms { params: vec4<f32>, } struct PickUniforms { object_id: u32, element_base: u32, _pad0: u32, _pad1: u32, } struct VertexOutput { @builtin(position) position: vec4<f32>, @location(0) local_coord: vec2<f32>, @location(1) @interpolate(flat) splat_index: u32, @location(2) alpha_base: f32, } struct FragmentOutput { @location(0) id: vec2<u32>, @location(1) depth: f32, } @group(0) @binding(0) var<uniform> camera: CameraUniforms; @group(0) @binding(1) var<uniform> model: ModelUniforms; @group(1) @binding(0) var<storage, read> center_opacity: array<vec4<f32>>; @group(1) @binding(1) var<storage, read> rotations: array<vec4<f32>>; @group(1) @binding(2) var<storage, read> scales: array<vec4<f32>>; @group(1) @binding(3) var<storage, read> colors: array<vec4<f32>>; @group(1) @binding(5) var<uniform> splat_field: SplatFieldUniforms; @group(1) @binding(6) var<storage, read> sh_coefficients: array<f32>; @group(2) @binding(0) var<uniform> pick: PickUniforms; fn rotate_by_quat(v: vec3<f32>, q: vec4<f32>) -> vec3<f32> { let u = q.xyz; let s = q.w; let t = 2.0 * cross(u, v); return v + s * t + cross(u, t); } fn safe_clip_w(w: f32) -> f32 { return select(1e-6, w, abs(w) > 1e-6); } fn splat_center_renderable(clip: vec4<f32>) -> bool { let eps = 1e-6; return (clip.w > eps) && (clip.z >= -eps) && (clip.z <= clip.w + eps); } fn row4(m: mat4x4<f32>, r: u32) -> vec4<f32> { return vec4<f32>(m[0][r], m[1][r], m[2][r], m[3][r]); } fn invalid_vertex() -> VertexOutput { var out: VertexOutput; out.position = vec4<f32>(2.0, 2.0, 2.0, 1.0); out.local_coord = vec2<f32>(0.0); out.splat_index = 0u; out.alpha_base = 0.0; return out; } fn quad_corner(vertex_index: u32) -> vec2<f32> { if (vertex_index == 0u) { return vec2<f32>(-1.0, -1.0); } if (vertex_index == 1u) { return vec2<f32>(1.0, -1.0); } if (vertex_index == 2u) { return vec2<f32>(-1.0, 1.0); } if (vertex_index == 3u) { return vec2<f32>(-1.0, 1.0); } if (vertex_index == 4u) { return vec2<f32>(1.0, -1.0); } return vec2<f32>(1.0, 1.0); } @vertex fn vs_main( @builtin(vertex_index) vertex_index: u32, @builtin(instance_index) instance_index: u32, ) -> VertexOutput { let splat_index = instance_index; let center_opacity_value = center_opacity[splat_index]; let rotation_value = rotations[splat_index]; let scale_value = max(abs(scales[splat_index].xyz), vec3<f32>(1e-6)); let color_value = colors[splat_index]; let world_center4 = model.model * vec4<f32>(center_opacity_value.xyz, 1.0); let clip_center = camera.view_proj * world_center4; if (!splat_center_renderable(clip_center)) { return invalid_vertex(); } let guarded_clip_w = safe_clip_w(clip_center.w); let local_axis_x = rotate_by_quat(vec3<f32>(scale_value.x, 0.0, 0.0), rotation_value); let local_axis_y = rotate_by_quat(vec3<f32>(0.0, scale_value.y, 0.0), rotation_value); let local_axis_z = rotate_by_quat(vec3<f32>(0.0, 0.0, scale_value.z), rotation_value); let world_axis_x = (model.model * vec4<f32>(local_axis_x, 0.0)).xyz; let world_axis_y = (model.model * vec4<f32>(local_axis_y, 0.0)).xyz; let world_axis_z = (model.model * vec4<f32>(local_axis_z, 0.0)).xyz; let view_proj_row0 = row4(camera.view_proj, 0u); let view_proj_row1 = row4(camera.view_proj, 1u); let view_proj_row3 = row4(camera.view_proj, 3u); let inv_clip_w_sq = 1.0 / (guarded_clip_w * guarded_clip_w); let jx = (view_proj_row0.xyz * guarded_clip_w - clip_center.x * view_proj_row3.xyz) * inv_clip_w_sq; let jy = (view_proj_row1.xyz * guarded_clip_w - clip_center.y * view_proj_row3.xyz) * inv_clip_w_sq; let a0 = vec2<f32>(dot(jx, world_axis_x), dot(jy, world_axis_x)); let a1 = vec2<f32>(dot(jx, world_axis_y), dot(jy, world_axis_y)); let a2 = vec2<f32>(dot(jx, world_axis_z), dot(jy, world_axis_z)); let cov_xx = a0.x * a0.x + a1.x * a1.x + a2.x * a2.x; let cov_xy = a0.x * a0.y + a1.x * a1.y + a2.x * a2.y; let cov_yy = a0.y * a0.y + a1.y * a1.y + a2.y * a2.y; let trace = cov_xx + cov_yy; let diff = cov_xx - cov_yy; let root = sqrt(max(0.0, diff * diff + 4.0 * cov_xy * cov_xy)); let lambda0 = max(1e-10, 0.5 * (trace + root)); let lambda1 = max(1e-10, 0.5 * (trace - root)); var axis0 = vec2<f32>(1.0, 0.0); if (abs(cov_xy) > 1e-8) { axis0 = normalize(vec2<f32>(cov_xy, lambda0 - cov_xx)); } else if (cov_yy > cov_xx) { axis0 = vec2<f32>(0.0, 1.0); } let axis1 = vec2<f32>(-axis0.y, axis0.x); let basis0 = axis0 * sqrt(lambda0) * 3.0; let basis1 = axis1 * sqrt(lambda1) * 3.0; let viewport_height = max(camera.viewport_height, 1.0); let radius_ndc = max(length(basis0), length(basis1)); let radius_px = radius_ndc * 0.5 * viewport_height; let max_radius_px = max(96.0, min(512.0, viewport_height * 0.45)); let fade_start_px = max_radius_px * 0.75; if (radius_px >= max_radius_px) { return invalid_vertex(); } let radius_fade = 1.0 - smoothstep(fade_start_px, max_radius_px, radius_px); let corner = quad_corner(vertex_index); let ndc_offset = (basis0 * corner.x) + (basis1 * corner.y); let clip_offset = ndc_offset * clip_center.w; let alpha_base = clamp(color_value.a, 0.0, 1.0) * clamp(center_opacity_value.w, 0.0, 1.0) * clamp(splat_field.params.x, 0.0, 1.0) * radius_fade; var out: VertexOutput; out.position = clip_center + vec4<f32>(clip_offset, 0.0, 0.0); out.local_coord = corner; out.splat_index = splat_index; out.alpha_base = alpha_base; return out; } @fragment fn fs_main(in: VertexOutput) -> FragmentOutput { let q = dot(in.local_coord, in.local_coord); if (q > 1.0) { discard; } let alpha = in.alpha_base * exp(-4.5 * q); if (alpha <= 1e-4) { discard; } var out: FragmentOutput; out.id = vec2<u32>(pick.object_id, pick.element_base + in.splat_index); out.depth = in.position.z; return out; }";
 
 // wgsl/world/picking-latticespace.wgsl
-var picking_latticespace_default = "struct CameraUniforms { view_proj: mat4x4<f32>, position: vec3<f32>, viewport_height: f32, } struct ModelUniforms { model: mat4x4<f32>, normal: mat4x4<f32>, } struct LatticeUniforms { dimensions: vec4<f32>, origin: vec4<f32>, spacing: vec4<f32>, cell_scale: vec4<f32>, range_min: vec4<f32>, range_max: vec4<f32>, data_config: vec4<f32>, visual: vec4<f32>, filters: vec4<f32>, solid_color: vec4<f32>, scale_source: vec4<f32>, scale_domain: vec4<f32>, scale_clamp: vec4<f32>, scale_params: vec4<f32>, scale_flags: vec4<f32>, colors: array<vec4<f32>, 8>, } struct PickUniforms { object_id: u32, element_base: u32, _pad0: u32, _pad1: u32, } struct VertexOutput { @builtin(position) position: vec4<f32>, @location(0) local_position: vec3<f32>, @location(1) @interpolate(flat) cell: vec3<u32>, @location(2) @interpolate(flat) cell_index: u32, @location(3) @interpolate(flat) face: u32, } struct FragmentOutput { @location(0) id: vec2<u32>, @location(1) depth: f32, } @group(0) @binding(0) var<uniform> camera: CameraUniforms; @group(0) @binding(1) var<uniform> model: ModelUniforms; @group(1) @binding(0) var<storage, read> cell_data: array<f32>; @group(1) @binding(1) var<storage, read> cell_mask: array<u32>; @group(1) @binding(2) var<storage, read> sorted_indices: array<u32>; @group(1) @binding(3) var<uniform> lattice: LatticeUniforms; @group(2) @binding(0) var<uniform> pick: PickUniforms; fn finite_value(value: f32) -> bool { return (bitcast<u32>(value) & 0x7f800000u) != 0x7f800000u; } fn component(value: vec4<f32>, index: u32) -> f32 { if (index == 0u) { return value.x; } if (index == 1u) { return value.y; } if (index == 2u) { return value.z; } return value.w; } fn load_value(index: u32) -> vec4<f32> { let count = u32(lattice.data_config.x + 0.5); let base = index * count; var out = vec4<f32>(0); if (count > 0u) { out.x = cell_data[base]; } if (count > 1u) { out.y = cell_data[base + 1u]; } if (count > 2u) { out.z = cell_data[base + 2u]; } if (count > 3u) { out.w = cell_data[base + 3u]; } return out; } fn select_scalar(value: vec4<f32>) -> f32 { let count = max(1u, min(4u, u32(lattice.scale_source.x + 0.5))); if (u32(lattice.scale_source.z + 0.5) == 1u) { if (count == 1u) { return abs(value.x); } if (count == 2u) { return length(value.xy); } if (count == 3u) { return length(value.xyz); } return length(value); } return component(value, min(3u, u32(lattice.scale_source.y + 0.5))); } fn cell_visible(index: u32) -> bool { if (lattice.data_config.w > 0.5 && cell_mask[index] == 0u) { return false; } let mode = u32(lattice.data_config.y + 0.5); if (mode == 2u) { return true; } let value = load_value(index); if (mode == 0u) { let scalar = select_scalar(value); if (!finite_value(scalar)) { return false; } if (lattice.filters.x > 0.5 && (scalar < lattice.visual.z || scalar > lattice.visual.w)) { return false; } } else if ( mode == 1u && ( !finite_value(value.x) || !finite_value(value.y) || !finite_value(value.z) || !finite_value(value.w) ) ) { return false; } return true; } fn cell_to_linear(cell: vec3<u32>) -> u32 { let dims = vec3<u32>(lattice.dimensions.xyz); return cell.x + dims.x * (cell.y + dims.y * cell.z); } fn ordinal_to_cell(ordinal: u32) -> vec3<u32> { let size = vec3<u32>(lattice.range_max.xyz - lattice.range_min.xyz); return vec3<u32>(lattice.range_min.xyz) + vec3<u32>( ordinal % size.x, (ordinal / size.x) % size.y, ordinal / max(1u, size.x * size.y), ); } fn cube_vertex(vertex_index: u32) -> vec3<f32> { let face = vertex_index / 6u; let tri = vertex_index % 6u; let uv = array<vec2<f32>, 6>( vec2<f32>(-1, -1), vec2<f32>(-1, 1), vec2<f32>(1, -1), vec2<f32>(-1, 1), vec2<f32>(1, 1), vec2<f32>(1, -1), )[tri] * 0.5; if (face == 0u) { return vec3<f32>(-0.5, uv.y, -uv.x); } if (face == 1u) { return vec3<f32>(0.5, uv.y, uv.x); } if (face == 2u) { return vec3<f32>(uv.x, -0.5, -uv.y); } if (face == 3u) { return vec3<f32>(uv.x, 0.5, uv.y); } if (face == 4u) { return vec3<f32>(uv.x, uv.y, -0.5); } return vec3<f32>(-uv.x, uv.y, 0.5); } fn internal_face(cell: vec3<u32>, face: u32) -> bool { if (any(lattice.cell_scale.xyz < vec3<f32>(0.999999))) { return false; } var neighbor = vec3<i32>(cell); if (face == 0u) { neighbor.x -= 1; } else if (face == 1u) { neighbor.x += 1; } else if (face == 2u) { neighbor.y -= 1; } else if (face == 3u) { neighbor.y += 1; } else if (face == 4u) { neighbor.z -= 1; } else { neighbor.z += 1; } if ( any(neighbor < vec3<i32>(lattice.range_min.xyz)) || any(neighbor >= vec3<i32>(lattice.range_max.xyz)) ) { return false; } return cell_visible(cell_to_linear(vec3<u32>(neighbor))); } @vertex fn vs_2d(@builtin(vertex_index) vertex_index: u32) -> VertexOutput { let uv = array<vec2<f32>, 6>( vec2<f32>(0, 0), vec2<f32>(1, 0), vec2<f32>(0, 1), vec2<f32>(0, 1), vec2<f32>(1, 0), vec2<f32>(1, 1), )[vertex_index]; let first_edge = lattice.origin.xy + lattice.range_min.xy * lattice.spacing.xy - 0.5 * lattice.spacing.xy; let last_edge = lattice.origin.xy + lattice.range_max.xy * lattice.spacing.xy - 0.5 * lattice.spacing.xy; let local = vec3<f32>(mix(first_edge, last_edge, uv), lattice.origin.z); var out: VertexOutput; out.position = camera.view_proj * model.model * vec4<f32>(local, 1); out.local_position = local; out.cell = vec3<u32>(0); out.cell_index = 0u; out.face = 5u; return out; } @vertex fn vs_3d( @builtin(vertex_index) vertex_index: u32, @builtin(instance_index) instance_index: u32, ) -> VertexOutput { let cell = ordinal_to_cell(instance_index); let index = cell_to_linear(cell); let local = lattice.origin.xyz + vec3<f32>(cell) * lattice.spacing.xyz + cube_vertex(vertex_index) * lattice.spacing.xyz * lattice.cell_scale.xyz; var out: VertexOutput; out.position = camera.view_proj * model.model * vec4<f32>(local, 1); out.local_position = local; out.cell = cell; out.cell_index = index; out.face = vertex_index / 6u; return out; } @fragment fn fs_main(in: VertexOutput) -> FragmentOutput { var cell = in.cell; var index = in.cell_index; if (u32(lattice.dimensions.w + 0.5) == 2u) { let relative = (in.local_position.xy - (lattice.origin.xy - 0.5 * lattice.spacing.xy)) / lattice.spacing.xy; cell = vec3<u32>(vec2<u32>(floor(relative)), 0u); index = cell_to_linear(cell); if ( any(cell.xy < vec2<u32>(lattice.range_min.xy)) || any(cell.xy >= vec2<u32>(lattice.range_max.xy)) ) { discard; } let center = lattice.origin.xy + vec2<f32>(cell.xy) * lattice.spacing.xy; if ( any( abs((in.local_position.xy - center) / lattice.spacing.xy) > 0.5 * lattice.cell_scale.xy, ) ) { discard; } } else if (internal_face(cell, in.face)) { discard; } if (!cell_visible(index)) { discard; } var out: FragmentOutput; out.id = vec2<u32>(pick.object_id, pick.element_base + index); out.depth = in.position.z; return out; }";
+var picking_latticespace_default = "struct CameraUniforms { view_proj: mat4x4<f32>, position: vec3<f32>, viewport_height: f32, } struct ModelUniforms { model: mat4x4<f32>, normal: mat4x4<f32>, } struct LatticeUniforms { dimensions: vec4<f32>, origin: vec4<f32>, spacing: vec4<f32>, cell_scale: vec4<f32>, range_min: vec4<f32>, range_max: vec4<f32>, data_config: vec4<f32>, visual: vec4<f32>, filters: vec4<f32>, solid_color: vec4<f32>, scale_source: vec4<f32>, scale_domain: vec4<f32>, scale_clamp: vec4<f32>, scale_params: vec4<f32>, scale_flags: vec4<f32>, } struct PickUniforms { object_id: u32, element_base: u32, _pad0: u32, _pad1: u32, } struct VertexOutput { @builtin(position) position: vec4<f32>, @location(0) local_position: vec3<f32>, @location(1) @interpolate(flat) cell_index: u32, } struct FragmentOutput { @location(0) id: vec2<u32>, @location(1) depth: f32, } @group(0) @binding(0) var<uniform> camera: CameraUniforms; @group(0) @binding(1) var<uniform> model: ModelUniforms; @group(1) @binding(0) var<storage, read> cell_data: array<f32>; @group(1) @binding(1) var<storage, read> cell_mask: array<u32>; @group(1) @binding(2) var<storage, read> sorted_indices: array<u32>; @group(1) @binding(3) var<uniform> lattice: LatticeUniforms; @group(2) @binding(0) var<uniform> pick: PickUniforms; fn finite_value(value: f32) -> bool { return (bitcast<u32>(value) & 0x7f800000u) != 0x7f800000u; } fn component(value: vec4<f32>, index: u32) -> f32 { if (index == 0u) { return value.x; } if (index == 1u) { return value.y; } if (index == 2u) { return value.z; } return value.w; } fn load_value(index: u32) -> vec4<f32> { let count = u32(lattice.data_config.x + 0.5); let base = index * count; var out = vec4<f32>(0); if (count > 0u) { out.x = cell_data[base]; } if (count > 1u) { out.y = cell_data[base + 1u]; } if (count > 2u) { out.z = cell_data[base + 2u]; } if (count > 3u) { out.w = cell_data[base + 3u]; } return out; } fn select_scalar(value: vec4<f32>) -> f32 { let count = max(1u, min(4u, u32(lattice.scale_source.x + 0.5))); if (u32(lattice.scale_source.z + 0.5) == 1u) { if (count == 1u) { return abs(value.x); } if (count == 2u) { return length(value.xy); } if (count == 3u) { return length(value.xyz); } return length(value); } return component(value, min(3u, u32(lattice.scale_source.y + 0.5))); } fn cell_visible(index: u32) -> bool { if (lattice.data_config.w > 0.5 && cell_mask[index] == 0u) { return false; } let mode = u32(lattice.data_config.y + 0.5); if (mode == 2u) { return true; } let value = load_value(index); if (mode == 0u) { let scalar = select_scalar(value); if (!finite_value(scalar)) { return false; } if (lattice.filters.x > 0.5 && (scalar < lattice.visual.z || scalar > lattice.visual.w)) { return false; } } else if ( mode == 1u && ( !finite_value(value.x) || !finite_value(value.y) || !finite_value(value.z) || !finite_value(value.w) ) ) { return false; } return true; } fn cell_to_linear(cell: vec3<u32>) -> u32 { let dims = vec3<u32>(lattice.dimensions.xyz); return cell.x + dims.x * (cell.y + dims.y * cell.z); } fn ordinal_to_cell(ordinal: u32) -> vec3<u32> { let size = vec3<u32>(lattice.range_max.xyz - lattice.range_min.xyz); return vec3<u32>(lattice.range_min.xyz) + vec3<u32>( ordinal % size.x, (ordinal / size.x) % size.y, ordinal / max(1u, size.x * size.y), ); } fn cube_vertex(vertex_index: u32) -> vec3<f32> { let face = vertex_index / 6u; let tri = vertex_index % 6u; let uv = array<vec2<f32>, 6>( vec2<f32>(-1, -1), vec2<f32>(-1, 1), vec2<f32>(1, -1), vec2<f32>(-1, 1), vec2<f32>(1, 1), vec2<f32>(1, -1), )[tri] * 0.5; if (face == 0u) { return vec3<f32>(-0.5, uv.y, -uv.x); } if (face == 1u) { return vec3<f32>(0.5, uv.y, uv.x); } if (face == 2u) { return vec3<f32>(uv.x, -0.5, -uv.y); } if (face == 3u) { return vec3<f32>(uv.x, 0.5, uv.y); } if (face == 4u) { return vec3<f32>(uv.x, uv.y, -0.5); } return vec3<f32>(-uv.x, uv.y, 0.5); } fn internal_face(cell: vec3<u32>, face: u32) -> bool { if (any(lattice.cell_scale.xyz < vec3<f32>(0.999999))) { return false; } var neighbor = vec3<i32>(cell); if (face == 0u) { neighbor.x -= 1; } else if (face == 1u) { neighbor.x += 1; } else if (face == 2u) { neighbor.y -= 1; } else if (face == 3u) { neighbor.y += 1; } else if (face == 4u) { neighbor.z -= 1; } else { neighbor.z += 1; } if ( any(neighbor < vec3<i32>(lattice.range_min.xyz)) || any(neighbor >= vec3<i32>(lattice.range_max.xyz)) ) { return false; } return cell_visible(cell_to_linear(vec3<u32>(neighbor))); } fn invalid_vertex() -> VertexOutput { var out: VertexOutput; out.position = vec4<f32>(2.0, 2.0, 2.0, 1.0); out.local_position = vec3<f32>(0); out.cell_index = 0u; return out; } @vertex fn vs_2d(@builtin(vertex_index) vertex_index: u32) -> VertexOutput { let uv = array<vec2<f32>, 6>( vec2<f32>(0, 0), vec2<f32>(1, 0), vec2<f32>(0, 1), vec2<f32>(0, 1), vec2<f32>(1, 0), vec2<f32>(1, 1), )[vertex_index]; let first_edge = lattice.origin.xy + lattice.range_min.xy * lattice.spacing.xy - 0.5 * lattice.spacing.xy; let last_edge = lattice.origin.xy + lattice.range_max.xy * lattice.spacing.xy - 0.5 * lattice.spacing.xy; let local = vec3<f32>(mix(first_edge, last_edge, uv), lattice.origin.z); var out: VertexOutput; out.position = camera.view_proj * model.model * vec4<f32>(local, 1); out.local_position = local; out.cell_index = 0u; return out; } @vertex fn vs_3d( @builtin(vertex_index) vertex_index: u32, @builtin(instance_index) instance_index: u32, ) -> VertexOutput { let cell = ordinal_to_cell(instance_index); let index = cell_to_linear(cell); if (!cell_visible(index)) { return invalid_vertex(); } if (internal_face(cell, vertex_index / 6u)) { return invalid_vertex(); } let local = lattice.origin.xyz + vec3<f32>(cell) * lattice.spacing.xyz + cube_vertex(vertex_index) * lattice.spacing.xyz * lattice.cell_scale.xyz; var out: VertexOutput; out.position = camera.view_proj * model.model * vec4<f32>(local, 1); out.local_position = local; out.cell_index = index; return out; } @fragment fn fs_2d(in: VertexOutput) -> FragmentOutput { let relative = (in.local_position.xy - (lattice.origin.xy - 0.5 * lattice.spacing.xy)) / lattice.spacing.xy; let cell = vec3<u32>(vec2<u32>(floor(relative)), 0u); let index = cell_to_linear(cell); if ( any(cell.xy < vec2<u32>(lattice.range_min.xy)) || any(cell.xy >= vec2<u32>(lattice.range_max.xy)) ) { discard; } let center = lattice.origin.xy + vec2<f32>(cell.xy) * lattice.spacing.xy; if ( any( abs((in.local_position.xy - center) / lattice.spacing.xy) > 0.5 * lattice.cell_scale.xy, ) ) { discard; } if (!cell_visible(index)) { discard; } var out: FragmentOutput; out.id = vec2<u32>(pick.object_id, pick.element_base + index); out.depth = in.position.z; return out; } @fragment fn fs_3d(in: VertexOutput) -> FragmentOutput { var out: FragmentOutput; out.id = vec2<u32>(pick.object_id, pick.element_base + in.cell_index); out.depth = in.position.z; return out; }";
 
 // typescript/core/picking.ts
 var alignTo256 = (x) => x + 255 & ~255;
@@ -19660,7 +23131,7 @@ var getOrCreatePickLatticeSpacePipeline = (ctx, space) => {
     label: key,
     layout: ctx.device.createPipelineLayout({ bindGroupLayouts: [ctx.globalBindGroupLayout, getLatticeSpaceBindGroupLayout(ctx), getPickBindGroupLayout(ctx)] }),
     vertex: { module, entryPoint: space.dimensionCount === 2 ? "vs_2d" : "vs_3d", buffers: [] },
-    fragment: { module, entryPoint: "fs_main", targets: [{ format: "rg32uint" }, { format: "r32float" }] },
+    fragment: { module, entryPoint: space.dimensionCount === 2 ? "fs_2d" : "fs_3d", targets: [{ format: "rg32uint" }, { format: "r32float" }] },
     primitive: { topology: "triangle-list", cullMode },
     depthStencil: { format: "depth24plus", depthWriteEnabled: true, depthCompare: "less" }
   });
@@ -19675,16 +23146,16 @@ var occlusion_mesh_default = "struct CameraUniforms { view_proj: mat4x4<f32>, po
 var occlusion_reduce_default = "struct VertexOutput { @builtin(position) pos: vec4<f32>, } @group(0) @binding(0) var src_tex: texture_2d<f32>; @vertex fn vs_main(@builtin(vertex_index) idx: u32) -> VertexOutput { var positions = array<vec2<f32>, 3>( vec2<f32>(-1.0, -1.0), vec2<f32>(3.0, -1.0), vec2<f32>(-1.0, 3.0), ); var out: VertexOutput; out.pos = vec4<f32>(positions[idx], 0.0, 1.0); return out; } @fragment fn fs_main(@builtin(position) frag_coord: vec4<f32>) -> @location(0) f32 { let src_size = textureDimensions(src_tex); let dst_coord = vec2<i32>(i32(frag_coord.x), i32(frag_coord.y)); let base = dst_coord * 2; let x1 = min(base.x + 1, i32(src_size.x) - 1); let y1 = min(base.y + 1, i32(src_size.y) - 1); let d00 = textureLoad(src_tex, base, 0).x; let d10 = textureLoad(src_tex, vec2<i32>(x1, base.y), 0).x; let d01 = textureLoad(src_tex, vec2<i32>(base.x, y1), 0).x; let d11 = textureLoad(src_tex, vec2<i32>(x1, y1), 0).x; return max(max(d00, d10), max(d01, d11)); }";
 
 // wgsl/world/occlusion-pointcloud.wgsl
-var occlusion_pointcloud_default = "struct PointData { position: vec3<f32>, scalar: f32, } struct PointCloudUniforms { size_params: vec4<f32>, scalar_params: vec4<f32>, options: vec4<f32>, colors: array<vec4<f32>, 8>, } struct CameraUniforms { view_proj: mat4x4<f32>, position: vec3<f32>, _pad0: f32, } struct ModelUniforms { model: mat4x4<f32>, normal: mat4x4<f32>, } struct VertexOutput { @builtin(position) position: vec4<f32>, @location(0) point_coord: vec2<f32>, } @group(0) @binding(0) var<uniform> camera: CameraUniforms; @group(0) @binding(1) var<uniform> model: ModelUniforms; @group(1) @binding(0) var<storage, read> points: array<PointData>; @group(1) @binding(1) var<uniform> pc: PointCloudUniforms; @vertex fn vs_main( @builtin(vertex_index) vertex_index: u32, @builtin(instance_index) instance_index: u32, ) -> VertexOutput { let p = points[instance_index]; let world_pos = model.model * vec4<f32>(p.position, 1.0); let clip = camera.view_proj * world_pos; let dist = distance(camera.position, world_pos.xyz); let base_size = pc.size_params.x; let min_size = pc.size_params.y; let max_size = pc.size_params.z; let atten = pc.size_params.w; var size_px = base_size; if (atten > 0.0) { size_px = base_size * (atten / max(dist, 1e-6)); } size_px = clamp(size_px, min_size, max_size); var uv = vec2<f32>(0.0); if (vertex_index == 0u) { uv = vec2<f32>(0.0, 0.0); } else if (vertex_index == 1u) { uv = vec2<f32>(1.0, 0.0); } else if (vertex_index == 2u) { uv = vec2<f32>(0.0, 1.0); } else if (vertex_index == 3u) { uv = vec2<f32>(1.0, 0.0); } else if (vertex_index == 4u) { uv = vec2<f32>(1.0, 1.0); } else if (vertex_index == 5u) { uv = vec2<f32>(0.0, 1.0); } let row0 = vec3<f32>(camera.view_proj[0][0], camera.view_proj[1][0], camera.view_proj[2][0]); let row1 = vec3<f32>(camera.view_proj[0][1], camera.view_proj[1][1], camera.view_proj[2][1]); let aspect = length(row1) / max(length(row0), 1e-6); let ndc_size = (size_px * 2.0) / max(camera._pad0, 1.0); let offset_x = (uv.x - 0.5) * ndc_size / aspect * clip.w; let offset_y = -(uv.y - 0.5) * ndc_size * clip.w; var out: VertexOutput; out.position = clip + vec4<f32>(offset_x, offset_y, 0.0, 0.0); out.point_coord = uv; return out; } @fragment fn fs_main(in: VertexOutput) -> @location(0) f32 { let uv = in.point_coord * 2.0 - vec2<f32>(1.0, 1.0); let r2 = dot(uv, uv); if (r2 > 1.0) { discard; } return in.position.z; }";
+var occlusion_pointcloud_default = "struct PointData { position: vec3<f32>, scalar: f32, } struct PointCloudUniforms { size_params: vec4<f32>, scalar_params: vec4<f32>, options: vec4<f32>, } struct CameraUniforms { view_proj: mat4x4<f32>, position: vec3<f32>, _pad0: f32, } struct ModelUniforms { model: mat4x4<f32>, normal: mat4x4<f32>, } struct VertexOutput { @builtin(position) position: vec4<f32>, @location(0) point_coord: vec2<f32>, } @group(0) @binding(0) var<uniform> camera: CameraUniforms; @group(0) @binding(1) var<uniform> model: ModelUniforms; @group(1) @binding(0) var<storage, read> points: array<PointData>; @group(1) @binding(1) var<uniform> pc: PointCloudUniforms; @vertex fn vs_main( @builtin(vertex_index) vertex_index: u32, @builtin(instance_index) instance_index: u32, ) -> VertexOutput { let p = points[instance_index]; let world_pos = model.model * vec4<f32>(p.position, 1.0); let clip = camera.view_proj * world_pos; let dist = distance(camera.position, world_pos.xyz); let base_size = pc.size_params.x; let min_size = pc.size_params.y; let max_size = pc.size_params.z; let atten = pc.size_params.w; var size_px = base_size; if (atten > 0.0) { size_px = base_size * (atten / max(dist, 1e-6)); } size_px = clamp(size_px, min_size, max_size); var uv = vec2<f32>(0.0); if (vertex_index == 0u) { uv = vec2<f32>(0.0, 0.0); } else if (vertex_index == 1u) { uv = vec2<f32>(1.0, 0.0); } else if (vertex_index == 2u) { uv = vec2<f32>(0.0, 1.0); } else if (vertex_index == 3u) { uv = vec2<f32>(1.0, 0.0); } else if (vertex_index == 4u) { uv = vec2<f32>(1.0, 1.0); } else if (vertex_index == 5u) { uv = vec2<f32>(0.0, 1.0); } let row0 = vec3<f32>(camera.view_proj[0][0], camera.view_proj[1][0], camera.view_proj[2][0]); let row1 = vec3<f32>(camera.view_proj[0][1], camera.view_proj[1][1], camera.view_proj[2][1]); let aspect = length(row1) / max(length(row0), 1e-6); let ndc_size = (size_px * 2.0) / max(camera._pad0, 1.0); let offset_x = (uv.x - 0.5) * ndc_size / aspect * clip.w; let offset_y = -(uv.y - 0.5) * ndc_size * clip.w; var out: VertexOutput; out.position = clip + vec4<f32>(offset_x, offset_y, 0.0, 0.0); out.point_coord = uv; return out; } @fragment fn fs_main(in: VertexOutput) -> @location(0) f32 { let uv = in.point_coord * 2.0 - vec2<f32>(1.0, 1.0); let r2 = dot(uv, uv); if (r2 > 1.0) { discard; } return in.position.z; }";
 
 // wgsl/world/occlusion-glyphfield.wgsl
-var occlusion_glyphfield_default = "struct GlyphFieldUniforms { scale_source: vec4<f32>, scale_domain: vec4<f32>, scale_clamp: vec4<f32>, scale_params: vec4<f32>, scale_flags: vec4<f32>, visual: vec4<f32>, solid_color: vec4<f32>, colors: array<vec4<f32>, 8>, } struct CameraUniforms { view_proj: mat4x4<f32>, position: vec3<f32>, _pad0: f32, } struct ModelUniforms { model: mat4x4<f32>, normal: mat4x4<f32>, } struct VertexInput { @location(0) position: vec3<f32>, } struct VertexOutput { @builtin(position) position: vec4<f32>, @location(0) @interpolate(flat) attrib: vec4<f32>, } @group(0) @binding(0) var<uniform> camera: CameraUniforms; @group(0) @binding(1) var<uniform> model: ModelUniforms; @group(1) @binding(0) var<storage, read> positions: array<vec4<f32>>; @group(1) @binding(1) var<storage, read> rotations: array<vec4<f32>>; @group(1) @binding(2) var<storage, read> scales: array<vec4<f32>>; @group(1) @binding(3) var<storage, read> attributes: array<vec4<f32>>; @group(1) @binding(4) var<uniform> glyph: GlyphFieldUniforms; fn scale_is_nan(v: f32) -> bool { let u = bitcast<u32>(v); return (u & 0x7F800000u) == 0x7F800000u && (u & 0x007FFFFFu) != 0u; } fn scale_is_inf(v: f32) -> bool { let u = bitcast<u32>(v); return (u & 0x7F800000u) == 0x7F800000u && (u & 0x007FFFFFu) == 0u; } fn scale_is_finite(v: f32) -> bool { return !scale_is_nan(v) && !scale_is_inf(v); } fn scale_select_value( v: vec4<f32>, component_count_in: u32, component_index_in: u32, value_mode: u32, ) -> f32 { let component_count = max(1u, min(4u, component_count_in)); let component_index = min(3u, component_index_in); if (value_mode == 1u) { if (component_count == 1u) { return abs(v.x); } if (component_count == 2u) { return length(v.xy); } if (component_count == 3u) { return length(v.xyz); } return length(v); } if (component_index == 0u) { return v.x; } if (component_index == 1u) { return v.y; } if (component_index == 2u) { return v.z; } return v.w; } fn vec4_component(v: vec4<f32>, idx: u32) -> f32 { if (idx == 0u) { return v.x; } if (idx == 1u) { return v.y; } if (idx == 2u) { return v.z; } return v.w; } fn shifted_value_vector(v: vec4<f32>, offset_floats: f32) -> vec4<f32> { let o = min(3u, u32(offset_floats + 0.5)); let i0 = min(3u, o + 0u); let i1 = min(3u, o + 1u); let i2 = min(3u, o + 2u); let i3 = min(3u, o + 3u); return vec4<f32>( vec4_component(v, i0), vec4_component(v, i1), vec4_component(v, i2), vec4_component(v, i3), ); } fn rotate_by_quat(v: vec3<f32>, q: vec4<f32>) -> vec3<f32> { let u = q.xyz; let s = q.w; let t = 2.0 * cross(u, v); return v + s * t + cross(u, t); } @vertex fn vs_main(in: VertexInput, @builtin(instance_index) instance_index: u32) -> VertexOutput { let p4 = positions[instance_index]; let q = rotations[instance_index]; let s4 = scales[instance_index]; let local_pos = rotate_by_quat(in.position * s4.xyz, q) + p4.xyz; let world_pos = model.model * vec4<f32>(local_pos, 1.0); var out: VertexOutput; out.position = camera.view_proj * world_pos; out.attrib = attributes[instance_index]; return out; } @fragment fn fs_main(in: VertexOutput) -> @location(0) f32 { let color_mode = u32(round(glyph.visual.z)); if (color_mode == 1u) { let shifted = shifted_value_vector(in.attrib, glyph.scale_domain.z); let component_count = u32(glyph.scale_source.x + 0.5); let component_index = u32(glyph.scale_source.y + 0.5); let value_mode = u32(glyph.scale_source.z + 0.5); let raw_value = scale_select_value(shifted, component_count, component_index, value_mode); if (!scale_is_finite(raw_value)) { discard; } } return in.position.z; }";
+var occlusion_glyphfield_default = "struct GlyphFieldUniforms { scale_source: vec4<f32>, scale_domain: vec4<f32>, scale_clamp: vec4<f32>, scale_params: vec4<f32>, scale_flags: vec4<f32>, visual: vec4<f32>, solid_color: vec4<f32>, } struct CameraUniforms { view_proj: mat4x4<f32>, position: vec3<f32>, _pad0: f32, } struct ModelUniforms { model: mat4x4<f32>, normal: mat4x4<f32>, } struct VertexInput { @location(0) position: vec3<f32>, } struct VertexOutput { @builtin(position) position: vec4<f32>, @location(0) @interpolate(flat) attrib: vec4<f32>, } @group(0) @binding(0) var<uniform> camera: CameraUniforms; @group(0) @binding(1) var<uniform> model: ModelUniforms; @group(1) @binding(0) var<storage, read> positions: array<vec4<f32>>; @group(1) @binding(1) var<storage, read> rotations: array<vec4<f32>>; @group(1) @binding(2) var<storage, read> scales: array<vec4<f32>>; @group(1) @binding(3) var<storage, read> attributes: array<vec4<f32>>; @group(1) @binding(4) var<uniform> glyph: GlyphFieldUniforms; fn scale_is_nan(v: f32) -> bool { let u = bitcast<u32>(v); return (u & 0x7F800000u) == 0x7F800000u && (u & 0x007FFFFFu) != 0u; } fn scale_is_inf(v: f32) -> bool { let u = bitcast<u32>(v); return (u & 0x7F800000u) == 0x7F800000u && (u & 0x007FFFFFu) == 0u; } fn scale_is_finite(v: f32) -> bool { return !scale_is_nan(v) && !scale_is_inf(v); } fn scale_select_value( v: vec4<f32>, component_count_in: u32, component_index_in: u32, value_mode: u32, ) -> f32 { let component_count = max(1u, min(4u, component_count_in)); let component_index = min(3u, component_index_in); if (value_mode == 1u) { if (component_count == 1u) { return abs(v.x); } if (component_count == 2u) { return length(v.xy); } if (component_count == 3u) { return length(v.xyz); } return length(v); } if (component_index == 0u) { return v.x; } if (component_index == 1u) { return v.y; } if (component_index == 2u) { return v.z; } return v.w; } fn vec4_component(v: vec4<f32>, idx: u32) -> f32 { if (idx == 0u) { return v.x; } if (idx == 1u) { return v.y; } if (idx == 2u) { return v.z; } return v.w; } fn shifted_value_vector(v: vec4<f32>, offset_floats: f32) -> vec4<f32> { let o = min(3u, u32(offset_floats + 0.5)); let i0 = min(3u, o + 0u); let i1 = min(3u, o + 1u); let i2 = min(3u, o + 2u); let i3 = min(3u, o + 3u); return vec4<f32>( vec4_component(v, i0), vec4_component(v, i1), vec4_component(v, i2), vec4_component(v, i3), ); } fn rotate_by_quat(v: vec3<f32>, q: vec4<f32>) -> vec3<f32> { let u = q.xyz; let s = q.w; let t = 2.0 * cross(u, v); return v + s * t + cross(u, t); } @vertex fn vs_main(in: VertexInput, @builtin(instance_index) instance_index: u32) -> VertexOutput { let p4 = positions[instance_index]; let q = rotations[instance_index]; let s4 = scales[instance_index]; let local_pos = rotate_by_quat(in.position * s4.xyz, q) + p4.xyz; let world_pos = model.model * vec4<f32>(local_pos, 1.0); var out: VertexOutput; out.position = camera.view_proj * world_pos; out.attrib = attributes[instance_index]; return out; } @fragment fn fs_main(in: VertexOutput) -> @location(0) f32 { let color_mode = u32(round(glyph.visual.z)); if (color_mode == 1u) { let shifted = shifted_value_vector(in.attrib, glyph.scale_domain.z); let component_count = u32(glyph.scale_source.x + 0.5); let component_index = u32(glyph.scale_source.y + 0.5); let value_mode = u32(glyph.scale_source.z + 0.5); let raw_value = scale_select_value(shifted, component_count, component_index, value_mode); if (!scale_is_finite(raw_value)) { discard; } } return in.position.z; }";
 
 // wgsl/world/occlusion-nodelink.wgsl
-var occlusion_nodelink_default = "struct CameraUniforms { view_proj: mat4x4<f32>, position: vec3<f32>, _pad0: f32, } struct ModelUniforms { model: mat4x4<f32>, normal: mat4x4<f32>, } struct NodeLinkUniforms { global: vec4<f32>, node_scale_source: vec4<f32>, node_scale_domain: vec4<f32>, node_scale_clamp: vec4<f32>, node_scale_params: vec4<f32>, node_scale_flags: vec4<f32>, node_visual: vec4<f32>, edge_scale_source: vec4<f32>, edge_scale_domain: vec4<f32>, edge_scale_clamp: vec4<f32>, edge_scale_params: vec4<f32>, edge_scale_flags: vec4<f32>, edge_visual: vec4<f32>, node_solid: vec4<f32>, edge_solid: vec4<f32>, point_params: vec4<f32>, node_stops: array<vec4<f32>, 8>, edge_stops: array<vec4<f32>, 8>, } struct OcclusionOutput { @builtin(position) position: vec4<f32>, @location(0) point_coord: vec2<f32>, @location(1) @interpolate(flat) is_point: f32, } @group(0) @binding(0) var<uniform> camera: CameraUniforms; @group(0) @binding(1) var<uniform> model: ModelUniforms; @group(1) @binding(0) var<storage, read> node_positions: array<vec4<f32>>; @group(1) @binding(3) var<storage, read> node_radii: array<vec4<f32>>; @group(1) @binding(4) var<storage, read> edges: array<vec2<u32>>; @group(1) @binding(7) var<uniform> nl: NodeLinkUniforms; fn build_edge_frame(src: vec3<f32>, dst: vec3<f32>) -> mat3x3<f32> { let y_axis = normalize(dst - src); var fallback_axis = vec3<f32>(0.0, 0.0, 1.0); if (abs(dot(fallback_axis, y_axis)) > 0.99) { fallback_axis = vec3<f32>(1.0, 0.0, 0.0); } let x_axis = normalize(cross(fallback_axis, y_axis)); let z_axis = normalize(cross(y_axis, x_axis)); return mat3x3<f32>(x_axis, y_axis, z_axis); } @vertex fn vs_node_points( @builtin(vertex_index) vertex_index: u32, @builtin(instance_index) instance_index: u32, ) -> OcclusionOutput { let p = node_positions[instance_index].xyz; let world_pos4 = model.model * vec4<f32>(p, 1.0); let clip = camera.view_proj * world_pos4; let base_size = nl.global.x; let min_size = nl.point_params.x; let max_size = nl.point_params.y; let atten = nl.point_params.z; var size_px = base_size; if (atten > 0.0) { let dist = distance(camera.position, world_pos4.xyz); size_px = base_size * (atten / max(dist, 1e-6)); } size_px = clamp(size_px, min_size, max_size); let uv = vec2<f32>(f32((vertex_index + 2u) / 3u % 2u), f32((vertex_index + 1u) / 3u % 2u)); let row0 = vec3<f32>(camera.view_proj[0][0], camera.view_proj[1][0], camera.view_proj[2][0]); let row1 = vec3<f32>(camera.view_proj[0][1], camera.view_proj[1][1], camera.view_proj[2][1]); let aspect = length(row1) / max(length(row0), 1e-6); let ndc_size = (size_px * 2.0) / max(camera._pad0, 1.0); let offset_x = (uv.x - 0.5) * ndc_size / aspect * clip.w; let offset_y = -(uv.y - 0.5) * ndc_size * clip.w; var out: OcclusionOutput; out.position = clip + vec4<f32>(offset_x, offset_y, 0.0, 0.0); out.point_coord = uv * 2.0 - vec2<f32>(1.0, 1.0); out.is_point = 1.0; return out; } @vertex fn vs_node_solid( @location(0) position: vec3<f32>, @builtin(instance_index) instance_index: u32, ) -> OcclusionOutput { let center = node_positions[instance_index].xyz; let mode = u32(round(nl.node_visual.z)); let use_radii = nl.node_visual.w > 0.5; var scale_vec = vec3<f32>(max(nl.global.x, 1e-6)); if (use_radii) { let rv = max(node_radii[instance_index].xyz, vec3<f32>(1e-6)); if (mode == 2u) { scale_vec = rv * max(nl.global.x, 1e-6); } else { scale_vec = vec3<f32>(rv.x * max(nl.global.x, 1e-6)); } } let obj_pos = center + (position * scale_vec); let world_pos4 = model.model * vec4<f32>(obj_pos, 1.0); var out: OcclusionOutput; out.position = camera.view_proj * world_pos4; out.point_coord = vec2<f32>(0.0, 0.0); out.is_point = 0.0; return out; } @vertex fn vs_edge_lines( @builtin(vertex_index) vertex_index: u32, @builtin(instance_index) instance_index: u32, ) -> OcclusionOutput { let edge = edges[instance_index]; let src = node_positions[edge.x].xyz; let dst = node_positions[edge.y].xyz; let obj_pos = select(src, dst, (vertex_index & 1u) == 1u); let world_pos4 = model.model * vec4<f32>(obj_pos, 1.0); var out: OcclusionOutput; out.position = camera.view_proj * world_pos4; out.point_coord = vec2<f32>(0.0, 0.0); out.is_point = 0.0; return out; } @vertex fn vs_edge_cylinders( @location(0) position: vec3<f32>, @builtin(instance_index) instance_index: u32, ) -> OcclusionOutput { let edge = edges[instance_index]; let src = node_positions[edge.x].xyz; let dst = node_positions[edge.y].xyz; let seg = dst - src; let seg_len = max(length(seg), 1e-6); let basis = build_edge_frame(src, dst); let radius = max(nl.global.y, 1e-6); let local = vec3<f32>(position.x * radius, position.y * seg_len, position.z * radius); let obj_pos = ((src + dst) * 0.5) + (basis * local); let world_pos4 = model.model * vec4<f32>(obj_pos, 1.0); var out: OcclusionOutput; out.position = camera.view_proj * world_pos4; out.point_coord = vec2<f32>(0.0, 0.0); out.is_point = 0.0; return out; } @fragment fn fs_main(in: OcclusionOutput) -> @location(0) f32 { if (in.is_point > 0.5) { let r2 = dot(in.point_coord, in.point_coord); if (r2 > 1.0) { discard; } } return in.position.z; }";
+var occlusion_nodelink_default = "struct CameraUniforms { view_proj: mat4x4<f32>, position: vec3<f32>, _pad0: f32, } struct ModelUniforms { model: mat4x4<f32>, normal: mat4x4<f32>, } struct NodeLinkUniforms { global: vec4<f32>, node_scale_source: vec4<f32>, node_scale_domain: vec4<f32>, node_scale_clamp: vec4<f32>, node_scale_params: vec4<f32>, node_scale_flags: vec4<f32>, node_visual: vec4<f32>, edge_scale_source: vec4<f32>, edge_scale_domain: vec4<f32>, edge_scale_clamp: vec4<f32>, edge_scale_params: vec4<f32>, edge_scale_flags: vec4<f32>, edge_visual: vec4<f32>, node_solid: vec4<f32>, edge_solid: vec4<f32>, point_params: vec4<f32>, } struct OcclusionOutput { @builtin(position) position: vec4<f32>, @location(0) point_coord: vec2<f32>, @location(1) @interpolate(flat) is_point: f32, } @group(0) @binding(0) var<uniform> camera: CameraUniforms; @group(0) @binding(1) var<uniform> model: ModelUniforms; @group(1) @binding(0) var<storage, read> node_positions: array<vec4<f32>>; @group(1) @binding(3) var<storage, read> node_radii: array<vec4<f32>>; @group(1) @binding(4) var<storage, read> edges: array<vec2<u32>>; @group(1) @binding(7) var<uniform> nl: NodeLinkUniforms; fn build_edge_frame(src: vec3<f32>, dst: vec3<f32>) -> mat3x3<f32> { let y_axis = normalize(dst - src); var fallback_axis = vec3<f32>(0.0, 0.0, 1.0); if (abs(dot(fallback_axis, y_axis)) > 0.99) { fallback_axis = vec3<f32>(1.0, 0.0, 0.0); } let x_axis = normalize(cross(fallback_axis, y_axis)); let z_axis = normalize(cross(y_axis, x_axis)); return mat3x3<f32>(x_axis, y_axis, z_axis); } @vertex fn vs_node_points( @builtin(vertex_index) vertex_index: u32, @builtin(instance_index) instance_index: u32, ) -> OcclusionOutput { let p = node_positions[instance_index].xyz; let world_pos4 = model.model * vec4<f32>(p, 1.0); let clip = camera.view_proj * world_pos4; let base_size = nl.global.x; let min_size = nl.point_params.x; let max_size = nl.point_params.y; let atten = nl.point_params.z; var size_px = base_size; if (atten > 0.0) { let dist = distance(camera.position, world_pos4.xyz); size_px = base_size * (atten / max(dist, 1e-6)); } size_px = clamp(size_px, min_size, max_size); let uv = vec2<f32>(f32((vertex_index + 2u) / 3u % 2u), f32((vertex_index + 1u) / 3u % 2u)); let row0 = vec3<f32>(camera.view_proj[0][0], camera.view_proj[1][0], camera.view_proj[2][0]); let row1 = vec3<f32>(camera.view_proj[0][1], camera.view_proj[1][1], camera.view_proj[2][1]); let aspect = length(row1) / max(length(row0), 1e-6); let ndc_size = (size_px * 2.0) / max(camera._pad0, 1.0); let offset_x = (uv.x - 0.5) * ndc_size / aspect * clip.w; let offset_y = -(uv.y - 0.5) * ndc_size * clip.w; var out: OcclusionOutput; out.position = clip + vec4<f32>(offset_x, offset_y, 0.0, 0.0); out.point_coord = uv * 2.0 - vec2<f32>(1.0, 1.0); out.is_point = 1.0; return out; } @vertex fn vs_node_solid( @location(0) position: vec3<f32>, @builtin(instance_index) instance_index: u32, ) -> OcclusionOutput { let center = node_positions[instance_index].xyz; let mode = u32(round(nl.node_visual.z)); let use_radii = nl.node_visual.w > 0.5; var scale_vec = vec3<f32>(max(nl.global.x, 1e-6)); if (use_radii) { let rv = max(node_radii[instance_index].xyz, vec3<f32>(1e-6)); if (mode == 2u) { scale_vec = rv * max(nl.global.x, 1e-6); } else { scale_vec = vec3<f32>(rv.x * max(nl.global.x, 1e-6)); } } let obj_pos = center + (position * scale_vec); let world_pos4 = model.model * vec4<f32>(obj_pos, 1.0); var out: OcclusionOutput; out.position = camera.view_proj * world_pos4; out.point_coord = vec2<f32>(0.0, 0.0); out.is_point = 0.0; return out; } @vertex fn vs_edge_lines( @builtin(vertex_index) vertex_index: u32, @builtin(instance_index) instance_index: u32, ) -> OcclusionOutput { let edge = edges[instance_index]; let src = node_positions[edge.x].xyz; let dst = node_positions[edge.y].xyz; let obj_pos = select(src, dst, (vertex_index & 1u) == 1u); let world_pos4 = model.model * vec4<f32>(obj_pos, 1.0); var out: OcclusionOutput; out.position = camera.view_proj * world_pos4; out.point_coord = vec2<f32>(0.0, 0.0); out.is_point = 0.0; return out; } @vertex fn vs_edge_cylinders( @location(0) position: vec3<f32>, @builtin(instance_index) instance_index: u32, ) -> OcclusionOutput { let edge = edges[instance_index]; let src = node_positions[edge.x].xyz; let dst = node_positions[edge.y].xyz; let seg = dst - src; let seg_len = max(length(seg), 1e-6); let basis = build_edge_frame(src, dst); let radius = max(nl.global.y, 1e-6); let local = vec3<f32>(position.x * radius, position.y * seg_len, position.z * radius); let obj_pos = ((src + dst) * 0.5) + (basis * local); let world_pos4 = model.model * vec4<f32>(obj_pos, 1.0); var out: OcclusionOutput; out.position = camera.view_proj * world_pos4; out.point_coord = vec2<f32>(0.0, 0.0); out.is_point = 0.0; return out; } @fragment fn fs_main(in: OcclusionOutput) -> @location(0) f32 { if (in.is_point > 0.5) { let r2 = dot(in.point_coord, in.point_coord); if (r2 > 1.0) { discard; } } return in.position.z; }";
 
 // wgsl/world/occlusion-latticespace.wgsl
-var occlusion_latticespace_default = "struct CameraUniforms { view_proj: mat4x4<f32>, position: vec3<f32>, viewport_height: f32, } struct ModelUniforms { model: mat4x4<f32>, normal: mat4x4<f32>, } struct LatticeUniforms { dimensions: vec4<f32>, origin: vec4<f32>, spacing: vec4<f32>, cell_scale: vec4<f32>, range_min: vec4<f32>, range_max: vec4<f32>, data_config: vec4<f32>, visual: vec4<f32>, filters: vec4<f32>, solid_color: vec4<f32>, scale_source: vec4<f32>, scale_domain: vec4<f32>, scale_clamp: vec4<f32>, scale_params: vec4<f32>, scale_flags: vec4<f32>, colors: array<vec4<f32>, 8>, } struct VertexOutput { @builtin(position) position: vec4<f32>, @location(0) local_position: vec3<f32>, @location(1) @interpolate(flat) cell: vec3<u32>, @location(2) @interpolate(flat) cell_index: u32, @location(3) @interpolate(flat) face: u32, } @group(0) @binding(0) var<uniform> camera: CameraUniforms; @group(0) @binding(1) var<uniform> model: ModelUniforms; @group(1) @binding(0) var<storage, read> cell_data: array<f32>; @group(1) @binding(1) var<storage, read> cell_mask: array<u32>; @group(1) @binding(2) var<storage, read> sorted_indices: array<u32>; @group(1) @binding(3) var<uniform> lattice: LatticeUniforms; fn finite_value(value: f32) -> bool { return (bitcast<u32>(value) & 0x7f800000u) != 0x7f800000u; } fn component(value: vec4<f32>, index: u32) -> f32 { if (index == 0u) { return value.x; } if (index == 1u) { return value.y; } if (index == 2u) { return value.z; } return value.w; } fn cell_to_linear(cell: vec3<u32>) -> u32 { let dims = vec3<u32>(lattice.dimensions.xyz); return cell.x + dims.x * (cell.y + dims.y * cell.z); } fn select_scalar(value: vec4<f32>) -> f32 { let count = max(1u, min(4u, u32(lattice.scale_source.x + 0.5))); if (u32(lattice.scale_source.z + 0.5) == 1u) { if (count == 1u) { return abs(value.x); } if (count == 2u) { return length(value.xy); } if (count == 3u) { return length(value.xyz); } return length(value); } return component(value, min(3u, u32(lattice.scale_source.y + 0.5))); } fn cell_visible(index: u32) -> bool { if (lattice.data_config.w > 0.5 && cell_mask[index] == 0u) { return false; } let mode = u32(lattice.data_config.y + 0.5); if (mode == 2u) { return true; } let count = u32(lattice.data_config.x + 0.5); let base = index * count; var value = vec4<f32>(0); if (count > 0u) { value.x = cell_data[base]; } if (count > 1u) { value.y = cell_data[base + 1u]; } if (count > 2u) { value.z = cell_data[base + 2u]; } if (count > 3u) { value.w = cell_data[base + 3u]; } if (mode == 1u) { return finite_value(value.x) && finite_value(value.y) && finite_value(value.z) && finite_value(value.w); } let scalar = select_scalar(value); if (!finite_value(scalar)) { return false; } return lattice.filters.x < 0.5 || (scalar >= lattice.visual.z && scalar <= lattice.visual.w); } fn ordinal_to_cell(ordinal: u32) -> vec3<u32> { let size = vec3<u32>(lattice.range_max.xyz - lattice.range_min.xyz); return vec3<u32>(lattice.range_min.xyz) + vec3<u32>( ordinal % size.x, (ordinal / size.x) % size.y, ordinal / max(1u, size.x * size.y), ); } fn cube_vertex(vertex_index: u32) -> vec3<f32> { let face = vertex_index / 6u; let uv = array<vec2<f32>, 6>( vec2<f32>(-1, -1), vec2<f32>(-1, 1), vec2<f32>(1, -1), vec2<f32>(-1, 1), vec2<f32>(1, 1), vec2<f32>(1, -1), )[vertex_index % 6u] * 0.5; if (face == 0u) { return vec3<f32>(-0.5, uv.y, -uv.x); } if (face == 1u) { return vec3<f32>(0.5, uv.y, uv.x); } if (face == 2u) { return vec3<f32>(uv.x, -0.5, -uv.y); } if (face == 3u) { return vec3<f32>(uv.x, 0.5, uv.y); } if (face == 4u) { return vec3<f32>(uv.x, uv.y, -0.5); } return vec3<f32>(-uv.x, uv.y, 0.5); } fn internal_face(cell: vec3<u32>, face: u32) -> bool { if (any(lattice.cell_scale.xyz < vec3<f32>(0.999999))) { return false; } let dims = vec3<u32>(lattice.dimensions.xyz); var neighbor = vec3<i32>(cell); if (face == 0u) { neighbor.x -= 1; } else if (face == 1u) { neighbor.x += 1; } else if (face == 2u) { neighbor.y -= 1; } else if (face == 3u) { neighbor.y += 1; } else if (face == 4u) { neighbor.z -= 1; } else { neighbor.z += 1; } if (any(neighbor < vec3<i32>(0)) || any(neighbor >= vec3<i32>(dims))) { return false; } if ( any(neighbor < vec3<i32>(lattice.range_min.xyz)) || any(neighbor >= vec3<i32>(lattice.range_max.xyz)) ) { return false; } return cell_visible(cell_to_linear(vec3<u32>(neighbor))); } @vertex fn vs_2d(@builtin(vertex_index) vertex_index: u32) -> VertexOutput { let uv = array<vec2<f32>, 6>( vec2<f32>(0, 0), vec2<f32>(1, 0), vec2<f32>(0, 1), vec2<f32>(0, 1), vec2<f32>(1, 0), vec2<f32>(1, 1), )[vertex_index]; let first = lattice.origin.xy + lattice.range_min.xy * lattice.spacing.xy - 0.5 * lattice.spacing.xy; let last = lattice.origin.xy + lattice.range_max.xy * lattice.spacing.xy - 0.5 * lattice.spacing.xy; let local = vec3<f32>(mix(first, last, uv), lattice.origin.z); var out: VertexOutput; out.position = camera.view_proj * model.model * vec4<f32>(local, 1); out.local_position = local; out.cell = vec3<u32>(0); out.cell_index = 0u; out.face = 5u; return out; } @vertex fn vs_3d( @builtin(vertex_index) vertex_index: u32, @builtin(instance_index) instance_index: u32, ) -> VertexOutput { let cell = ordinal_to_cell(instance_index); let local = lattice.origin.xyz + vec3<f32>(cell) * lattice.spacing.xyz + cube_vertex(vertex_index) * lattice.spacing.xyz * lattice.cell_scale.xyz; var out: VertexOutput; out.position = camera.view_proj * model.model * vec4<f32>(local, 1); out.local_position = local; out.cell = cell; out.cell_index = cell_to_linear(cell); out.face = vertex_index / 6u; return out; } @fragment fn fs_main(in: VertexOutput) -> @location(0) f32 { var cell = in.cell; var index = in.cell_index; if (u32(lattice.dimensions.w + 0.5) == 2u) { let relative = (in.local_position.xy - (lattice.origin.xy - 0.5 * lattice.spacing.xy)) / lattice.spacing.xy; cell = vec3<u32>(vec2<u32>(floor(relative)), 0u); if ( any(cell.xy < vec2<u32>(lattice.range_min.xy)) || any(cell.xy >= vec2<u32>(lattice.range_max.xy)) ) { discard; } index = cell_to_linear(cell); let center = lattice.origin.xy + vec2<f32>(cell.xy) * lattice.spacing.xy; if ( any( abs((in.local_position.xy - center) / lattice.spacing.xy) > 0.5 * lattice.cell_scale.xy, ) ) { discard; } } else if (internal_face(cell, in.face)) { discard; } if (!cell_visible(index)) { discard; } return in.position.z; }";
+var occlusion_latticespace_default = "struct CameraUniforms { view_proj: mat4x4<f32>, position: vec3<f32>, viewport_height: f32, } struct ModelUniforms { model: mat4x4<f32>, normal: mat4x4<f32>, } struct LatticeUniforms { dimensions: vec4<f32>, origin: vec4<f32>, spacing: vec4<f32>, cell_scale: vec4<f32>, range_min: vec4<f32>, range_max: vec4<f32>, data_config: vec4<f32>, visual: vec4<f32>, filters: vec4<f32>, solid_color: vec4<f32>, scale_source: vec4<f32>, scale_domain: vec4<f32>, scale_clamp: vec4<f32>, scale_params: vec4<f32>, scale_flags: vec4<f32>, } struct VertexOutput { @builtin(position) position: vec4<f32>, @location(0) local_position: vec3<f32>, } @group(0) @binding(0) var<uniform> camera: CameraUniforms; @group(0) @binding(1) var<uniform> model: ModelUniforms; @group(1) @binding(0) var<storage, read> cell_data: array<f32>; @group(1) @binding(1) var<storage, read> cell_mask: array<u32>; @group(1) @binding(2) var<storage, read> sorted_indices: array<u32>; @group(1) @binding(3) var<uniform> lattice: LatticeUniforms; fn finite_value(value: f32) -> bool { return (bitcast<u32>(value) & 0x7f800000u) != 0x7f800000u; } fn component(value: vec4<f32>, index: u32) -> f32 { if (index == 0u) { return value.x; } if (index == 1u) { return value.y; } if (index == 2u) { return value.z; } return value.w; } fn cell_to_linear(cell: vec3<u32>) -> u32 { let dims = vec3<u32>(lattice.dimensions.xyz); return cell.x + dims.x * (cell.y + dims.y * cell.z); } fn select_scalar(value: vec4<f32>) -> f32 { let count = max(1u, min(4u, u32(lattice.scale_source.x + 0.5))); if (u32(lattice.scale_source.z + 0.5) == 1u) { if (count == 1u) { return abs(value.x); } if (count == 2u) { return length(value.xy); } if (count == 3u) { return length(value.xyz); } return length(value); } return component(value, min(3u, u32(lattice.scale_source.y + 0.5))); } fn cell_visible(index: u32) -> bool { if (lattice.data_config.w > 0.5 && cell_mask[index] == 0u) { return false; } let mode = u32(lattice.data_config.y + 0.5); if (mode == 2u) { return true; } let count = u32(lattice.data_config.x + 0.5); let base = index * count; var value = vec4<f32>(0); if (count > 0u) { value.x = cell_data[base]; } if (count > 1u) { value.y = cell_data[base + 1u]; } if (count > 2u) { value.z = cell_data[base + 2u]; } if (count > 3u) { value.w = cell_data[base + 3u]; } if (mode == 1u) { return finite_value(value.x) && finite_value(value.y) && finite_value(value.z) && finite_value(value.w); } let scalar = select_scalar(value); if (!finite_value(scalar)) { return false; } return lattice.filters.x < 0.5 || (scalar >= lattice.visual.z && scalar <= lattice.visual.w); } fn ordinal_to_cell(ordinal: u32) -> vec3<u32> { let size = vec3<u32>(lattice.range_max.xyz - lattice.range_min.xyz); return vec3<u32>(lattice.range_min.xyz) + vec3<u32>( ordinal % size.x, (ordinal / size.x) % size.y, ordinal / max(1u, size.x * size.y), ); } fn cube_vertex(vertex_index: u32) -> vec3<f32> { let face = vertex_index / 6u; let uv = array<vec2<f32>, 6>( vec2<f32>(-1, -1), vec2<f32>(-1, 1), vec2<f32>(1, -1), vec2<f32>(-1, 1), vec2<f32>(1, 1), vec2<f32>(1, -1), )[vertex_index % 6u] * 0.5; if (face == 0u) { return vec3<f32>(-0.5, uv.y, -uv.x); } if (face == 1u) { return vec3<f32>(0.5, uv.y, uv.x); } if (face == 2u) { return vec3<f32>(uv.x, -0.5, -uv.y); } if (face == 3u) { return vec3<f32>(uv.x, 0.5, uv.y); } if (face == 4u) { return vec3<f32>(uv.x, uv.y, -0.5); } return vec3<f32>(-uv.x, uv.y, 0.5); } fn internal_face(cell: vec3<u32>, face: u32) -> bool { if (any(lattice.cell_scale.xyz < vec3<f32>(0.999999))) { return false; } let dims = vec3<u32>(lattice.dimensions.xyz); var neighbor = vec3<i32>(cell); if (face == 0u) { neighbor.x -= 1; } else if (face == 1u) { neighbor.x += 1; } else if (face == 2u) { neighbor.y -= 1; } else if (face == 3u) { neighbor.y += 1; } else if (face == 4u) { neighbor.z -= 1; } else { neighbor.z += 1; } if (any(neighbor < vec3<i32>(0)) || any(neighbor >= vec3<i32>(dims))) { return false; } if ( any(neighbor < vec3<i32>(lattice.range_min.xyz)) || any(neighbor >= vec3<i32>(lattice.range_max.xyz)) ) { return false; } return cell_visible(cell_to_linear(vec3<u32>(neighbor))); } fn invalid_vertex() -> VertexOutput { var out: VertexOutput; out.position = vec4<f32>(2.0, 2.0, 2.0, 1.0); out.local_position = vec3<f32>(0); return out; } @vertex fn vs_2d(@builtin(vertex_index) vertex_index: u32) -> VertexOutput { let uv = array<vec2<f32>, 6>( vec2<f32>(0, 0), vec2<f32>(1, 0), vec2<f32>(0, 1), vec2<f32>(0, 1), vec2<f32>(1, 0), vec2<f32>(1, 1), )[vertex_index]; let first = lattice.origin.xy + lattice.range_min.xy * lattice.spacing.xy - 0.5 * lattice.spacing.xy; let last = lattice.origin.xy + lattice.range_max.xy * lattice.spacing.xy - 0.5 * lattice.spacing.xy; let local = vec3<f32>(mix(first, last, uv), lattice.origin.z); var out: VertexOutput; out.position = camera.view_proj * model.model * vec4<f32>(local, 1); out.local_position = local; return out; } @vertex fn vs_3d( @builtin(vertex_index) vertex_index: u32, @builtin(instance_index) instance_index: u32, ) -> VertexOutput { let cell = ordinal_to_cell(instance_index); if (!cell_visible(cell_to_linear(cell))) { return invalid_vertex(); } if (internal_face(cell, vertex_index / 6u)) { return invalid_vertex(); } let local = lattice.origin.xyz + vec3<f32>(cell) * lattice.spacing.xyz + cube_vertex(vertex_index) * lattice.spacing.xyz * lattice.cell_scale.xyz; var out: VertexOutput; out.position = camera.view_proj * model.model * vec4<f32>(local, 1); out.local_position = local; return out; } @fragment fn fs_2d(in: VertexOutput) -> @location(0) f32 { let relative = (in.local_position.xy - (lattice.origin.xy - 0.5 * lattice.spacing.xy)) / lattice.spacing.xy; let cell = vec3<u32>(vec2<u32>(floor(relative)), 0u); if ( any(cell.xy < vec2<u32>(lattice.range_min.xy)) || any(cell.xy >= vec2<u32>(lattice.range_max.xy)) ) { discard; } let index = cell_to_linear(cell); let center = lattice.origin.xy + vec2<f32>(cell.xy) * lattice.spacing.xy; if ( any( abs((in.local_position.xy - center) / lattice.spacing.xy) > 0.5 * lattice.cell_scale.xy, ) ) { discard; } if (!cell_visible(index)) { discard; } return in.position.z; } @fragment fn fs_3d(in: VertexOutput) -> @location(0) f32 { return in.position.z; }";
 
 // typescript/core/occlusion.ts
 var occlusionHashScratch = new ArrayBuffer(4);
@@ -20587,7 +24058,7 @@ var getOrCreateOcclusionLatticeSpacePipeline = (ctx, space) => {
   const pipeline = ctx.device.createRenderPipeline({
     layout: ctx.device.createPipelineLayout({ bindGroupLayouts: [ctx.globalBindGroupLayout, getLatticeSpaceBindGroupLayout(ctx)] }),
     vertex: { module, entryPoint: space.dimensionCount === 2 ? "vs_2d" : "vs_3d", buffers: [] },
-    fragment: { module, entryPoint: "fs_main", targets: [{ format: "r32float" }] },
+    fragment: { module, entryPoint: space.dimensionCount === 2 ? "fs_2d" : "fs_3d", targets: [{ format: "r32float" }] },
     primitive: { topology: "triangle-list", cullMode },
     depthStencil: { format: "depth24plus", depthWriteEnabled: true, depthCompare: "less" }
   });
@@ -20725,6 +24196,11 @@ var Renderer = class _Renderer {
   latticeSortScanBlockBindGroupLayout = null;
   latticeSortScanAddBindGroupLayout = null;
   latticeSortScatterBindGroupLayout = null;
+  latticeSortIdentityBindGroupLayout = null;
+  sortShiftBuffer = null;
+  pointCloudPipelines = /* @__PURE__ */ new Map();
+  latticeSpacePipelines = /* @__PURE__ */ new Map();
+  materialPipelineMemos = /* @__PURE__ */ new WeakMap();
   cullGlyphFieldScratch = [];
   transparentMergedDrawList = [];
   cullPointCloudScratch = [];
@@ -21237,6 +24713,9 @@ var Renderer = class _Renderer {
     this.instanceBufferCapacityBytes = 0;
     this.instanceRunCache.length = 0;
     this.pipelineCache.clear();
+    this.pointCloudPipelines.clear();
+    this.latticeSpacePipelines.clear();
+    this.materialPipelineMemos = /* @__PURE__ */ new WeakMap();
     this.computePipelineCache.clear();
     this.shaderCache.clear();
     this.pointCloudBindGroupLayout = null;
@@ -21300,6 +24779,9 @@ var Renderer = class _Renderer {
     this.latticeSortScanBlockBindGroupLayout = null;
     this.latticeSortScanAddBindGroupLayout = null;
     this.latticeSortScatterBindGroupLayout = null;
+    this.latticeSortIdentityBindGroupLayout = null;
+    this.sortShiftBuffer?.destroy();
+    this.sortShiftBuffer = null;
     this.nodeLinkSphereGeometry = null;
     this.nodeLinkCubeGeometry = null;
     this.nodeLinkCylinderGeometry = null;
@@ -21553,8 +25035,8 @@ var Renderer = class _Renderer {
   ensureSplatSortScanLevel(level, count) {
     return ensureSplatSortScanLevel(this, level, count);
   }
-  ensureSplatSortFrameCapacity(count, level = 0) {
-    ensureSplatSortFrameCapacity(this, count, level);
+  ensureSplatSortFrameCapacity(count) {
+    ensureSplatSortFrameCapacity(this, count);
   }
   getSplatFieldBindGroupLayout() {
     return getSplatFieldBindGroupLayout(this);
@@ -21586,8 +25068,8 @@ var Renderer = class _Renderer {
   getOrCreateSplatSortKeygenPipeline() {
     return getOrCreateSplatSortKeygenPipeline(this);
   }
-  getOrCreateSplatSortFlagsPipeline(bit) {
-    return getOrCreateSplatSortFlagsPipeline(this, bit);
+  getOrCreateSplatSortFlagsPipeline() {
+    return getOrCreateSplatSortFlagsPipeline(this);
   }
   getOrCreateSplatSortScanBlockPipeline() {
     return getOrCreateSplatSortScanBlockPipeline(this);
@@ -21595,11 +25077,8 @@ var Renderer = class _Renderer {
   getOrCreateSplatSortScanAddPipeline() {
     return getOrCreateSplatSortScanAddPipeline(this);
   }
-  getOrCreateSplatSortScatterPipeline(bit) {
-    return getOrCreateSplatSortScatterPipeline(this, bit);
-  }
-  encodeSplatSortScanExclusive(pass, input, count, out, level = 0) {
-    encodeSplatSortScanExclusive(this, pass, input, count, out, level);
+  getOrCreateSplatSortScatterPipeline(shift) {
+    return getOrCreateSplatSortScatterPipeline(this, shift);
   }
   encodeSplatFieldSort(pass, field, state) {
     return encodeSplatFieldSort(this, pass, field, state);
@@ -21887,446 +25366,219 @@ var PerformanceStats = class {
   }
 };
 
-// typescript/compute/pipeline.ts
-var ComputePipeline = class {
-  device;
-  shaderCode;
-  entryPoint;
-  constants;
-  pipeline;
-  bindGroupLayouts;
-  label;
-  constructor(device, desc) {
-    this.device = device;
-    this.shaderCode = desc.code;
-    this.entryPoint = desc.entryPoint ?? "main";
-    this.constants = desc.constants;
-    this.label = desc.label ?? null;
-    const module = device.createShaderModule({ code: desc.code });
-    if (desc.bindGroups && desc.bindGroups.length > 0) {
-      const layouts = desc.bindGroups.map((group, index) => {
-        const normalized = normalizeBindGroupLayout(group, `ComputePipeline bind group ${index}`);
-        return device.createBindGroupLayout({ label: normalized.label, entries: normalized.entries });
-      });
-      const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: layouts });
-      this.pipeline = device.createComputePipeline({
-        label: desc.label,
-        layout: pipelineLayout,
-        compute: {
-          module,
-          entryPoint: this.entryPoint,
-          constants: this.constants
-        }
-      });
-      this.bindGroupLayouts = layouts;
-    } else {
-      this.pipeline = device.createComputePipeline({
-        label: desc.label,
-        layout: "auto",
-        compute: {
-          module,
-          entryPoint: this.entryPoint,
-          constants: this.constants
-        }
-      });
-      this.bindGroupLayouts = [];
-    }
-  }
-  getBindGroupLayout(groupIndex) {
-    if (this.bindGroupLayouts.length > 0) {
-      const layout = this.bindGroupLayouts[groupIndex];
-      assert(!!layout, `Bind group layout ${groupIndex} not found (pipeline has ${this.bindGroupLayouts.length} explicit groups)`);
-      return layout;
-    }
-    return this.pipeline.getBindGroupLayout(groupIndex);
-  }
-  createBindGroup(groupIndex, resources, label) {
-    const layout = this.getBindGroupLayout(groupIndex);
-    const entries = normalizeBindGroupResources(resources, `ComputePipeline bind group ${groupIndex}`);
-    return this.device.createBindGroup({
-      label,
-      layout,
-      entries
-    });
-  }
-};
-
-// typescript/compute/workgroups.ts
-var makeWorkgroupSize = (x, y = 1, z = 1) => {
-  assert(isPositiveInt(x), `workgroupSize.x must be a positive integer (got ${x})`);
-  assert(isPositiveInt(y), `workgroupSize.y must be a positive integer (got ${y})`);
-  assert(isPositiveInt(z), `workgroupSize.z must be a positive integer (got ${z})`);
-  return [x, y, z];
-};
-var makeWorkgroupCounts = (x, y = 1, z = 1) => {
-  assert(isNonNegativeInt(x), `workgroups.x must be an integer >= 0 (got ${x})`);
-  assert(isNonNegativeInt(y), `workgroups.y must be an integer >= 0 (got ${y})`);
-  assert(isNonNegativeInt(z), `workgroups.z must be an integer >= 0 (got ${z})`);
-  return [x, y, z];
-};
-var workgroups1D = (invocations, workgroupSizeX) => {
-  assert(Number.isFinite(invocations), `invocations must be finite (got ${invocations})`);
-  assert(invocations >= 0, `invocations must be >= 0 (got ${invocations})`);
-  assert(isPositiveInt(workgroupSizeX), `workgroupSizeX must be a positive integer (got ${workgroupSizeX})`);
-  if (invocations === 0) return [0, 1, 1];
-  const x = ceilDiv(invocations, workgroupSizeX);
-  return [x, 1, 1];
-};
-var workgroups2D = (width, height, workgroupSizeX, workgroupSizeY) => {
-  assert(Number.isFinite(width) && Number.isFinite(height), "width/height must be finite");
-  assert(width >= 0 && height >= 0, `width/height must be >= 0 (got ${width}x${height})`);
-  assert(isPositiveInt(workgroupSizeX), `workgroupSizeX must be a positive integer (got ${workgroupSizeX})`);
-  assert(isPositiveInt(workgroupSizeY), `workgroupSizeY must be a positive integer (got ${workgroupSizeY})`);
-  if (width === 0 || height === 0) return [0, 1, 1];
-  const x = ceilDiv(width, workgroupSizeX);
-  const y = ceilDiv(height, workgroupSizeY);
-  return [x, y, 1];
-};
-var workgroups3D = (width, height, depth, workgroupSizeX, workgroupSizeY, workgroupSizeZ) => {
-  assert(Number.isFinite(width) && Number.isFinite(height) && Number.isFinite(depth), "width/height/depth must be finite");
-  assert(width >= 0 && height >= 0 && depth >= 0, `width/height/depth must be >= 0 (got ${width}x${height}x${depth})`);
-  assert(isPositiveInt(workgroupSizeX), `workgroupSizeX must be a positive integer (got ${workgroupSizeX})`);
-  assert(isPositiveInt(workgroupSizeY), `workgroupSizeY must be a positive integer (got ${workgroupSizeY})`);
-  assert(isPositiveInt(workgroupSizeZ), `workgroupSizeZ must be a positive integer (got ${workgroupSizeZ})`);
-  if (width === 0 || height === 0 || depth === 0) return [0, 1, 1];
-  const x = ceilDiv(width, workgroupSizeX);
-  const y = ceilDiv(height, workgroupSizeY);
-  const z = ceilDiv(depth, workgroupSizeZ);
-  return [x, y, z];
-};
-
-// typescript/compute/dispatch.ts
-var normalizeWorkgroups = (w) => {
-  if (Array.isArray(w)) {
-    const x2 = w[0] ?? 0;
-    const y2 = w[1] ?? 1;
-    const z2 = w[2] ?? 1;
-    assert(isNonNegativeInt(x2), `workgroups.x must be an integer >= 0 (got ${x2})`);
-    assert(isNonNegativeInt(y2), `workgroups.y must be an integer >= 0 (got ${y2})`);
-    assert(isNonNegativeInt(z2), `workgroups.z must be an integer >= 0 (got ${z2})`);
-    return { x: x2, y: y2, z: z2 };
-  }
-  const x = w.x;
-  const y = w.y ?? 1;
-  const z = w.z ?? 1;
-  assert(isNonNegativeInt(x), `workgroups.x must be an integer >= 0 (got ${x})`);
-  assert(isNonNegativeInt(y), `workgroups.y must be an integer >= 0 (got ${y})`);
-  assert(isNonNegativeInt(z), `workgroups.z must be an integer >= 0 (got ${z})`);
-  return { x, y, z };
-};
-var validateWorkgroupsForDevice = (device, workgroups) => validateWorkgroups(workgroups, device.limits.maxComputeWorkgroupsPerDimension);
-var validateWorkgroups = (w, maxWorkgroupsPerDimension) => {
-  const obj = w, x = Array.isArray(w) ? w[0] ?? 0 : obj.x, y = Array.isArray(w) ? w[1] ?? 1 : obj.y ?? 1, z = Array.isArray(w) ? w[2] ?? 1 : obj.z ?? 1;
-  assert(isNonNegativeInt(x), `workgroups.x must be an integer >= 0 (got ${x})`);
-  assert(isNonNegativeInt(y), `workgroups.y must be an integer >= 0 (got ${y})`);
-  assert(isNonNegativeInt(z), `workgroups.z must be an integer >= 0 (got ${z})`);
-  if (maxWorkgroupsPerDimension !== void 0) assert(x <= maxWorkgroupsPerDimension && y <= maxWorkgroupsPerDimension && z <= maxWorkgroupsPerDimension, `dispatchWorkgroups exceeds device.limits.maxComputeWorkgroupsPerDimension (${maxWorkgroupsPerDimension})`);
-};
-var resolvePipeline = (p) => p instanceof ComputePipeline ? p.pipeline : p;
-var encodeDispatch = (encoder, cmd) => {
-  const pass = encoder.beginComputePass({ label: cmd.label });
-  const pipeline = resolvePipeline(cmd.pipeline);
-  pass.setPipeline(pipeline);
-  if (cmd.bindGroups) {
-    for (let i = 0; i < cmd.bindGroups.length; i++) {
-      const bg = cmd.bindGroups[i];
-      if (bg) pass.setBindGroup(i, bg);
-    }
-  }
-  const w = cmd.workgroups, obj = w, x = Array.isArray(w) ? w[0] ?? 0 : obj.x, y = Array.isArray(w) ? w[1] ?? 1 : obj.y ?? 1, z = Array.isArray(w) ? w[2] ?? 1 : obj.z ?? 1;
-  assert(isNonNegativeInt(x), `workgroups.x must be an integer >= 0 (got ${x})`);
-  assert(isNonNegativeInt(y), `workgroups.y must be an integer >= 0 (got ${y})`);
-  assert(isNonNegativeInt(z), `workgroups.z must be an integer >= 0 (got ${z})`);
-  if (x > 0 && y > 0 && z > 0) pass.dispatchWorkgroups(x, y, z);
-  pass.end();
-};
-var encodeDispatchBatchWithLimit = (encoder, commands, label, maxWorkgroupsPerDimension) => {
-  for (let commandIndex = 0; commandIndex < commands.length; commandIndex++) validateWorkgroups(commands[commandIndex].workgroups, maxWorkgroupsPerDimension);
-  const pass = encoder.beginComputePass({ label });
-  let lastPipelineSource = null;
-  let lastPipeline = null;
-  let lastBindGroupsSource = null;
-  const lastBindGroups = [];
-  let lastWorkgroupsSource = null;
-  let lastX = 0, lastY = 1, lastZ = 1;
-  for (let commandIndex = 0; commandIndex < commands.length; commandIndex++) {
-    const cmd = commands[commandIndex];
-    const pipeline = cmd.pipeline === lastPipelineSource && lastPipeline !== null ? lastPipeline : resolvePipeline(cmd.pipeline);
-    if (pipeline !== lastPipeline) {
-      pass.setPipeline(pipeline);
-      lastPipeline = pipeline;
-      lastBindGroupsSource = null;
-      lastBindGroups.length = 0;
-    }
-    lastPipelineSource = cmd.pipeline;
-    if (cmd.bindGroups && cmd.bindGroups !== lastBindGroupsSource) {
-      for (let i = 0; i < cmd.bindGroups.length; i++) {
-        const bg = cmd.bindGroups[i];
-        if (bg && bg !== lastBindGroups[i]) {
-          pass.setBindGroup(i, bg);
-          lastBindGroups[i] = bg;
-        }
-      }
-      lastBindGroupsSource = cmd.bindGroups;
-    }
-    const w = cmd.workgroups;
-    if (w !== lastWorkgroupsSource) {
-      const obj = w;
-      lastX = Array.isArray(w) ? w[0] ?? 0 : obj.x;
-      lastY = Array.isArray(w) ? w[1] ?? 1 : obj.y ?? 1;
-      lastZ = Array.isArray(w) ? w[2] ?? 1 : obj.z ?? 1;
-      lastWorkgroupsSource = w;
-    }
-    const x = lastX;
-    const y = lastY;
-    const z = lastZ;
-    if (x === 0 || y === 0 || z === 0) continue;
-    if (cmd.label) pass.pushDebugGroup(cmd.label);
-    pass.dispatchWorkgroups(x, y, z);
-    if (cmd.label) pass.popDebugGroup();
-  }
-  pass.end();
-};
-
-// typescript/compute/scratch.ts
-var ScratchBufferPool = class {
-  device;
-  usage;
-  labelPrefix;
-  buffersBySize = /* @__PURE__ */ new Map();
-  cursorBySize = /* @__PURE__ */ new Map();
-  constructor(device, opts) {
-    this.device = device;
-    this.usage = opts.usage;
-    this.labelPrefix = opts.labelPrefix ?? "scratch";
-  }
-  acquire(byteLength, label) {
-    assert(Number.isInteger(byteLength) && byteLength >= 0, `ScratchBufferPool.acquire: byteLength must be an integer >= 0 (got ${byteLength})`);
-    const size = Math.max(4, alignTo(byteLength, 4));
-    let list = this.buffersBySize.get(size);
-    if (!list) {
-      list = [];
-      this.buffersBySize.set(size, list);
-    }
-    const cursor = this.cursorBySize.get(size) ?? 0;
-    let buf;
-    if (cursor < list.length) {
-      buf = list[cursor];
-    } else {
-      const baseLabel = label ? `${this.labelPrefix}:${label}` : `${this.labelPrefix}:${size}`;
-      const indexedLabel = cursor === 0 ? baseLabel : `${baseLabel}:${cursor}`;
-      buf = this.device.createBuffer({
-        label: indexedLabel,
-        size,
-        usage: this.usage
-      });
-      list.push(buf);
-    }
-    this.cursorBySize.set(size, cursor + 1);
-    return buf;
-  }
-  reset() {
-    for (const size of this.cursorBySize.keys()) this.cursorBySize.set(size, 0);
-  }
-  destroy() {
-    for (const list of this.buffersBySize.values()) for (const buf of list) buf.destroy();
-    this.buffersBySize.clear();
-    this.cursorBySize.clear();
-  }
-};
-
-// wgsl/compute/reduce-max-f32.wgsl
-var reduce_max_f32_default = "const WORKGROUP_SIZE: u32 = 256u; const ELEMENTS_PER_WORKGROUP: u32 = 512u; @group(0) @binding(0) var<storage, read> input: array<f32>; @group(0) @binding(1) var<storage, read_write> output: array<f32>; var<workgroup> share: array<f32, 256>; @compute @workgroup_size(256) fn main(@builtin(local_invocation_id) lid: vec3<u32>, @builtin(workgroup_id) wid: vec3<u32>) { let tid = lid.x; let n = arrayLength(&input); let base = wid.x * ELEMENTS_PER_WORKGROUP; let i0 = base + tid; let i1 = i0 + WORKGROUP_SIZE; var acc = -0x1.fffffep+127f; if (i0 < n) { acc = input[i0]; } if (i1 < n) { acc = max(acc, input[i1]); } share[tid] = acc; workgroupBarrier(); var stride = WORKGROUP_SIZE / 2u; loop { if (stride == 0u) { break; } if (tid < stride) { share[tid] = max(share[tid], share[tid + stride]); } workgroupBarrier(); stride = stride / 2u; } if (tid == 0u) { output[wid.x] = share[0]; } }";
-
-// wgsl/compute/reduce-max-u32.wgsl
-var reduce_max_u32_default = "const WORKGROUP_SIZE: u32 = 256u; const ELEMENTS_PER_WORKGROUP: u32 = 512u; @group(0) @binding(0) var<storage, read> input: array<u32>; @group(0) @binding(1) var<storage, read_write> output: array<u32>; var<workgroup> share: array<u32, 256>; @compute @workgroup_size(256) fn main(@builtin(local_invocation_id) lid: vec3<u32>, @builtin(workgroup_id) wid: vec3<u32>) { let tid = lid.x; let n = arrayLength(&input); let base = wid.x * ELEMENTS_PER_WORKGROUP; let i0 = base + tid; let i1 = i0 + WORKGROUP_SIZE; var acc = 0u; if (i0 < n) { acc = input[i0]; } if (i1 < n) { acc = max(acc, input[i1]); } share[tid] = acc; workgroupBarrier(); var stride = WORKGROUP_SIZE / 2u; loop { if (stride == 0u) { break; } if (tid < stride) { share[tid] = max(share[tid], share[tid + stride]); } workgroupBarrier(); stride = stride / 2u; } if (tid == 0u) { output[wid.x] = share[0]; } }";
-
-// wgsl/compute/reduce-min-f32.wgsl
-var reduce_min_f32_default = "const WORKGROUP_SIZE: u32 = 256u; const ELEMENTS_PER_WORKGROUP: u32 = 512u; @group(0) @binding(0) var<storage, read> input: array<f32>; @group(0) @binding(1) var<storage, read_write> output: array<f32>; var<workgroup> share: array<f32, 256>; @compute @workgroup_size(256) fn main(@builtin(local_invocation_id) lid: vec3<u32>, @builtin(workgroup_id) wid: vec3<u32>) { let tid = lid.x; let n = arrayLength(&input); let base = wid.x * ELEMENTS_PER_WORKGROUP; let i0 = base + tid; let i1 = i0 + WORKGROUP_SIZE; var acc = 0x1.fffffep+127f; if (i0 < n) { acc = input[i0]; } if (i1 < n) { acc = min(acc, input[i1]); } share[tid] = acc; workgroupBarrier(); var stride = WORKGROUP_SIZE / 2u; loop { if (stride == 0u) { break; } if (tid < stride) { share[tid] = min(share[tid], share[tid + stride]); } workgroupBarrier(); stride = stride / 2u; } if (tid == 0u) { output[wid.x] = share[0]; } }";
-
-// wgsl/compute/reduce-min-u32.wgsl
-var reduce_min_u32_default = "const WORKGROUP_SIZE: u32 = 256u; const ELEMENTS_PER_WORKGROUP: u32 = 512u; @group(0) @binding(0) var<storage, read> input: array<u32>; @group(0) @binding(1) var<storage, read_write> output: array<u32>; var<workgroup> share: array<u32, 256>; @compute @workgroup_size(256) fn main(@builtin(local_invocation_id) lid: vec3<u32>, @builtin(workgroup_id) wid: vec3<u32>) { let tid = lid.x; let n = arrayLength(&input); let base = wid.x * ELEMENTS_PER_WORKGROUP; let i0 = base + tid; let i1 = i0 + WORKGROUP_SIZE; var acc = 0xFFFFFFFFu; if (i0 < n) { acc = input[i0]; } if (i1 < n) { acc = min(acc, input[i1]); } share[tid] = acc; workgroupBarrier(); var stride = WORKGROUP_SIZE / 2u; loop { if (stride == 0u) { break; } if (tid < stride) { share[tid] = min(share[tid], share[tid + stride]); } workgroupBarrier(); stride = stride / 2u; } if (tid == 0u) { output[wid.x] = share[0]; } }";
-
-// wgsl/compute/reduce-sum-f32.wgsl
-var reduce_sum_f32_default = "const WORKGROUP_SIZE: u32 = 256u; const ELEMENTS_PER_WORKGROUP: u32 = 512u; @group(0) @binding(0) var<storage, read> input: array<f32>; @group(0) @binding(1) var<storage, read_write> output: array<f32>; var<workgroup> share: array<f32, 256>; @compute @workgroup_size(256) fn main(@builtin(local_invocation_id) lid: vec3<u32>, @builtin(workgroup_id) wid: vec3<u32>) { let tid = lid.x; let n = arrayLength(&input); let base = wid.x * ELEMENTS_PER_WORKGROUP; let i0 = base + tid; let i1 = i0 + WORKGROUP_SIZE; var acc = 0.0; if (i0 < n) { acc = input[i0]; } if (i1 < n) { acc = acc + input[i1]; } share[tid] = acc; workgroupBarrier(); var stride = WORKGROUP_SIZE / 2u; loop { if (stride == 0u) { break; } if (tid < stride) { share[tid] = share[tid] + share[tid + stride]; } workgroupBarrier(); stride = stride / 2u; } if (tid == 0u) { output[wid.x] = share[0]; } }";
-
-// wgsl/compute/reduce-sum-u32.wgsl
-var reduce_sum_u32_default = "const WORKGROUP_SIZE: u32 = 256u; const ELEMENTS_PER_WORKGROUP: u32 = 512u; @group(0) @binding(0) var<storage, read> input: array<u32>; @group(0) @binding(1) var<storage, read_write> output: array<u32>; var<workgroup> share: array<u32, 256>; @compute @workgroup_size(256) fn main(@builtin(local_invocation_id) lid: vec3<u32>, @builtin(workgroup_id) wid: vec3<u32>) { let tid = lid.x; let n = arrayLength(&input); let base = wid.x * ELEMENTS_PER_WORKGROUP; let i0 = base + tid; let i1 = i0 + WORKGROUP_SIZE; var acc = 0u; if (i0 < n) { acc = input[i0]; } if (i1 < n) { acc = acc + input[i1]; } share[tid] = acc; workgroupBarrier(); var stride = WORKGROUP_SIZE / 2u; loop { if (stride == 0u) { break; } if (tid < stride) { share[tid] = share[tid] + share[tid + stride]; } workgroupBarrier(); stride = stride / 2u; } if (tid == 0u) { output[wid.x] = share[0]; } }";
-
-// wgsl/compute/argreduce-argmax-initial.wgsl
-var argreduce_argmax_initial_default = "const WORKGROUP_SIZE: u32 = 256u; const ELEMENTS_PER_WORKGROUP: u32 = 512u; struct Pair { value: f32, index: u32, } @group(0) @binding(0) var<storage, read> input: array<f32>; @group(0) @binding(1) var<storage, read_write> output: array<Pair>; var<workgroup> share: array<Pair, 256>; fn is_nan(val: f32) -> bool { let u = bitcast<u32>(val); return (u & 0x7F800000u) == 0x7F800000u && (u & 0x007FFFFFu) != 0u; } fn invalid_pair() -> Pair { return Pair(-0x1.fffffep+127f, 0xFFFFFFFFu); } fn better(a: Pair, b: Pair) -> Pair { let a_nan = is_nan(a.value); let b_nan = is_nan(b.value); if (a_nan && b_nan) { if (a.index <= b.index) { return a; } return b; } if (a_nan) { return b; } if (b_nan) { return a; } if (a.value > b.value) { return a; } if (b.value > a.value) { return b; } if (a.index <= b.index) { return a; } return b; } @compute @workgroup_size(256) fn main(@builtin(local_invocation_id) lid: vec3<u32>, @builtin(workgroup_id) wid: vec3<u32>) { let tid = lid.x; let n = arrayLength(&input); let base = wid.x * ELEMENTS_PER_WORKGROUP; let i0 = base + tid; let i1 = i0 + WORKGROUP_SIZE; var a = invalid_pair(); var b = invalid_pair(); if (i0 < n) { a = Pair(input[i0], i0); } if (i1 < n) { b = Pair(input[i1], i1); } share[tid] = better(a, b); workgroupBarrier(); var stride = WORKGROUP_SIZE / 2u; loop { if (stride == 0u) { break; } if (tid < stride) { share[tid] = better(share[tid], share[tid + stride]); } workgroupBarrier(); stride = stride / 2u; } if (tid == 0u) { output[wid.x] = share[0]; } }";
-
-// wgsl/compute/argreduce-argmax-pairs.wgsl
-var argreduce_argmax_pairs_default = "const WORKGROUP_SIZE: u32 = 256u; const ELEMENTS_PER_WORKGROUP: u32 = 512u; struct Pair { value: f32, index: u32, } @group(0) @binding(0) var<storage, read> input: array<Pair>; @group(0) @binding(1) var<storage, read_write> output: array<Pair>; var<workgroup> share: array<Pair, 256>; fn is_nan(val: f32) -> bool { let u = bitcast<u32>(val); return (u & 0x7F800000u) == 0x7F800000u && (u & 0x007FFFFFu) != 0u; } fn invalid_pair() -> Pair { return Pair(-0x1.fffffep+127f, 0xFFFFFFFFu); } fn better(a: Pair, b: Pair) -> Pair { let a_nan = is_nan(a.value); let b_nan = is_nan(b.value); if (a_nan && b_nan) { if (a.index <= b.index) { return a; } return b; } if (a_nan) { return b; } if (b_nan) { return a; } if (a.value > b.value) { return a; } if (b.value > a.value) { return b; } if (a.index <= b.index) { return a; } return b; } @compute @workgroup_size(256) fn main(@builtin(local_invocation_id) lid: vec3<u32>, @builtin(workgroup_id) wid: vec3<u32>) { let tid = lid.x; let n = arrayLength(&input); let base = wid.x * ELEMENTS_PER_WORKGROUP; let i0 = base + tid; let i1 = i0 + WORKGROUP_SIZE; var a = invalid_pair(); var b = invalid_pair(); if (i0 < n) { a = input[i0]; } if (i1 < n) { b = input[i1]; } share[tid] = better(a, b); workgroupBarrier(); var stride = WORKGROUP_SIZE / 2u; loop { if (stride == 0u) { break; } if (tid < stride) { share[tid] = better(share[tid], share[tid + stride]); } workgroupBarrier(); stride = stride / 2u; } if (tid == 0u) { output[wid.x] = share[0]; } }";
-
-// wgsl/compute/argreduce-argmin-initial.wgsl
-var argreduce_argmin_initial_default = "const WORKGROUP_SIZE: u32 = 256u; const ELEMENTS_PER_WORKGROUP: u32 = 512u; struct Pair { value: f32, index: u32, } @group(0) @binding(0) var<storage, read> input: array<f32>; @group(0) @binding(1) var<storage, read_write> output: array<Pair>; var<workgroup> share: array<Pair, 256>; fn is_nan(val: f32) -> bool { let u = bitcast<u32>(val); return (u & 0x7F800000u) == 0x7F800000u && (u & 0x007FFFFFu) != 0u; } fn invalid_pair() -> Pair { return Pair(0x1.fffffep+127f, 0xFFFFFFFFu); } fn better(a: Pair, b: Pair) -> Pair { let a_nan = is_nan(a.value); let b_nan = is_nan(b.value); if (a_nan && b_nan) { if (a.index <= b.index) { return a; } return b; } if (a_nan) { return b; } if (b_nan) { return a; } if (a.value < b.value) { return a; } if (b.value < a.value) { return b; } if (a.index <= b.index) { return a; } return b; } @compute @workgroup_size(256) fn main(@builtin(local_invocation_id) lid: vec3<u32>, @builtin(workgroup_id) wid: vec3<u32>) { let tid = lid.x; let n = arrayLength(&input); let base = wid.x * ELEMENTS_PER_WORKGROUP; let i0 = base + tid; let i1 = i0 + WORKGROUP_SIZE; var a = invalid_pair(); var b = invalid_pair(); if (i0 < n) { a = Pair(input[i0], i0); } if (i1 < n) { b = Pair(input[i1], i1); } share[tid] = better(a, b); workgroupBarrier(); var stride = WORKGROUP_SIZE / 2u; loop { if (stride == 0u) { break; } if (tid < stride) { share[tid] = better(share[tid], share[tid + stride]); } workgroupBarrier(); stride = stride / 2u; } if (tid == 0u) { output[wid.x] = share[0]; } }";
-
-// wgsl/compute/argreduce-argmin-pairs.wgsl
-var argreduce_argmin_pairs_default = "const WORKGROUP_SIZE: u32 = 256u; const ELEMENTS_PER_WORKGROUP: u32 = 512u; struct Pair { value: f32, index: u32, } @group(0) @binding(0) var<storage, read> input: array<Pair>; @group(0) @binding(1) var<storage, read_write> output: array<Pair>; var<workgroup> share: array<Pair, 256>; fn is_nan(val: f32) -> bool { let u = bitcast<u32>(val); return (u & 0x7F800000u) == 0x7F800000u && (u & 0x007FFFFFu) != 0u; } fn invalid_pair() -> Pair { return Pair(0x1.fffffep+127f, 0xFFFFFFFFu); } fn better(a: Pair, b: Pair) -> Pair { let a_nan = is_nan(a.value); let b_nan = is_nan(b.value); if (a_nan && b_nan) { if (a.index <= b.index) { return a; } return b; } if (a_nan) { return b; } if (b_nan) { return a; } if (a.value < b.value) { return a; } if (b.value < a.value) { return b; } if (a.index <= b.index) { return a; } return b; } @compute @workgroup_size(256) fn main(@builtin(local_invocation_id) lid: vec3<u32>, @builtin(workgroup_id) wid: vec3<u32>) { let tid = lid.x; let n = arrayLength(&input); let base = wid.x * ELEMENTS_PER_WORKGROUP; let i0 = base + tid; let i1 = i0 + WORKGROUP_SIZE; var a = invalid_pair(); var b = invalid_pair(); if (i0 < n) { a = input[i0]; } if (i1 < n) { b = input[i1]; } share[tid] = better(a, b); workgroupBarrier(); var stride = WORKGROUP_SIZE / 2u; loop { if (stride == 0u) { break; } if (tid < stride) { share[tid] = better(share[tid], share[tid + stride]); } workgroupBarrier(); stride = stride / 2u; } if (tid == 0u) { output[wid.x] = share[0]; } }";
-
 // wgsl/compute/histogram-clear-atomic-u32.wgsl
-var histogram_clear_atomic_u32_default = "@group(0) @binding(0) var<storage, read_write> bins: array<atomic<u32>>; @compute @workgroup_size(256) fn main(@builtin(global_invocation_id) gid: vec3<u32>) { let i = gid.x; if (i < arrayLength(&bins)) { atomicStore(&bins[i], 0u); } }";
+var histogram_clear_atomic_u32_default = "@group(0) @binding(0) var<storage, read_write> bins: array<atomic<u32>>; fn invocation_index(wid: vec3<u32>, nwg: vec3<u32>, lid: u32) -> u32 { return (wid.y * nwg.x + wid.x) * 256u + lid; } @compute @workgroup_size(256) fn main( @builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>, @builtin(local_invocation_index) lid: u32, ) { let i = invocation_index(wid, nwg, lid); if (i < arrayLength(&bins)) { atomicStore(&bins[i], 0u); } }";
 
 // wgsl/compute/histogram-u32.wgsl
-var histogram_u32_default = "@group(0) @binding(0) var<storage, read> keys: array<u32>; @group(0) @binding(1) var<storage, read_write> bins: array<atomic<u32>>; var<workgroup> local_bins: array<atomic<u32>, 256>; @compute @workgroup_size(256) fn main(@builtin(global_invocation_id) gid: vec3<u32>) { let i = gid.x; let n = arrayLength(&keys); if (i >= n) { return; } let k = keys[i]; let b = arrayLength(&bins); if (k < b) { _ = atomicAdd(&bins[k], 1u); } } @compute @workgroup_size(256) fn main_local_256( @builtin(local_invocation_id) lid: vec3<u32>, @builtin(workgroup_id) wid: vec3<u32>, ) { let tid = lid.x; atomicStore(&local_bins[tid], 0u); workgroupBarrier(); let n = arrayLength(&keys); let b = arrayLength(&bins); let base = wid.x * 1024u + tid; for (var j = 0u; j < 4u; j++) { let i = base + j * 256u; if (i < n) { let key = keys[i]; if (key < b) { _ = atomicAdd(&local_bins[key], 1u); } } } workgroupBarrier(); if (tid < b) { _ = atomicAdd(&bins[tid], atomicLoad(&local_bins[tid])); } }";
+var histogram_u32_default = "@group(0) @binding(0) var<storage, read> keys: array<u32>; @group(0) @binding(1) var<storage, read_write> bins: array<atomic<u32>>; var<workgroup> local_bins: array<atomic<u32>, 256>; fn invocation_index(wid: vec3<u32>, nwg: vec3<u32>, lid: u32) -> u32 { return (wid.y * nwg.x + wid.x) * 256u + lid; } fn workgroup_index(wid: vec3<u32>, nwg: vec3<u32>) -> u32 { return wid.y * nwg.x + wid.x; } @compute @workgroup_size(256) fn main( @builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>, @builtin(local_invocation_index) lid: u32, ) { let i = invocation_index(wid, nwg, lid); let n = arrayLength(&keys); if (i >= n) { return; } let k = keys[i]; let b = arrayLength(&bins); if (k < b) { _ = atomicAdd(&bins[k], 1u); } } @compute @workgroup_size(256) fn main_local_256( @builtin(local_invocation_id) lid: vec3<u32>, @builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>, ) { let tid = lid.x; atomicStore(&local_bins[tid], 0u); workgroupBarrier(); let n = arrayLength(&keys); let b = arrayLength(&bins); let block = workgroup_index(wid, nwg); let base = block * 1024u + tid; for (var j = 0u; j < 4u; j++) { let i = base + j * 256u; if (i < n) { let key = keys[i]; if (key < b) { _ = atomicAdd(&local_bins[key], 1u); } } } workgroupBarrier(); if (tid < b && block * 1024u < n) { _ = atomicAdd(&bins[tid], atomicLoad(&local_bins[tid])); } }";
 
 // wgsl/compute/compact-f32.wgsl
-var compact_f32_default = "@group(0) @binding(0) var<storage, read> input: array<f32>; @group(0) @binding(1) var<storage, read> flags: array<u32>; @group(0) @binding(2) var<storage, read> prefix: array<u32>; @group(0) @binding(3) var<storage, read_write> output: array<f32>; @group(0) @binding(4) var<storage, read_write> output_count: array<u32>; @compute @workgroup_size(256) fn main(@builtin(global_invocation_id) gid: vec3<u32>) { let i = gid.x; let n = arrayLength(&flags); if (i >= n) { return; } if (flags[i] != 0u) { let dst = prefix[i]; output[dst] = input[i]; } if (i + 1u == n) { output_count[0] = prefix[i] + flags[i]; } }";
+var compact_f32_default = "@group(0) @binding(0) var<storage, read> input: array<f32>; @group(0) @binding(1) var<storage, read> flags: array<u32>; @group(0) @binding(2) var<storage, read> prefix: array<u32>; @group(0) @binding(3) var<storage, read_write> output: array<f32>; @group(0) @binding(4) var<storage, read_write> output_count: array<u32>; fn invocation_index(wid: vec3<u32>, nwg: vec3<u32>, lid: u32) -> u32 { return (wid.y * nwg.x + wid.x) * 256u + lid; } @compute @workgroup_size(256) fn main( @builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>, @builtin(local_invocation_index) lid: u32, ) { let i = invocation_index(wid, nwg, lid); let n = arrayLength(&flags); if (i >= n) { return; } if (flags[i] != 0u) { let dst = prefix[i]; output[dst] = input[i]; } if (i + 1u == n) { output_count[0] = prefix[i] + flags[i]; } }";
 
 // wgsl/compute/compact-u32.wgsl
-var compact_u32_default = "@group(0) @binding(0) var<storage, read> input: array<u32>; @group(0) @binding(1) var<storage, read> flags: array<u32>; @group(0) @binding(2) var<storage, read> prefix: array<u32>; @group(0) @binding(3) var<storage, read_write> output: array<u32>; @group(0) @binding(4) var<storage, read_write> output_count: array<u32>; @compute @workgroup_size(256) fn main(@builtin(global_invocation_id) gid: vec3<u32>) { let i = gid.x; let n = arrayLength(&flags); if (i >= n) { return; } if (flags[i] != 0u) { let dst = prefix[i]; output[dst] = input[i]; } if (i + 1u == n) { output_count[0] = prefix[i] + flags[i]; } }";
+var compact_u32_default = "@group(0) @binding(0) var<storage, read> input: array<u32>; @group(0) @binding(1) var<storage, read> flags: array<u32>; @group(0) @binding(2) var<storage, read> prefix: array<u32>; @group(0) @binding(3) var<storage, read_write> output: array<u32>; @group(0) @binding(4) var<storage, read_write> output_count: array<u32>; fn invocation_index(wid: vec3<u32>, nwg: vec3<u32>, lid: u32) -> u32 { return (wid.y * nwg.x + wid.x) * 256u + lid; } @compute @workgroup_size(256) fn main( @builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>, @builtin(local_invocation_index) lid: u32, ) { let i = invocation_index(wid, nwg, lid); let n = arrayLength(&flags); if (i >= n) { return; } if (flags[i] != 0u) { let dst = prefix[i]; output[dst] = input[i]; } if (i + 1u == n) { output_count[0] = prefix[i] + flags[i]; } }";
 
 // wgsl/compute/sort-radix-flags-u32.wgsl
-var sort_radix_flags_u32_default = "override BIT: u32 = 0u; const WORKGROUP_SIZE: u32 = 256u; const ELEMENTS_PER_INVOCATION: u32 = 4u; const ELEMENTS_PER_WORKGROUP: u32 = WORKGROUP_SIZE * ELEMENTS_PER_INVOCATION; @group(0) @binding(0) var<storage, read> keys: array<u32>; @group(0) @binding(1) var<storage, read_write> prefix: array<u32>; @group(0) @binding(2) var<storage, read_write> block_sums: array<u32>; var<workgroup> temp: array<u32, 256>; fn zero_bit(i: u32, n: u32) -> u32 { if (i >= n) { return 0u; } return select(0u, 1u, ((keys[i] >> BIT) & 1u) == 0u); } @compute @workgroup_size(256) fn main(@builtin(local_invocation_id) lid: vec3<u32>, @builtin(workgroup_id) wid: vec3<u32>) { let tid = lid.x; let n = arrayLength(&keys); let base = wid.x * ELEMENTS_PER_WORKGROUP; let i0 = base + tid * ELEMENTS_PER_INVOCATION; let i1 = i0 + 1u; let i2 = i0 + 2u; let i3 = i0 + 3u; let v0 = zero_bit(i0, n); let v1 = zero_bit(i1, n); let v2 = zero_bit(i2, n); let v3 = zero_bit(i3, n); temp[tid] = v0 + v1 + v2 + v3; var offset = 1u; var d = WORKGROUP_SIZE / 2u; loop { workgroupBarrier(); if (d == 0u) { break; } if (tid < d) { let ai = offset * ((tid * 2u) + 1u) - 1u; let bi = offset * ((tid * 2u) + 2u) - 1u; temp[bi] = temp[bi] + temp[ai]; } offset = offset * 2u; d = d / 2u; } if (tid == 0u) { block_sums[wid.x] = temp[WORKGROUP_SIZE - 1u]; temp[WORKGROUP_SIZE - 1u] = 0u; } d = 1u; loop { offset = offset / 2u; workgroupBarrier(); if (d >= WORKGROUP_SIZE) { break; } if (tid < d) { let ai = offset * ((tid * 2u) + 1u) - 1u; let bi = offset * ((tid * 2u) + 2u) - 1u; let t = temp[ai]; temp[ai] = temp[bi]; temp[bi] = temp[bi] + t; } d = d * 2u; } workgroupBarrier(); let thread_offset = temp[tid]; if (i0 < n) { prefix[i0] = thread_offset; } if (i1 < n) { prefix[i1] = thread_offset + v0; } if (i2 < n) { prefix[i2] = thread_offset + v0 + v1; } if (i3 < n) { prefix[i3] = thread_offset + v0 + v1 + v2; } }";
+var sort_radix_flags_u32_default = "override BIT: u32 = 0u; const WORKGROUP_SIZE: u32 = 256u; const ELEMENTS_PER_INVOCATION: u32 = 4u; const ELEMENTS_PER_WORKGROUP: u32 = WORKGROUP_SIZE * ELEMENTS_PER_INVOCATION; @group(0) @binding(0) var<storage, read> keys: array<u32>; @group(0) @binding(1) var<storage, read_write> prefix: array<u32>; @group(0) @binding(2) var<storage, read_write> block_sums: array<u32>; var<workgroup> temp: array<u32, 256>; fn zero_bit(i: u32, n: u32) -> u32 { if (i >= n) { return 0u; } return select(0u, 1u, ((keys[i] >> BIT) & 1u) == 0u); } fn workgroup_index(wid: vec3<u32>, nwg: vec3<u32>) -> u32 { return wid.y * nwg.x + wid.x; } @compute @workgroup_size(256) fn main( @builtin(local_invocation_id) lid: vec3<u32>, @builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>, ) { let tid = lid.x; let n = arrayLength(&keys); let block = workgroup_index(wid, nwg); let base = block * ELEMENTS_PER_WORKGROUP; let i0 = base + tid * ELEMENTS_PER_INVOCATION; let i1 = i0 + 1u; let i2 = i0 + 2u; let i3 = i0 + 3u; let v0 = zero_bit(i0, n); let v1 = zero_bit(i1, n); let v2 = zero_bit(i2, n); let v3 = zero_bit(i3, n); temp[tid] = v0 + v1 + v2 + v3; var offset = 1u; var d = WORKGROUP_SIZE / 2u; loop { workgroupBarrier(); if (d == 0u) { break; } if (tid < d) { let ai = offset * ((tid * 2u) + 1u) - 1u; let bi = offset * ((tid * 2u) + 2u) - 1u; temp[bi] = temp[bi] + temp[ai]; } offset = offset * 2u; d = d / 2u; } if (tid == 0u) { if (block < arrayLength(&block_sums)) { block_sums[block] = temp[WORKGROUP_SIZE - 1u]; } temp[WORKGROUP_SIZE - 1u] = 0u; } d = 1u; loop { offset = offset / 2u; workgroupBarrier(); if (d >= WORKGROUP_SIZE) { break; } if (tid < d) { let ai = offset * ((tid * 2u) + 1u) - 1u; let bi = offset * ((tid * 2u) + 2u) - 1u; let t = temp[ai]; temp[ai] = temp[bi]; temp[bi] = temp[bi] + t; } d = d * 2u; } workgroupBarrier(); let thread_offset = temp[tid]; if (i0 < n) { prefix[i0] = thread_offset; } if (i1 < n) { prefix[i1] = thread_offset + v0; } if (i2 < n) { prefix[i2] = thread_offset + v0 + v1; } if (i3 < n) { prefix[i3] = thread_offset + v0 + v1 + v2; } }";
 
 // wgsl/compute/sort-radix-scatter-u32.wgsl
-var sort_radix_scatter_u32_default = "override BIT: u32 = 0u; @group(0) @binding(0) var<storage, read> keys_in: array<u32>; @group(0) @binding(1) var<storage, read> prefix: array<u32>; @group(0) @binding(2) var<storage, read_write> keys_out: array<u32>; @compute @workgroup_size(256) fn main(@builtin(global_invocation_id) gid: vec3<u32>) { let i = gid.x; let n = arrayLength(&keys_in); if (i >= n) { return; } let k = keys_in[i]; let is_zero = ((k >> BIT) & 1u) == 0u; let zero_pos = prefix[i]; let last_key = keys_in[n - 1u]; let z = prefix[n - 1u] + select(0u, 1u, ((last_key >> BIT) & 1u) == 0u); let one_pos = z + (i - zero_pos); let dst = select(one_pos, zero_pos, is_zero); keys_out[dst] = k; }";
+var sort_radix_scatter_u32_default = "override BIT: u32 = 0u; @group(0) @binding(0) var<storage, read> keys_in: array<u32>; @group(0) @binding(1) var<storage, read> prefix: array<u32>; @group(0) @binding(2) var<storage, read_write> keys_out: array<u32>; fn invocation_index(wid: vec3<u32>, nwg: vec3<u32>, lid: u32) -> u32 { return (wid.y * nwg.x + wid.x) * 256u + lid; } @compute @workgroup_size(256) fn main( @builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>, @builtin(local_invocation_index) lid: u32, ) { let i = invocation_index(wid, nwg, lid); let n = arrayLength(&keys_in); if (i >= n) { return; } let k = keys_in[i]; let is_zero = ((k >> BIT) & 1u) == 0u; let zero_pos = prefix[i]; let last_key = keys_in[n - 1u]; let z = prefix[n - 1u] + select(0u, 1u, ((last_key >> BIT) & 1u) == 0u); let one_pos = z + (i - zero_pos); let dst = select(one_pos, zero_pos, is_zero); keys_out[dst] = k; }";
 
 // wgsl/compute/sort-radix-scatter-pairs-u32.wgsl
-var sort_radix_scatter_pairs_u32_default = "override BIT: u32 = 0u; @group(0) @binding(0) var<storage, read> keys_in: array<u32>; @group(0) @binding(1) var<storage, read> values_in: array<u32>; @group(0) @binding(2) var<storage, read> prefix: array<u32>; @group(0) @binding(3) var<storage, read_write> keys_out: array<u32>; @group(0) @binding(4) var<storage, read_write> values_out: array<u32>; @compute @workgroup_size(256) fn main(@builtin(global_invocation_id) gid: vec3<u32>) { let i = gid.x; let n = arrayLength(&keys_in); if (i >= n) { return; } let k = keys_in[i]; let is_zero = ((k >> BIT) & 1u) == 0u; let zero_pos = prefix[i]; let last_key = keys_in[n - 1u]; let z = prefix[n - 1u] + select(0u, 1u, ((last_key >> BIT) & 1u) == 0u); let one_pos = z + (i - zero_pos); let dst = select(one_pos, zero_pos, is_zero); keys_out[dst] = k; values_out[dst] = values_in[i]; }";
-
-// wgsl/compute/copy-f32.wgsl
-var copy_f32_default = "@group(0) @binding(0) var<storage, read> src: array<f32>; @group(0) @binding(1) var<storage, read_write> dst: array<f32>; @compute @workgroup_size(256) fn main(@builtin(global_invocation_id) gid: vec3<u32>) { let i = gid.x; let n = arrayLength(&dst); if (i < n) { dst[i] = src[i]; } }";
+var sort_radix_scatter_pairs_u32_default = "override BIT: u32 = 0u; @group(0) @binding(0) var<storage, read> keys_in: array<u32>; @group(0) @binding(1) var<storage, read> values_in: array<u32>; @group(0) @binding(2) var<storage, read> prefix: array<u32>; @group(0) @binding(3) var<storage, read_write> keys_out: array<u32>; @group(0) @binding(4) var<storage, read_write> values_out: array<u32>; fn invocation_index(wid: vec3<u32>, nwg: vec3<u32>, lid: u32) -> u32 { return (wid.y * nwg.x + wid.x) * 256u + lid; } @compute @workgroup_size(256) fn main( @builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>, @builtin(local_invocation_index) lid: u32, ) { let i = invocation_index(wid, nwg, lid); let n = arrayLength(&keys_in); if (i >= n) { return; } let k = keys_in[i]; let is_zero = ((k >> BIT) & 1u) == 0u; let zero_pos = prefix[i]; let last_key = keys_in[n - 1u]; let z = prefix[n - 1u] + select(0u, 1u, ((last_key >> BIT) & 1u) == 0u); let one_pos = z + (i - zero_pos); let dst = select(one_pos, zero_pos, is_zero); keys_out[dst] = k; values_out[dst] = values_in[i]; }";
 
 // wgsl/compute/copy-u32.wgsl
-var copy_u32_default = "@group(0) @binding(0) var<storage, read> src: array<u32>; @group(0) @binding(1) var<storage, read_write> dst: array<u32>; @compute @workgroup_size(256) fn main(@builtin(global_invocation_id) gid: vec3<u32>) { let i = gid.x; let n = arrayLength(&dst); if (i < n) { dst[i] = src[i]; } }";
+var copy_u32_default = "@group(0) @binding(0) var<storage, read> src: array<u32>; @group(0) @binding(1) var<storage, read_write> dst: array<u32>; fn invocation_index(wid: vec3<u32>, nwg: vec3<u32>, lid: u32) -> u32 { return (wid.y * nwg.x + wid.x) * 256u + lid; } @compute @workgroup_size(256) fn main( @builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>, @builtin(local_invocation_index) lid: u32, ) { let i = invocation_index(wid, nwg, lid); let n = arrayLength(&dst); if (i < n) { dst[i] = src[i]; } }";
 
 // wgsl/compute/scale-extract-f32.wgsl
-var scale_extract_f32_default = "struct Params { count: u32, component_count: u32, component_index: u32, value_mode: u32, stride: u32, offset: u32, _pad0: u32, _pad1: u32, } @group(0) @binding(0) var<storage, read> src: array<f32>; @group(0) @binding(1) var<storage, read_write> out_values: array<f32>; @group(0) @binding(2) var<storage, read_write> out_flags: array<u32>; @group(0) @binding(3) var<uniform> params: Params; fn scale_is_nan(v: f32) -> bool { let u = bitcast<u32>(v); return (u & 0x7F800000u) == 0x7F800000u && (u & 0x007FFFFFu) != 0u; } fn scale_is_inf(v: f32) -> bool { let u = bitcast<u32>(v); return (u & 0x7F800000u) == 0x7F800000u && (u & 0x007FFFFFu) == 0u; } fn scale_is_finite(v: f32) -> bool { return !scale_is_nan(v) && !scale_is_inf(v); } fn scale_clamp01(x: f32) -> f32 { return clamp(x, 0.0, 1.0); } fn scale_log_base(x: f32, base: f32) -> f32 { let b = max(base, 1.000001); return log(x) / log(b); } fn scale_apply_mode(x: f32, mode_id: u32, linthresh: f32, base: f32) -> f32 { if (mode_id == 0u) { return x; } if (mode_id == 1u) { return scale_log_base(max(x, 1e-20), base); } let lt = max(linthresh, 1e-20); let s = select(-1.0, 1.0, x >= 0.0); let y = scale_log_base(1.0 + abs(x) / lt, base); return s * y; } fn scale_select_value( v: vec4<f32>, component_count_in: u32, component_index_in: u32, value_mode: u32, ) -> f32 { let component_count = max(1u, min(4u, component_count_in)); let component_index = min(3u, component_index_in); if (value_mode == 1u) { if (component_count == 1u) { return abs(v.x); } if (component_count == 2u) { return length(v.xy); } if (component_count == 3u) { return length(v.xyz); } return length(v); } if (component_index == 0u) { return v.x; } if (component_index == 1u) { return v.y; } if (component_index == 2u) { return v.z; } return v.w; } fn scale_apply_transform( raw_value: f32, domain: vec4<f32>, clamp_config: vec4<f32>, params: vec4<f32>, flags: vec4<f32>, ) -> f32 { if (!scale_is_finite(raw_value)) { return 0.0; } var v = raw_value; let clamp_mode = u32(domain.w + 0.5); let clamp_min = clamp_config.x; let clamp_max = clamp_config.y; if (clamp_mode != 0u && clamp_max > clamp_min) { v = clamp(v, clamp_min, clamp_max); } var d0 = domain.x; var d1 = domain.y; if (d1 <= d0 && clamp_max > clamp_min) { d0 = clamp_min; d1 = clamp_max; } let mode_id = u32(params.x + 0.5); let base = params.y; let linthresh = params.z; let gamma = max(params.w, 1e-6); let a = scale_apply_mode(d0, mode_id, linthresh, base); let b = scale_apply_mode(d1, mode_id, linthresh, base); let x = scale_apply_mode(v, mode_id, linthresh, base); let denom = max(1e-20, b - a); var t = scale_clamp01((x - a) / denom); t = pow(t, gamma); if (flags.x > 0.5) { t = 1.0 - t; } return scale_clamp01(t); } @compute @workgroup_size(256) fn main(@builtin(global_invocation_id) gid: vec3<u32>) { let i = gid.x; if (i >= params.count) { return; } let cc = max(1u, min(4u, params.component_count)); let ci = min(3u, params.component_index); let base = i * max(1u, params.stride) + params.offset; var x: f32 = src[base + 0u]; var y: f32 = 0.0; var z: f32 = 0.0; var w: f32 = 0.0; if (cc > 1u) { y = src[base + 1u]; } if (cc > 2u) { z = src[base + 2u]; } if (cc > 3u) { w = src[base + 3u]; } let raw = scale_select_value(vec4<f32>(x, y, z, w), cc, ci, params.value_mode); if (scale_is_finite(raw)) { out_values[i] = raw; out_flags[i] = 1u; } else { out_values[i] = 0.0; out_flags[i] = 0u; } }";
+var scale_extract_f32_default = "struct Params { count: u32, component_count: u32, component_index: u32, value_mode: u32, stride: u32, offset: u32, _pad0: u32, _pad1: u32, } @group(0) @binding(0) var<storage, read> src: array<f32>; @group(0) @binding(1) var<storage, read_write> out_values: array<f32>; @group(0) @binding(2) var<storage, read_write> out_flags: array<u32>; @group(0) @binding(3) var<uniform> params: Params; fn scale_is_nan(v: f32) -> bool { let u = bitcast<u32>(v); return (u & 0x7F800000u) == 0x7F800000u && (u & 0x007FFFFFu) != 0u; } fn scale_is_inf(v: f32) -> bool { let u = bitcast<u32>(v); return (u & 0x7F800000u) == 0x7F800000u && (u & 0x007FFFFFu) == 0u; } fn scale_is_finite(v: f32) -> bool { return !scale_is_nan(v) && !scale_is_inf(v); } fn scale_clamp01(x: f32) -> f32 { return clamp(x, 0.0, 1.0); } fn scale_log_base(x: f32, base: f32) -> f32 { let b = max(base, 1.000001); return log(x) / log(b); } fn scale_apply_mode(x: f32, mode_id: u32, linthresh: f32, base: f32) -> f32 { if (mode_id == 0u) { return x; } if (mode_id == 1u) { return scale_log_base(max(x, 1e-20), base); } let lt = max(linthresh, 1e-20); let s = select(-1.0, 1.0, x >= 0.0); let y = scale_log_base(1.0 + abs(x) / lt, base); return s * y; } fn scale_select_value( v: vec4<f32>, component_count_in: u32, component_index_in: u32, value_mode: u32, ) -> f32 { let component_count = max(1u, min(4u, component_count_in)); let component_index = min(3u, component_index_in); if (value_mode == 1u) { if (component_count == 1u) { return abs(v.x); } if (component_count == 2u) { return length(v.xy); } if (component_count == 3u) { return length(v.xyz); } return length(v); } if (component_index == 0u) { return v.x; } if (component_index == 1u) { return v.y; } if (component_index == 2u) { return v.z; } return v.w; } fn scale_apply_transform( raw_value: f32, domain: vec4<f32>, clamp_config: vec4<f32>, params: vec4<f32>, flags: vec4<f32>, ) -> f32 { if (!scale_is_finite(raw_value)) { return 0.0; } var v = raw_value; let clamp_mode = u32(domain.w + 0.5); let clamp_min = clamp_config.x; let clamp_max = clamp_config.y; if (clamp_mode != 0u && clamp_max > clamp_min) { v = clamp(v, clamp_min, clamp_max); } var d0 = domain.x; var d1 = domain.y; if (d1 <= d0 && clamp_max > clamp_min) { d0 = clamp_min; d1 = clamp_max; } let mode_id = u32(params.x + 0.5); let base = params.y; let linthresh = params.z; let gamma = max(params.w, 1e-6); let a = scale_apply_mode(d0, mode_id, linthresh, base); let b = scale_apply_mode(d1, mode_id, linthresh, base); let x = scale_apply_mode(v, mode_id, linthresh, base); let denom = max(1e-20, b - a); var t = scale_clamp01((x - a) / denom); t = pow(t, gamma); if (flags.x > 0.5) { t = 1.0 - t; } return scale_clamp01(t); } fn invocation_index(wid: vec3<u32>, nwg: vec3<u32>, lid: u32) -> u32 { return (wid.y * nwg.x + wid.x) * 256u + lid; } @compute @workgroup_size(256) fn main( @builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>, @builtin(local_invocation_index) lid: u32, ) { let i = invocation_index(wid, nwg, lid); if (i >= params.count) { return; } let cc = max(1u, min(4u, params.component_count)); let ci = min(3u, params.component_index); let base = i * max(1u, params.stride) + params.offset; var x: f32 = src[base + 0u]; var y: f32 = 0.0; var z: f32 = 0.0; var w: f32 = 0.0; if (cc > 1u) { y = src[base + 1u]; } if (cc > 2u) { z = src[base + 2u]; } if (cc > 3u) { w = src[base + 3u]; } let raw = scale_select_value(vec4<f32>(x, y, z, w), cc, ci, params.value_mode); if (scale_is_finite(raw)) { out_values[i] = raw; out_flags[i] = 1u; } else { out_values[i] = 0.0; out_flags[i] = 0u; } }";
 
 // wgsl/compute/scale-histogram-f32.wgsl
-var scale_histogram_f32_default = "struct Params { count: u32, bin_count: u32, min_value: f32, max_value: f32, } @group(0) @binding(0) var<storage, read> values: array<f32>; @group(0) @binding(1) var<storage, read_write> bins: array<atomic<u32>>; @group(0) @binding(2) var<uniform> params: Params; var<workgroup> local_bins: array<atomic<u32>, 256>; fn scale_is_nan(v: f32) -> bool { let u = bitcast<u32>(v); return (u & 0x7F800000u) == 0x7F800000u && (u & 0x007FFFFFu) != 0u; } fn scale_is_inf(v: f32) -> bool { let u = bitcast<u32>(v); return (u & 0x7F800000u) == 0x7F800000u && (u & 0x007FFFFFu) == 0u; } fn scale_is_finite(v: f32) -> bool { return !scale_is_nan(v) && !scale_is_inf(v); } fn scale_clamp01(x: f32) -> f32 { return clamp(x, 0.0, 1.0); } fn scale_log_base(x: f32, base: f32) -> f32 { let b = max(base, 1.000001); return log(x) / log(b); } fn scale_apply_mode(x: f32, mode_id: u32, linthresh: f32, base: f32) -> f32 { if (mode_id == 0u) { return x; } if (mode_id == 1u) { return scale_log_base(max(x, 1e-20), base); } let lt = max(linthresh, 1e-20); let s = select(-1.0, 1.0, x >= 0.0); let y = scale_log_base(1.0 + abs(x) / lt, base); return s * y; } fn scale_select_value( v: vec4<f32>, component_count_in: u32, component_index_in: u32, value_mode: u32, ) -> f32 { let component_count = max(1u, min(4u, component_count_in)); let component_index = min(3u, component_index_in); if (value_mode == 1u) { if (component_count == 1u) { return abs(v.x); } if (component_count == 2u) { return length(v.xy); } if (component_count == 3u) { return length(v.xyz); } return length(v); } if (component_index == 0u) { return v.x; } if (component_index == 1u) { return v.y; } if (component_index == 2u) { return v.z; } return v.w; } fn scale_apply_transform( raw_value: f32, domain: vec4<f32>, clamp_config: vec4<f32>, params: vec4<f32>, flags: vec4<f32>, ) -> f32 { if (!scale_is_finite(raw_value)) { return 0.0; } var v = raw_value; let clamp_mode = u32(domain.w + 0.5); let clamp_min = clamp_config.x; let clamp_max = clamp_config.y; if (clamp_mode != 0u && clamp_max > clamp_min) { v = clamp(v, clamp_min, clamp_max); } var d0 = domain.x; var d1 = domain.y; if (d1 <= d0 && clamp_max > clamp_min) { d0 = clamp_min; d1 = clamp_max; } let mode_id = u32(params.x + 0.5); let base = params.y; let linthresh = params.z; let gamma = max(params.w, 1e-6); let a = scale_apply_mode(d0, mode_id, linthresh, base); let b = scale_apply_mode(d1, mode_id, linthresh, base); let x = scale_apply_mode(v, mode_id, linthresh, base); let denom = max(1e-20, b - a); var t = scale_clamp01((x - a) / denom); t = pow(t, gamma); if (flags.x > 0.5) { t = 1.0 - t; } return scale_clamp01(t); } @compute @workgroup_size(256) fn main(@builtin(global_invocation_id) gid: vec3<u32>) { let i = gid.x; if (i >= params.count) { return; } if (params.bin_count == 0u) { return; } let min_value = params.min_value; let max_value = params.max_value; if (!(max_value > min_value)) { return; } let v = values[i]; if (!scale_is_finite(v)) { return; } let t = clamp((v - min_value) / (max_value - min_value), 0.0, 0.99999994); let b = min(params.bin_count - 1u, u32(t * f32(params.bin_count))); atomicAdd(&bins[b], 1u); } @compute @workgroup_size(256) fn main_local_256( @builtin(local_invocation_id) lid: vec3<u32>, @builtin(workgroup_id) wid: vec3<u32>, ) { let tid = lid.x; atomicStore(&local_bins[tid], 0u); workgroupBarrier(); if (params.bin_count > 0u && params.max_value > params.min_value) { let base = wid.x * 1024u + tid; for (var j = 0u; j < 4u; j++) { let i = base + j * 256u; if (i < params.count) { let v = values[i]; if (scale_is_finite(v)) { let t = clamp( (v - params.min_value) / (params.max_value - params.min_value), 0.0, 0.99999994 ); let b = min(params.bin_count - 1u, u32(t * f32(params.bin_count))); _ = atomicAdd(&local_bins[b], 1u); } } } } workgroupBarrier(); if (tid < params.bin_count) { _ = atomicAdd(&bins[tid], atomicLoad(&local_bins[tid])); } }";
+var scale_histogram_f32_default = "struct Params { count: u32, bin_count: u32, min_value: f32, max_value: f32, } @group(0) @binding(0) var<storage, read> values: array<f32>; @group(0) @binding(1) var<storage, read_write> bins: array<atomic<u32>>; @group(0) @binding(2) var<uniform> params: Params; var<workgroup> local_bins: array<atomic<u32>, 256>; fn scale_is_nan(v: f32) -> bool { let u = bitcast<u32>(v); return (u & 0x7F800000u) == 0x7F800000u && (u & 0x007FFFFFu) != 0u; } fn scale_is_inf(v: f32) -> bool { let u = bitcast<u32>(v); return (u & 0x7F800000u) == 0x7F800000u && (u & 0x007FFFFFu) == 0u; } fn scale_is_finite(v: f32) -> bool { return !scale_is_nan(v) && !scale_is_inf(v); } fn scale_clamp01(x: f32) -> f32 { return clamp(x, 0.0, 1.0); } fn scale_log_base(x: f32, base: f32) -> f32 { let b = max(base, 1.000001); return log(x) / log(b); } fn scale_apply_mode(x: f32, mode_id: u32, linthresh: f32, base: f32) -> f32 { if (mode_id == 0u) { return x; } if (mode_id == 1u) { return scale_log_base(max(x, 1e-20), base); } let lt = max(linthresh, 1e-20); let s = select(-1.0, 1.0, x >= 0.0); let y = scale_log_base(1.0 + abs(x) / lt, base); return s * y; } fn scale_select_value( v: vec4<f32>, component_count_in: u32, component_index_in: u32, value_mode: u32, ) -> f32 { let component_count = max(1u, min(4u, component_count_in)); let component_index = min(3u, component_index_in); if (value_mode == 1u) { if (component_count == 1u) { return abs(v.x); } if (component_count == 2u) { return length(v.xy); } if (component_count == 3u) { return length(v.xyz); } return length(v); } if (component_index == 0u) { return v.x; } if (component_index == 1u) { return v.y; } if (component_index == 2u) { return v.z; } return v.w; } fn scale_apply_transform( raw_value: f32, domain: vec4<f32>, clamp_config: vec4<f32>, params: vec4<f32>, flags: vec4<f32>, ) -> f32 { if (!scale_is_finite(raw_value)) { return 0.0; } var v = raw_value; let clamp_mode = u32(domain.w + 0.5); let clamp_min = clamp_config.x; let clamp_max = clamp_config.y; if (clamp_mode != 0u && clamp_max > clamp_min) { v = clamp(v, clamp_min, clamp_max); } var d0 = domain.x; var d1 = domain.y; if (d1 <= d0 && clamp_max > clamp_min) { d0 = clamp_min; d1 = clamp_max; } let mode_id = u32(params.x + 0.5); let base = params.y; let linthresh = params.z; let gamma = max(params.w, 1e-6); let a = scale_apply_mode(d0, mode_id, linthresh, base); let b = scale_apply_mode(d1, mode_id, linthresh, base); let x = scale_apply_mode(v, mode_id, linthresh, base); let denom = max(1e-20, b - a); var t = scale_clamp01((x - a) / denom); t = pow(t, gamma); if (flags.x > 0.5) { t = 1.0 - t; } return scale_clamp01(t); } fn invocation_index(wid: vec3<u32>, nwg: vec3<u32>, lid: u32) -> u32 { return (wid.y * nwg.x + wid.x) * 256u + lid; } fn workgroup_index(wid: vec3<u32>, nwg: vec3<u32>) -> u32 { return wid.y * nwg.x + wid.x; } @compute @workgroup_size(256) fn main( @builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>, @builtin(local_invocation_index) lid: u32, ) { let i = invocation_index(wid, nwg, lid); if (i >= params.count) { return; } if (params.bin_count == 0u) { return; } let min_value = params.min_value; let max_value = params.max_value; if (!(max_value > min_value)) { return; } let v = values[i]; if (!scale_is_finite(v)) { return; } let t = clamp((v - min_value) / (max_value - min_value), 0.0, 0.99999994); let b = min(params.bin_count - 1u, u32(t * f32(params.bin_count))); atomicAdd(&bins[b], 1u); } @compute @workgroup_size(256) fn main_local_256( @builtin(local_invocation_id) lid: vec3<u32>, @builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>, ) { let tid = lid.x; let block = workgroup_index(wid, nwg); atomicStore(&local_bins[tid], 0u); workgroupBarrier(); if (params.bin_count > 0u && params.max_value > params.min_value) { let base = block * 1024u + tid; for (var j = 0u; j < 4u; j++) { let i = base + j * 256u; if (i < params.count) { let v = values[i]; if (scale_is_finite(v)) { let t = clamp( (v - params.min_value) / (params.max_value - params.min_value), 0.0, 0.99999994 ); let b = min(params.bin_count - 1u, u32(t * f32(params.bin_count))); _ = atomicAdd(&local_bins[b], 1u); } } } } workgroupBarrier(); if (tid < params.bin_count && block * 1024u < params.count) { _ = atomicAdd(&bins[tid], atomicLoad(&local_bins[tid])); } }";
 
 // wgsl/compute/scale-remap-f32.wgsl
-var scale_remap_f32_default = "struct Params { count: u32, _pad0: u32, _pad1: u32, _pad2: u32, domain: vec4<f32>, clamp_config: vec4<f32>, scale_params: vec4<f32>, scale_flags: vec4<f32>, } @group(0) @binding(0) var<storage, read> values: array<f32>; @group(0) @binding(1) var<storage, read_write> out_values: array<f32>; @group(0) @binding(2) var<uniform> params: Params; fn scale_is_nan(v: f32) -> bool { let u = bitcast<u32>(v); return (u & 0x7F800000u) == 0x7F800000u && (u & 0x007FFFFFu) != 0u; } fn scale_is_inf(v: f32) -> bool { let u = bitcast<u32>(v); return (u & 0x7F800000u) == 0x7F800000u && (u & 0x007FFFFFu) == 0u; } fn scale_is_finite(v: f32) -> bool { return !scale_is_nan(v) && !scale_is_inf(v); } fn scale_clamp01(x: f32) -> f32 { return clamp(x, 0.0, 1.0); } fn scale_log_base(x: f32, base: f32) -> f32 { let b = max(base, 1.000001); return log(x) / log(b); } fn scale_apply_mode(x: f32, mode_id: u32, linthresh: f32, base: f32) -> f32 { if (mode_id == 0u) { return x; } if (mode_id == 1u) { return scale_log_base(max(x, 1e-20), base); } let lt = max(linthresh, 1e-20); let s = select(-1.0, 1.0, x >= 0.0); let y = scale_log_base(1.0 + abs(x) / lt, base); return s * y; } fn scale_select_value( v: vec4<f32>, component_count_in: u32, component_index_in: u32, value_mode: u32, ) -> f32 { let component_count = max(1u, min(4u, component_count_in)); let component_index = min(3u, component_index_in); if (value_mode == 1u) { if (component_count == 1u) { return abs(v.x); } if (component_count == 2u) { return length(v.xy); } if (component_count == 3u) { return length(v.xyz); } return length(v); } if (component_index == 0u) { return v.x; } if (component_index == 1u) { return v.y; } if (component_index == 2u) { return v.z; } return v.w; } fn scale_apply_transform( raw_value: f32, domain: vec4<f32>, clamp_config: vec4<f32>, params: vec4<f32>, flags: vec4<f32>, ) -> f32 { if (!scale_is_finite(raw_value)) { return 0.0; } var v = raw_value; let clamp_mode = u32(domain.w + 0.5); let clamp_min = clamp_config.x; let clamp_max = clamp_config.y; if (clamp_mode != 0u && clamp_max > clamp_min) { v = clamp(v, clamp_min, clamp_max); } var d0 = domain.x; var d1 = domain.y; if (d1 <= d0 && clamp_max > clamp_min) { d0 = clamp_min; d1 = clamp_max; } let mode_id = u32(params.x + 0.5); let base = params.y; let linthresh = params.z; let gamma = max(params.w, 1e-6); let a = scale_apply_mode(d0, mode_id, linthresh, base); let b = scale_apply_mode(d1, mode_id, linthresh, base); let x = scale_apply_mode(v, mode_id, linthresh, base); let denom = max(1e-20, b - a); var t = scale_clamp01((x - a) / denom); t = pow(t, gamma); if (flags.x > 0.5) { t = 1.0 - t; } return scale_clamp01(t); } @compute @workgroup_size(256) fn main(@builtin(global_invocation_id) gid: vec3<u32>) { let i = gid.x; if (i >= params.count) { return; } let v = values[i]; if (!scale_is_finite(v)) { out_values[i] = 0.0; return; } out_values[i] = scale_apply_transform( v, params.domain, params.clamp_config, params.scale_params, params.scale_flags, ); }";
+var scale_remap_f32_default = "struct Params { count: u32, _pad0: u32, _pad1: u32, _pad2: u32, domain: vec4<f32>, clamp_config: vec4<f32>, scale_params: vec4<f32>, scale_flags: vec4<f32>, } @group(0) @binding(0) var<storage, read> values: array<f32>; @group(0) @binding(1) var<storage, read_write> out_values: array<f32>; @group(0) @binding(2) var<uniform> params: Params; fn scale_is_nan(v: f32) -> bool { let u = bitcast<u32>(v); return (u & 0x7F800000u) == 0x7F800000u && (u & 0x007FFFFFu) != 0u; } fn scale_is_inf(v: f32) -> bool { let u = bitcast<u32>(v); return (u & 0x7F800000u) == 0x7F800000u && (u & 0x007FFFFFu) == 0u; } fn scale_is_finite(v: f32) -> bool { return !scale_is_nan(v) && !scale_is_inf(v); } fn scale_clamp01(x: f32) -> f32 { return clamp(x, 0.0, 1.0); } fn scale_log_base(x: f32, base: f32) -> f32 { let b = max(base, 1.000001); return log(x) / log(b); } fn scale_apply_mode(x: f32, mode_id: u32, linthresh: f32, base: f32) -> f32 { if (mode_id == 0u) { return x; } if (mode_id == 1u) { return scale_log_base(max(x, 1e-20), base); } let lt = max(linthresh, 1e-20); let s = select(-1.0, 1.0, x >= 0.0); let y = scale_log_base(1.0 + abs(x) / lt, base); return s * y; } fn scale_select_value( v: vec4<f32>, component_count_in: u32, component_index_in: u32, value_mode: u32, ) -> f32 { let component_count = max(1u, min(4u, component_count_in)); let component_index = min(3u, component_index_in); if (value_mode == 1u) { if (component_count == 1u) { return abs(v.x); } if (component_count == 2u) { return length(v.xy); } if (component_count == 3u) { return length(v.xyz); } return length(v); } if (component_index == 0u) { return v.x; } if (component_index == 1u) { return v.y; } if (component_index == 2u) { return v.z; } return v.w; } fn scale_apply_transform( raw_value: f32, domain: vec4<f32>, clamp_config: vec4<f32>, params: vec4<f32>, flags: vec4<f32>, ) -> f32 { if (!scale_is_finite(raw_value)) { return 0.0; } var v = raw_value; let clamp_mode = u32(domain.w + 0.5); let clamp_min = clamp_config.x; let clamp_max = clamp_config.y; if (clamp_mode != 0u && clamp_max > clamp_min) { v = clamp(v, clamp_min, clamp_max); } var d0 = domain.x; var d1 = domain.y; if (d1 <= d0 && clamp_max > clamp_min) { d0 = clamp_min; d1 = clamp_max; } let mode_id = u32(params.x + 0.5); let base = params.y; let linthresh = params.z; let gamma = max(params.w, 1e-6); let a = scale_apply_mode(d0, mode_id, linthresh, base); let b = scale_apply_mode(d1, mode_id, linthresh, base); let x = scale_apply_mode(v, mode_id, linthresh, base); let denom = max(1e-20, b - a); var t = scale_clamp01((x - a) / denom); t = pow(t, gamma); if (flags.x > 0.5) { t = 1.0 - t; } return scale_clamp01(t); } fn invocation_index(wid: vec3<u32>, nwg: vec3<u32>, lid: u32) -> u32 { return (wid.y * nwg.x + wid.x) * 256u + lid; } @compute @workgroup_size(256) fn main( @builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>, @builtin(local_invocation_index) lid: u32, ) { let i = invocation_index(wid, nwg, lid); if (i >= params.count) { return; } let v = values[i]; if (!scale_is_finite(v)) { out_values[i] = 0.0; return; } out_values[i] = scale_apply_transform( v, params.domain, params.clamp_config, params.scale_params, params.scale_flags, ); }";
 
 // wgsl/compute/add-f32.wgsl
-var add_f32_default = "@group(0) @binding(0) var<storage, read> a: array<f32>; @group(0) @binding(1) var<storage, read> b: array<f32>; @group(0) @binding(2) var<storage, read_write> out: array<f32>; @compute @workgroup_size(256) fn main(@builtin(global_invocation_id) id: vec3<u32>) { if (id.x < arrayLength(&out)) { out[id.x] = a[id.x] + b[id.x]; } }";
+var add_f32_default = "@group(0) @binding(0) var<storage, read> a: array<f32>; @group(0) @binding(1) var<storage, read> b: array<f32>; @group(0) @binding(2) var<storage, read_write> out: array<f32>; fn invocation_index(wid: vec3<u32>, nwg: vec3<u32>, lid: u32) -> u32 { return (wid.y * nwg.x + wid.x) * 256u + lid; } @compute @workgroup_size(256) fn main( @builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>, @builtin(local_invocation_index) lid: u32, ) { let i = invocation_index(wid, nwg, lid); if (i < arrayLength(&out)) { out[i] = a[i] + b[i]; } }";
 
 // wgsl/compute/add-u32.wgsl
-var add_u32_default = "@group(0) @binding(0) var<storage, read> a: array<u32>; @group(0) @binding(1) var<storage, read> b: array<u32>; @group(0) @binding(2) var<storage, read_write> out: array<u32>; @compute @workgroup_size(256) fn main(@builtin(global_invocation_id) id: vec3<u32>) { if (id.x < arrayLength(&out)) { out[id.x] = a[id.x] + b[id.x]; } }";
+var add_u32_default = "@group(0) @binding(0) var<storage, read> a: array<u32>; @group(0) @binding(1) var<storage, read> b: array<u32>; @group(0) @binding(2) var<storage, read_write> out: array<u32>; fn invocation_index(wid: vec3<u32>, nwg: vec3<u32>, lid: u32) -> u32 { return (wid.y * nwg.x + wid.x) * 256u + lid; } @compute @workgroup_size(256) fn main( @builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>, @builtin(local_invocation_index) lid: u32, ) { let i = invocation_index(wid, nwg, lid); if (i < arrayLength(&out)) { out[i] = a[i] + b[i]; } }";
 
 // wgsl/compute/add-c64.wgsl
-var add_c64_default = "@group(0) @binding(0) var<storage, read> a: array<vec2<f32>>; @group(0) @binding(1) var<storage, read> b: array<vec2<f32>>; @group(0) @binding(2) var<storage, read_write> out: array<vec2<f32>>; @compute @workgroup_size(256) fn main(@builtin(global_invocation_id) id: vec3<u32>) { if (id.x < arrayLength(&out)) { out[id.x] = a[id.x] + b[id.x]; } }";
+var add_c64_default = "@group(0) @binding(0) var<storage, read> a: array<vec2<f32>>; @group(0) @binding(1) var<storage, read> b: array<vec2<f32>>; @group(0) @binding(2) var<storage, read_write> out: array<vec2<f32>>; fn invocation_index(wid: vec3<u32>, nwg: vec3<u32>, lid: u32) -> u32 { return (wid.y * nwg.x + wid.x) * 256u + lid; } @compute @workgroup_size(256) fn main( @builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>, @builtin(local_invocation_index) lid: u32, ) { let i = invocation_index(wid, nwg, lid); if (i < arrayLength(&out)) { out[i] = a[i] + b[i]; } }";
 
 // wgsl/compute/sub-f32.wgsl
-var sub_f32_default = "@group(0) @binding(0) var<storage, read> a: array<f32>; @group(0) @binding(1) var<storage, read> b: array<f32>; @group(0) @binding(2) var<storage, read_write> out: array<f32>; @compute @workgroup_size(256) fn main(@builtin(global_invocation_id) id: vec3<u32>) { if (id.x < arrayLength(&out)) { out[id.x] = a[id.x] - b[id.x]; } }";
+var sub_f32_default = "@group(0) @binding(0) var<storage, read> a: array<f32>; @group(0) @binding(1) var<storage, read> b: array<f32>; @group(0) @binding(2) var<storage, read_write> out: array<f32>; fn invocation_index(wid: vec3<u32>, nwg: vec3<u32>, lid: u32) -> u32 { return (wid.y * nwg.x + wid.x) * 256u + lid; } @compute @workgroup_size(256) fn main( @builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>, @builtin(local_invocation_index) lid: u32, ) { let i = invocation_index(wid, nwg, lid); if (i < arrayLength(&out)) { out[i] = a[i] - b[i]; } }";
 
 // wgsl/compute/sub-u32.wgsl
-var sub_u32_default = "@group(0) @binding(0) var<storage, read> a: array<u32>; @group(0) @binding(1) var<storage, read> b: array<u32>; @group(0) @binding(2) var<storage, read_write> out: array<u32>; @compute @workgroup_size(256) fn main(@builtin(global_invocation_id) id: vec3<u32>) { if (id.x < arrayLength(&out)) { out[id.x] = a[id.x] - b[id.x]; } }";
+var sub_u32_default = "@group(0) @binding(0) var<storage, read> a: array<u32>; @group(0) @binding(1) var<storage, read> b: array<u32>; @group(0) @binding(2) var<storage, read_write> out: array<u32>; fn invocation_index(wid: vec3<u32>, nwg: vec3<u32>, lid: u32) -> u32 { return (wid.y * nwg.x + wid.x) * 256u + lid; } @compute @workgroup_size(256) fn main( @builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>, @builtin(local_invocation_index) lid: u32, ) { let i = invocation_index(wid, nwg, lid); if (i < arrayLength(&out)) { out[i] = a[i] - b[i]; } }";
 
 // wgsl/compute/sub-c64.wgsl
-var sub_c64_default = "@group(0) @binding(0) var<storage, read> a: array<vec2<f32>>; @group(0) @binding(1) var<storage, read> b: array<vec2<f32>>; @group(0) @binding(2) var<storage, read_write> out: array<vec2<f32>>; @compute @workgroup_size(256) fn main(@builtin(global_invocation_id) id: vec3<u32>) { if (id.x < arrayLength(&out)) { out[id.x] = a[id.x] - b[id.x]; } }";
+var sub_c64_default = "@group(0) @binding(0) var<storage, read> a: array<vec2<f32>>; @group(0) @binding(1) var<storage, read> b: array<vec2<f32>>; @group(0) @binding(2) var<storage, read_write> out: array<vec2<f32>>; fn invocation_index(wid: vec3<u32>, nwg: vec3<u32>, lid: u32) -> u32 { return (wid.y * nwg.x + wid.x) * 256u + lid; } @compute @workgroup_size(256) fn main( @builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>, @builtin(local_invocation_index) lid: u32, ) { let i = invocation_index(wid, nwg, lid); if (i < arrayLength(&out)) { out[i] = a[i] - b[i]; } }";
 
 // wgsl/compute/mul-f32.wgsl
-var mul_f32_default = "@group(0) @binding(0) var<storage, read> a: array<f32>; @group(0) @binding(1) var<storage, read> b: array<f32>; @group(0) @binding(2) var<storage, read_write> out: array<f32>; @compute @workgroup_size(256) fn main(@builtin(global_invocation_id) id: vec3<u32>) { if (id.x < arrayLength(&out)) { out[id.x] = a[id.x] * b[id.x]; } }";
+var mul_f32_default = "@group(0) @binding(0) var<storage, read> a: array<f32>; @group(0) @binding(1) var<storage, read> b: array<f32>; @group(0) @binding(2) var<storage, read_write> out: array<f32>; fn invocation_index(wid: vec3<u32>, nwg: vec3<u32>, lid: u32) -> u32 { return (wid.y * nwg.x + wid.x) * 256u + lid; } @compute @workgroup_size(256) fn main( @builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>, @builtin(local_invocation_index) lid: u32, ) { let i = invocation_index(wid, nwg, lid); if (i < arrayLength(&out)) { out[i] = a[i] * b[i]; } }";
 
 // wgsl/compute/mul-u32.wgsl
-var mul_u32_default = "@group(0) @binding(0) var<storage, read> a: array<u32>; @group(0) @binding(1) var<storage, read> b: array<u32>; @group(0) @binding(2) var<storage, read_write> out: array<u32>; @compute @workgroup_size(256) fn main(@builtin(global_invocation_id) id: vec3<u32>) { if (id.x < arrayLength(&out)) { out[id.x] = a[id.x] * b[id.x]; } }";
+var mul_u32_default = "@group(0) @binding(0) var<storage, read> a: array<u32>; @group(0) @binding(1) var<storage, read> b: array<u32>; @group(0) @binding(2) var<storage, read_write> out: array<u32>; fn invocation_index(wid: vec3<u32>, nwg: vec3<u32>, lid: u32) -> u32 { return (wid.y * nwg.x + wid.x) * 256u + lid; } @compute @workgroup_size(256) fn main( @builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>, @builtin(local_invocation_index) lid: u32, ) { let i = invocation_index(wid, nwg, lid); if (i < arrayLength(&out)) { out[i] = a[i] * b[i]; } }";
 
 // wgsl/compute/mul-c64.wgsl
-var mul_c64_default = "@group(0) @binding(0) var<storage, read> a: array<vec2<f32>>; @group(0) @binding(1) var<storage, read> b: array<vec2<f32>>; @group(0) @binding(2) var<storage, read_write> out: array<vec2<f32>>; fn cmul(x: vec2<f32>, y: vec2<f32>) -> vec2<f32> { return vec2<f32>(x.x * y.x - x.y * y.y, x.x * y.y + x.y * y.x); } @compute @workgroup_size(256) fn main(@builtin(global_invocation_id) id: vec3<u32>) { if (id.x < arrayLength(&out)) { out[id.x] = cmul(a[id.x], b[id.x]); } }";
+var mul_c64_default = "@group(0) @binding(0) var<storage, read> a: array<vec2<f32>>; @group(0) @binding(1) var<storage, read> b: array<vec2<f32>>; @group(0) @binding(2) var<storage, read_write> out: array<vec2<f32>>; fn cmul(x: vec2<f32>, y: vec2<f32>) -> vec2<f32> { return vec2<f32>(x.x * y.x - x.y * y.y, x.x * y.y + x.y * y.x); } fn invocation_index(wid: vec3<u32>, nwg: vec3<u32>, lid: u32) -> u32 { return (wid.y * nwg.x + wid.x) * 256u + lid; } @compute @workgroup_size(256) fn main( @builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>, @builtin(local_invocation_index) lid: u32, ) { let i = invocation_index(wid, nwg, lid); if (i < arrayLength(&out)) { out[i] = cmul(a[i], b[i]); } }";
 
 // wgsl/compute/scl-f32.wgsl
-var scl_f32_default = "@group(0) @binding(0) var<storage, read> input: array<f32>; @group(0) @binding(1) var<storage, read_write> out: array<f32>; @group(0) @binding(2) var<storage, read> params: array<u32>; @compute @workgroup_size(256) fn main(@builtin(global_invocation_id) id: vec3<u32>) { if (id.x < arrayLength(&out)) { out[id.x] = bitcast<f32>(params[0]) * input[id.x]; } }";
+var scl_f32_default = "@group(0) @binding(0) var<storage, read> input: array<f32>; @group(0) @binding(1) var<storage, read_write> out: array<f32>; @group(0) @binding(2) var<storage, read> params: array<u32>; fn invocation_index(wid: vec3<u32>, nwg: vec3<u32>, lid: u32) -> u32 { return (wid.y * nwg.x + wid.x) * 256u + lid; } @compute @workgroup_size(256) fn main( @builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>, @builtin(local_invocation_index) lid: u32, ) { let i = invocation_index(wid, nwg, lid); if (i < arrayLength(&out)) { out[i] = bitcast<f32>(params[0]) * input[i]; } }";
 
 // wgsl/compute/scl-u32.wgsl
-var scl_u32_default = "@group(0) @binding(0) var<storage, read> input: array<u32>; @group(0) @binding(1) var<storage, read_write> out: array<u32>; @group(0) @binding(2) var<storage, read> params: array<u32>; @compute @workgroup_size(256) fn main(@builtin(global_invocation_id) id: vec3<u32>) { if (id.x < arrayLength(&out)) { out[id.x] = params[0] * input[id.x]; } }";
+var scl_u32_default = "@group(0) @binding(0) var<storage, read> input: array<u32>; @group(0) @binding(1) var<storage, read_write> out: array<u32>; @group(0) @binding(2) var<storage, read> params: array<u32>; fn invocation_index(wid: vec3<u32>, nwg: vec3<u32>, lid: u32) -> u32 { return (wid.y * nwg.x + wid.x) * 256u + lid; } @compute @workgroup_size(256) fn main( @builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>, @builtin(local_invocation_index) lid: u32, ) { let i = invocation_index(wid, nwg, lid); if (i < arrayLength(&out)) { out[i] = params[0] * input[i]; } }";
 
 // wgsl/compute/scl-c64.wgsl
-var scl_c64_default = "@group(0) @binding(0) var<storage, read> input: array<vec2<f32>>; @group(0) @binding(1) var<storage, read_write> out: array<vec2<f32>>; @group(0) @binding(2) var<storage, read> params: array<u32>; fn cmul(x: vec2<f32>, y: vec2<f32>) -> vec2<f32> { return vec2<f32>(x.x * y.x - x.y * y.y, x.x * y.y + x.y * y.x); } @compute @workgroup_size(256) fn main(@builtin(global_invocation_id) id: vec3<u32>) { if (id.x < arrayLength(&out)) { out[id.x] = cmul(vec2<f32>(bitcast<f32>(params[0]), bitcast<f32>(params[1])), input[id.x]); } }";
+var scl_c64_default = "@group(0) @binding(0) var<storage, read> input: array<vec2<f32>>; @group(0) @binding(1) var<storage, read_write> out: array<vec2<f32>>; @group(0) @binding(2) var<storage, read> params: array<u32>; fn cmul(x: vec2<f32>, y: vec2<f32>) -> vec2<f32> { return vec2<f32>(x.x * y.x - x.y * y.y, x.x * y.y + x.y * y.x); } fn invocation_index(wid: vec3<u32>, nwg: vec3<u32>, lid: u32) -> u32 { return (wid.y * nwg.x + wid.x) * 256u + lid; } @compute @workgroup_size(256) fn main( @builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>, @builtin(local_invocation_index) lid: u32, ) { let i = invocation_index(wid, nwg, lid); if (i < arrayLength(&out)) { out[i] = cmul(vec2<f32>(bitcast<f32>(params[0]), bitcast<f32>(params[1])), input[i]); } }";
 
 // wgsl/compute/dot-f32.wgsl
-var dot_f32_default = "const WORKGROUP_SIZE: u32 = 256u; const ELEMENTS_PER_WORKGROUP: u32 = 512u; @group(0) @binding(0) var<storage, read> a: array<f32>; @group(0) @binding(1) var<storage, read> b: array<f32>; @group(0) @binding(2) var<storage, read_write> output: array<f32>; var<workgroup> share: array<f32, 256>; @compute @workgroup_size(256) fn main(@builtin(local_invocation_id) lid: vec3<u32>, @builtin(workgroup_id) wid: vec3<u32>) { let tid = lid.x; let base = wid.x * ELEMENTS_PER_WORKGROUP; let i0 = base + tid; let i1 = i0 + WORKGROUP_SIZE; let n = arrayLength(&a); var acc = 0.0; if (i0 < n) { acc = a[i0] * b[i0]; } if (i1 < n) { acc = acc + a[i1] * b[i1]; } share[tid] = acc; workgroupBarrier(); var stride = WORKGROUP_SIZE / 2u; loop { if (stride == 0u) { break; } if (tid < stride) { share[tid] = share[tid] + share[tid + stride]; } workgroupBarrier(); stride = stride / 2u; } if (tid == 0u) { output[wid.x] = share[0]; } }";
+var dot_f32_default = "const WORKGROUP_SIZE: u32 = 256u; const ELEMENTS_PER_WORKGROUP: u32 = 512u; @group(0) @binding(0) var<storage, read> a: array<f32>; @group(0) @binding(1) var<storage, read> b: array<f32>; @group(0) @binding(2) var<storage, read_write> output: array<f32>; var<workgroup> share: array<f32, 256>; fn workgroup_index(wid: vec3<u32>, nwg: vec3<u32>) -> u32 { return wid.y * nwg.x + wid.x; } @compute @workgroup_size(256) fn main( @builtin(local_invocation_id) lid: vec3<u32>, @builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>, ) { let tid = lid.x; let block = workgroup_index(wid, nwg); let base = block * ELEMENTS_PER_WORKGROUP; let i0 = base + tid; let i1 = i0 + WORKGROUP_SIZE; let n = arrayLength(&a); var acc = 0.0; if (i0 < n) { acc = a[i0] * b[i0]; } if (i1 < n) { acc = acc + a[i1] * b[i1]; } share[tid] = acc; workgroupBarrier(); var stride = WORKGROUP_SIZE / 2u; loop { if (stride == 0u) { break; } if (tid < stride) { share[tid] = share[tid] + share[tid + stride]; } workgroupBarrier(); stride = stride / 2u; } if (tid == 0u && block < arrayLength(&output)) { output[block] = share[0]; } }";
 
 // wgsl/compute/dot-u32.wgsl
-var dot_u32_default = "const WORKGROUP_SIZE: u32 = 256u; const ELEMENTS_PER_WORKGROUP: u32 = 512u; @group(0) @binding(0) var<storage, read> a: array<u32>; @group(0) @binding(1) var<storage, read> b: array<u32>; @group(0) @binding(2) var<storage, read_write> output: array<u32>; var<workgroup> share: array<u32, 256>; @compute @workgroup_size(256) fn main(@builtin(local_invocation_id) lid: vec3<u32>, @builtin(workgroup_id) wid: vec3<u32>) { let tid = lid.x; let base = wid.x * ELEMENTS_PER_WORKGROUP; let i0 = base + tid; let i1 = i0 + WORKGROUP_SIZE; let n = arrayLength(&a); var acc = 0u; if (i0 < n) { acc = a[i0] * b[i0]; } if (i1 < n) { acc = acc + a[i1] * b[i1]; } share[tid] = acc; workgroupBarrier(); var stride = WORKGROUP_SIZE / 2u; loop { if (stride == 0u) { break; } if (tid < stride) { share[tid] = share[tid] + share[tid + stride]; } workgroupBarrier(); stride = stride / 2u; } if (tid == 0u) { output[wid.x] = share[0]; } }";
+var dot_u32_default = "const WORKGROUP_SIZE: u32 = 256u; const ELEMENTS_PER_WORKGROUP: u32 = 512u; @group(0) @binding(0) var<storage, read> a: array<u32>; @group(0) @binding(1) var<storage, read> b: array<u32>; @group(0) @binding(2) var<storage, read_write> output: array<u32>; var<workgroup> share: array<u32, 256>; fn workgroup_index(wid: vec3<u32>, nwg: vec3<u32>) -> u32 { return wid.y * nwg.x + wid.x; } @compute @workgroup_size(256) fn main( @builtin(local_invocation_id) lid: vec3<u32>, @builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>, ) { let tid = lid.x; let block = workgroup_index(wid, nwg); let base = block * ELEMENTS_PER_WORKGROUP; let i0 = base + tid; let i1 = i0 + WORKGROUP_SIZE; let n = arrayLength(&a); var acc = 0u; if (i0 < n) { acc = a[i0] * b[i0]; } if (i1 < n) { acc = acc + a[i1] * b[i1]; } share[tid] = acc; workgroupBarrier(); var stride = WORKGROUP_SIZE / 2u; loop { if (stride == 0u) { break; } if (tid < stride) { share[tid] = share[tid] + share[tid + stride]; } workgroupBarrier(); stride = stride / 2u; } if (tid == 0u && block < arrayLength(&output)) { output[block] = share[0]; } }";
 
 // wgsl/compute/dot-c64.wgsl
-var dot_c64_default = "const WORKGROUP_SIZE: u32 = 256u; const ELEMENTS_PER_WORKGROUP: u32 = 512u; @group(0) @binding(0) var<storage, read> a: array<vec2<f32>>; @group(0) @binding(1) var<storage, read> b: array<vec2<f32>>; @group(0) @binding(2) var<storage, read_write> output: array<vec2<f32>>; var<workgroup> share: array<vec2<f32>, 256>; fn cmul(x: vec2<f32>, y: vec2<f32>) -> vec2<f32> { return vec2<f32>(x.x * y.x - x.y * y.y, x.x * y.y + x.y * y.x); } fn reduce_and_write(tid: u32, wid: u32, acc: vec2<f32>) { share[tid] = acc; workgroupBarrier(); var stride = WORKGROUP_SIZE / 2u; loop { if (stride == 0u) { break; } if (tid < stride) { share[tid] = share[tid] + share[tid + stride]; } workgroupBarrier(); stride = stride / 2u; } if (tid == 0u) { output[wid] = share[0]; } } @compute @workgroup_size(256) fn main(@builtin(local_invocation_id) lid: vec3<u32>, @builtin(workgroup_id) wid: vec3<u32>) { let i0 = wid.x * ELEMENTS_PER_WORKGROUP + lid.x; let i1 = i0 + WORKGROUP_SIZE; let n = arrayLength(&a); var acc = vec2<f32>(0.0); if (i0 < n) { acc = cmul(a[i0], b[i0]); } if (i1 < n) { acc = acc + cmul(a[i1], b[i1]); } reduce_and_write(lid.x, wid.x, acc); } @compute @workgroup_size(256) fn reduce(@builtin(local_invocation_id) lid: vec3<u32>, @builtin(workgroup_id) wid: vec3<u32>) { let i0 = wid.x * ELEMENTS_PER_WORKGROUP + lid.x; let i1 = i0 + WORKGROUP_SIZE; let n = arrayLength(&a); var acc = vec2<f32>(0.0); if (i0 < n) { acc = a[i0]; } if (i1 < n) { acc = acc + a[i1]; } reduce_and_write(lid.x, wid.x, acc); }";
+var dot_c64_default = "const WORKGROUP_SIZE: u32 = 256u; const ELEMENTS_PER_WORKGROUP: u32 = 512u; @group(0) @binding(0) var<storage, read> a: array<vec2<f32>>; @group(0) @binding(1) var<storage, read> b: array<vec2<f32>>; @group(0) @binding(2) var<storage, read_write> output: array<vec2<f32>>; var<workgroup> share: array<vec2<f32>, 256>; fn cmul(x: vec2<f32>, y: vec2<f32>) -> vec2<f32> { return vec2<f32>(x.x * y.x - x.y * y.y, x.x * y.y + x.y * y.x); } fn workgroup_index(wid: vec3<u32>, nwg: vec3<u32>) -> u32 { return wid.y * nwg.x + wid.x; } fn reduce_and_write(tid: u32, block: u32, acc: vec2<f32>) { share[tid] = acc; workgroupBarrier(); var stride = WORKGROUP_SIZE / 2u; loop { if (stride == 0u) { break; } if (tid < stride) { share[tid] = share[tid] + share[tid + stride]; } workgroupBarrier(); stride = stride / 2u; } if (tid == 0u && block < arrayLength(&output)) { output[block] = share[0]; } } @compute @workgroup_size(256) fn main( @builtin(local_invocation_id) lid: vec3<u32>, @builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>, ) { let block = workgroup_index(wid, nwg); let i0 = block * ELEMENTS_PER_WORKGROUP + lid.x; let i1 = i0 + WORKGROUP_SIZE; let n = arrayLength(&a); var acc = vec2<f32>(0.0); if (i0 < n) { acc = cmul(a[i0], b[i0]); } if (i1 < n) { acc = acc + cmul(a[i1], b[i1]); } reduce_and_write(lid.x, block, acc); }";
 
 // wgsl/compute/axpy-f32.wgsl
-var axpy_f32_default = "@group(0) @binding(0) var<storage, read> x: array<f32>; @group(0) @binding(1) var<storage, read> y: array<f32>; @group(0) @binding(2) var<storage, read_write> out: array<f32>; @group(0) @binding(3) var<storage, read> params: array<u32>; @compute @workgroup_size(256) fn main(@builtin(global_invocation_id) id: vec3<u32>) { if (id.x < arrayLength(&out)) { out[id.x] = bitcast<f32>(params[0]) * x[id.x] + y[id.x]; } }";
+var axpy_f32_default = "@group(0) @binding(0) var<storage, read> x: array<f32>; @group(0) @binding(1) var<storage, read> y: array<f32>; @group(0) @binding(2) var<storage, read_write> out: array<f32>; @group(0) @binding(3) var<storage, read> params: array<u32>; fn invocation_index(wid: vec3<u32>, nwg: vec3<u32>, lid: u32) -> u32 { return (wid.y * nwg.x + wid.x) * 256u + lid; } @compute @workgroup_size(256) fn main( @builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>, @builtin(local_invocation_index) lid: u32, ) { let i = invocation_index(wid, nwg, lid); if (i < arrayLength(&out)) { out[i] = bitcast<f32>(params[0]) * x[i] + y[i]; } }";
 
 // wgsl/compute/axpy-u32.wgsl
-var axpy_u32_default = "@group(0) @binding(0) var<storage, read> x: array<u32>; @group(0) @binding(1) var<storage, read> y: array<u32>; @group(0) @binding(2) var<storage, read_write> out: array<u32>; @group(0) @binding(3) var<storage, read> params: array<u32>; @compute @workgroup_size(256) fn main(@builtin(global_invocation_id) id: vec3<u32>) { if (id.x < arrayLength(&out)) { out[id.x] = params[0] * x[id.x] + y[id.x]; } }";
+var axpy_u32_default = "@group(0) @binding(0) var<storage, read> x: array<u32>; @group(0) @binding(1) var<storage, read> y: array<u32>; @group(0) @binding(2) var<storage, read_write> out: array<u32>; @group(0) @binding(3) var<storage, read> params: array<u32>; fn invocation_index(wid: vec3<u32>, nwg: vec3<u32>, lid: u32) -> u32 { return (wid.y * nwg.x + wid.x) * 256u + lid; } @compute @workgroup_size(256) fn main( @builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>, @builtin(local_invocation_index) lid: u32, ) { let i = invocation_index(wid, nwg, lid); if (i < arrayLength(&out)) { out[i] = params[0] * x[i] + y[i]; } }";
 
 // wgsl/compute/axpy-c64.wgsl
-var axpy_c64_default = "@group(0) @binding(0) var<storage, read> x: array<vec2<f32>>; @group(0) @binding(1) var<storage, read> y: array<vec2<f32>>; @group(0) @binding(2) var<storage, read_write> out: array<vec2<f32>>; @group(0) @binding(3) var<storage, read> params: array<u32>; fn cmul(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> { return vec2<f32>(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x); } @compute @workgroup_size(256) fn main(@builtin(global_invocation_id) id: vec3<u32>) { if (id.x < arrayLength(&out)) { let alpha = vec2<f32>(bitcast<f32>(params[0]), bitcast<f32>(params[1])); out[id.x] = cmul(alpha, x[id.x]) + y[id.x]; } }";
+var axpy_c64_default = "@group(0) @binding(0) var<storage, read> x: array<vec2<f32>>; @group(0) @binding(1) var<storage, read> y: array<vec2<f32>>; @group(0) @binding(2) var<storage, read_write> out: array<vec2<f32>>; @group(0) @binding(3) var<storage, read> params: array<u32>; fn cmul(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> { return vec2<f32>(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x); } fn invocation_index(wid: vec3<u32>, nwg: vec3<u32>, lid: u32) -> u32 { return (wid.y * nwg.x + wid.x) * 256u + lid; } @compute @workgroup_size(256) fn main( @builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>, @builtin(local_invocation_index) lid: u32, ) { let i = invocation_index(wid, nwg, lid); if (i < arrayLength(&out)) { let alpha = vec2<f32>(bitcast<f32>(params[0]), bitcast<f32>(params[1])); out[i] = cmul(alpha, x[i]) + y[i]; } }";
 
-// wgsl/compute/gemm-f32.wgsl
-var gemm_f32_default = "const TILE: u32 = 16u; @group(0) @binding(0) var<storage, read> a: array<f32>; @group(0) @binding(1) var<storage, read> b: array<f32>; @group(0) @binding(2) var<storage, read_write> c: array<f32>; @group(0) @binding(3) var<storage, read> params: array<u32>; var<workgroup> tile_a: array<f32, 256>; var<workgroup> tile_b: array<f32, 256>; @compute @workgroup_size(16, 16, 1) fn main(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>) { let m = params[0]; let n = params[1]; let k = params[2]; let row = wg.y * TILE + lid.y; let col = wg.x * TILE + lid.x; let local = lid.y * TILE + lid.x; var acc = 0.0; for (var base = 0u; base < k; base = base + TILE) { let ak = base + lid.x; let bk = base + lid.y; tile_a[local] = select(0.0, a[row * k + ak], row < m && ak < k); tile_b[local] = select(0.0, b[bk * n + col], bk < k && col < n); workgroupBarrier(); for (var t = 0u; t < TILE; t = t + 1u) { acc = acc + tile_a[lid.y * TILE + t] * tile_b[t * TILE + lid.x]; } workgroupBarrier(); } if (row < m && col < n) { let alpha = bitcast<f32>(params[3]); let beta = bitcast<f32>(params[4]); let old = select(0.0, c[row * n + col], beta != 0.0); c[row * n + col] = alpha * acc + beta * old; } }";
+// wgsl/compute/matmul-f32.wgsl
+var matmul_f32_default = "const TILE: u32 = 16u; @group(0) @binding(0) var<storage, read> a: array<f32>; @group(0) @binding(1) var<storage, read> b: array<f32>; @group(0) @binding(2) var<storage, read_write> c: array<f32>; @group(0) @binding(3) var<storage, read> params: array<u32>; var<workgroup> tile_a: array<f32, 256>; var<workgroup> tile_b: array<f32, 256>; @compute @workgroup_size(16, 16, 1) fn main(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>) { let m = params[0]; let n = params[1]; let k = params[2]; let row = wg.y * TILE + lid.y; let col = wg.x * TILE + lid.x; let local = lid.y * TILE + lid.x; let a_row = i32(params[8]) + i32(row) * bitcast<i32>(params[9]); let a_cs = bitcast<i32>(params[10]); let b_col = i32(params[11]) + i32(col) * bitcast<i32>(params[13]); let b_rs = bitcast<i32>(params[12]); var acc = 0.0; for (var base = 0u; base < k; base = base + TILE) { let ak = base + lid.x; let bk = base + lid.y; var va = 0.0; var vb = 0.0; if (row < m && ak < k) { va = a[u32(a_row + i32(ak) * a_cs)]; } if (bk < k && col < n) { vb = b[u32(b_col + i32(bk) * b_rs)]; } tile_a[local] = va; tile_b[local] = vb; workgroupBarrier(); for (var t = 0u; t < TILE; t = t + 1u) { acc = acc + tile_a[lid.y * TILE + t] * tile_b[t * TILE + lid.x]; } workgroupBarrier(); } if (row < m && col < n) { let ci = u32(i32(params[14]) + i32(row) * bitcast<i32>(params[15]) + i32(col) * bitcast<i32>(params[16])); let alpha = bitcast<f32>(params[3]); let beta = bitcast<f32>(params[4]); let old = select(0.0, c[ci], beta != 0.0); c[ci] = alpha * acc + beta * old; } }";
 
-// wgsl/compute/gemm-u32.wgsl
-var gemm_u32_default = "const TILE: u32 = 16u; @group(0) @binding(0) var<storage, read> a: array<u32>; @group(0) @binding(1) var<storage, read> b: array<u32>; @group(0) @binding(2) var<storage, read_write> c: array<u32>; @group(0) @binding(3) var<storage, read> params: array<u32>; var<workgroup> tile_a: array<u32, 256>; var<workgroup> tile_b: array<u32, 256>; @compute @workgroup_size(16, 16, 1) fn main(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>) { let m = params[0]; let n = params[1]; let k = params[2]; let row = wg.y * TILE + lid.y; let col = wg.x * TILE + lid.x; let local = lid.y * TILE + lid.x; var acc = 0u; for (var base = 0u; base < k; base = base + TILE) { let ak = base + lid.x; let bk = base + lid.y; tile_a[local] = select(0u, a[row * k + ak], row < m && ak < k); tile_b[local] = select(0u, b[bk * n + col], bk < k && col < n); workgroupBarrier(); for (var t = 0u; t < TILE; t = t + 1u) { acc = acc + tile_a[lid.y * TILE + t] * tile_b[t * TILE + lid.x]; } workgroupBarrier(); } if (row < m && col < n) { let beta = params[4]; let old = select(0u, c[row * n + col], beta != 0u); c[row * n + col] = params[3] * acc + beta * old; } }";
+// wgsl/compute/matmul-u32.wgsl
+var matmul_u32_default = "const TILE: u32 = 16u; @group(0) @binding(0) var<storage, read> a: array<u32>; @group(0) @binding(1) var<storage, read> b: array<u32>; @group(0) @binding(2) var<storage, read_write> c: array<u32>; @group(0) @binding(3) var<storage, read> params: array<u32>; var<workgroup> tile_a: array<u32, 256>; var<workgroup> tile_b: array<u32, 256>; @compute @workgroup_size(16, 16, 1) fn main(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>) { let m = params[0]; let n = params[1]; let k = params[2]; let row = wg.y * TILE + lid.y; let col = wg.x * TILE + lid.x; let local = lid.y * TILE + lid.x; let a_row = i32(params[8]) + i32(row) * bitcast<i32>(params[9]); let a_cs = bitcast<i32>(params[10]); let b_col = i32(params[11]) + i32(col) * bitcast<i32>(params[13]); let b_rs = bitcast<i32>(params[12]); var acc = 0u; for (var base = 0u; base < k; base = base + TILE) { let ak = base + lid.x; let bk = base + lid.y; var va = 0u; var vb = 0u; if (row < m && ak < k) { va = a[u32(a_row + i32(ak) * a_cs)]; } if (bk < k && col < n) { vb = b[u32(b_col + i32(bk) * b_rs)]; } tile_a[local] = va; tile_b[local] = vb; workgroupBarrier(); for (var t = 0u; t < TILE; t = t + 1u) { acc = acc + tile_a[lid.y * TILE + t] * tile_b[t * TILE + lid.x]; } workgroupBarrier(); } if (row < m && col < n) { let ci = u32(i32(params[14]) + i32(row) * bitcast<i32>(params[15]) + i32(col) * bitcast<i32>(params[16])); let beta = params[4]; let old = select(0u, c[ci], beta != 0u); c[ci] = params[3] * acc + beta * old; } }";
 
-// wgsl/compute/gemm-c64.wgsl
-var gemm_c64_default = "const TILE: u32 = 16u; @group(0) @binding(0) var<storage, read> a: array<vec2<f32>>; @group(0) @binding(1) var<storage, read> b: array<vec2<f32>>; @group(0) @binding(2) var<storage, read_write> c: array<vec2<f32>>; @group(0) @binding(3) var<storage, read> params: array<u32>; var<workgroup> tile_a: array<vec2<f32>, 256>; var<workgroup> tile_b: array<vec2<f32>, 256>; fn cmul(x: vec2<f32>, y: vec2<f32>) -> vec2<f32> { return vec2<f32>(x.x * y.x - x.y * y.y, x.x * y.y + x.y * y.x); } @compute @workgroup_size(16, 16, 1) fn main(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>) { let m = params[0]; let n = params[1]; let k = params[2]; let row = wg.y * TILE + lid.y; let col = wg.x * TILE + lid.x; let local = lid.y * TILE + lid.x; var acc = vec2<f32>(0.0); for (var base = 0u; base < k; base = base + TILE) { let ak = base + lid.x; let bk = base + lid.y; tile_a[local] = select(vec2<f32>(0.0), a[row * k + ak], row < m && ak < k); tile_b[local] = select(vec2<f32>(0.0), b[bk * n + col], bk < k && col < n); workgroupBarrier(); for (var t = 0u; t < TILE; t = t + 1u) { acc = acc + cmul(tile_a[lid.y * TILE + t], tile_b[t * TILE + lid.x]); } workgroupBarrier(); } if (row < m && col < n) { let alpha = vec2<f32>(bitcast<f32>(params[3]), bitcast<f32>(params[4])); let beta = vec2<f32>(bitcast<f32>(params[5]), bitcast<f32>(params[6])); var old = vec2<f32>(0.0); if (beta.x != 0.0 || beta.y != 0.0) { old = c[row * n + col]; } c[row * n + col] = cmul(alpha, acc) + cmul(beta, old); } }";
+// wgsl/compute/matmul-c64.wgsl
+var matmul_c64_default = "const TILE: u32 = 16u; @group(0) @binding(0) var<storage, read> a: array<vec2<f32>>; @group(0) @binding(1) var<storage, read> b: array<vec2<f32>>; @group(0) @binding(2) var<storage, read_write> c: array<vec2<f32>>; @group(0) @binding(3) var<storage, read> params: array<u32>; var<workgroup> tile_a: array<vec2<f32>, 256>; var<workgroup> tile_b: array<vec2<f32>, 256>; fn cmul(x: vec2<f32>, y: vec2<f32>) -> vec2<f32> { return vec2<f32>(x.x * y.x - x.y * y.y, x.x * y.y + x.y * y.x); } @compute @workgroup_size(16, 16, 1) fn main(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>) { let m = params[0]; let n = params[1]; let k = params[2]; let row = wg.y * TILE + lid.y; let col = wg.x * TILE + lid.x; let local = lid.y * TILE + lid.x; let a_row = i32(params[8]) + i32(row) * bitcast<i32>(params[9]); let a_cs = bitcast<i32>(params[10]); let b_col = i32(params[11]) + i32(col) * bitcast<i32>(params[13]); let b_rs = bitcast<i32>(params[12]); var acc = vec2<f32>(0.0); for (var base = 0u; base < k; base = base + TILE) { let ak = base + lid.x; let bk = base + lid.y; var va = vec2<f32>(0.0); var vb = vec2<f32>(0.0); if (row < m && ak < k) { va = a[u32(a_row + i32(ak) * a_cs)]; } if (bk < k && col < n) { vb = b[u32(b_col + i32(bk) * b_rs)]; } tile_a[local] = va; tile_b[local] = vb; workgroupBarrier(); for (var t = 0u; t < TILE; t = t + 1u) { acc = acc + cmul(tile_a[lid.y * TILE + t], tile_b[t * TILE + lid.x]); } workgroupBarrier(); } if (row < m && col < n) { let ci = u32(i32(params[14]) + i32(row) * bitcast<i32>(params[15]) + i32(col) * bitcast<i32>(params[16])); let alpha = vec2<f32>(bitcast<f32>(params[3]), bitcast<f32>(params[4])); let beta = vec2<f32>(bitcast<f32>(params[5]), bitcast<f32>(params[6])); var old = vec2<f32>(0.0); if (beta.x != 0.0 || beta.y != 0.0) { old = c[ci]; } c[ci] = cmul(alpha, acc) + cmul(beta, old); } }";
+
+// wgsl/compute/elementwise-strided.wgsl
+var elementwise_strided_default = "override OPERATION: u32 = 0u; override KIND: u32 = 0u; @group(0) @binding(0) var<storage, read> a: array<u32>; @group(0) @binding(1) var<storage, read> b: array<u32>; @group(0) @binding(2) var<storage, read_write> out: array<u32>; @group(0) @binding(3) var<storage, read> params: array<u32>; const P_COUNT: u32 = 0u; const P_NDIM: u32 = 1u; const P_A_OFFSET: u32 = 2u; const P_B_OFFSET: u32 = 3u; const P_A_PAIR: u32 = 4u; const P_B_PAIR: u32 = 5u; const P_ALPHA_RE: u32 = 6u; const P_ALPHA_IM: u32 = 7u; const P_SHAPE: u32 = 8u; const P_A_STRIDE: u32 = 16u; const P_B_STRIDE: u32 = 24u; fn invocation_index(wid: vec3<u32>, nwg: vec3<u32>, lid: u32) -> u32 { return (wid.y * nwg.x + wid.x) * 256u + lid; } fn cmul(x: vec2<f32>, y: vec2<f32>) -> vec2<f32> { return vec2<f32>(x.x * y.x - x.y * y.y, x.x * y.y + x.y * y.x); } fn apply_f32(x: f32, y: f32) -> f32 { if (OPERATION == 0u) { return x + y; } if (OPERATION == 1u) { return x - y; } if (OPERATION == 2u) { return x * y; } return bitcast<f32>(params[P_ALPHA_RE]) * x + y; } fn apply_u32(x: u32, y: u32) -> u32 { if (OPERATION == 0u) { return x + y; } if (OPERATION == 1u) { return x - y; } if (OPERATION == 2u) { return x * y; } return params[P_ALPHA_RE] * x + y; } fn apply_c64(x: vec2<f32>, y: vec2<f32>) -> vec2<f32> { if (OPERATION == 0u) { return x + y; } if (OPERATION == 1u) { return x - y; } if (OPERATION == 2u) { return cmul(x, y); } return cmul( vec2<f32>(bitcast<f32>(params[P_ALPHA_RE]), bitcast<f32>(params[P_ALPHA_IM])), x ) + y; } @compute @workgroup_size(256) fn main( @builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>, @builtin(local_invocation_index) lid: u32, ) { let i = invocation_index(wid, nwg, lid); if (i >= params[P_COUNT]) { return; } let ndim = params[P_NDIM]; var addr_a = params[P_A_OFFSET]; var addr_b = params[P_B_OFFSET]; var rem = i; for (var k = 0u; k < ndim; k = k + 1u) { let d = ndim - 1u - k; let n = params[P_SHAPE + d]; let c = rem % n; rem = rem / n; addr_a = addr_a + c * params[P_A_STRIDE + d]; addr_b = addr_b + c * params[P_B_STRIDE + d]; } if (KIND == 2u) { let x = vec2<f32>( bitcast<f32>(a[addr_a >> 2u]), bitcast<f32>(a[(addr_a + params[P_A_PAIR]) >> 2u]) ); let y = vec2<f32>( bitcast<f32>(b[addr_b >> 2u]), bitcast<f32>(b[(addr_b + params[P_B_PAIR]) >> 2u]) ); let r = apply_c64(x, y); out[2u * i] = bitcast<u32>(r.x); out[2u * i + 1u] = bitcast<u32>(r.y); return; } let x = a[addr_a >> 2u]; let y = b[addr_b >> 2u]; if (KIND == 1u) { out[i] = apply_u32(x, y); return; } out[i] = bitcast<u32>(apply_f32(bitcast<f32>(x), bitcast<f32>(y))); }";
 
 // wgsl/compute/lu-factor-f32.wgsl
-var lu_factor_f32_default = "struct LuBatchedParams { batch_count: u32, n: u32, elems_per_matrix: u32, _pad: u32, } @group(0) @binding(0) var<uniform> params: LuBatchedParams; @group(0) @binding(1) var<storage, read_write> matrices: array<f32>; @group(0) @binding(2) var<storage, read_write> ipiv: array<u32>; var<workgroup> wg_abs: array<f32, 128>; var<workgroup> wg_row: array<u32, 128>; var<workgroup> pivot_row: u32; @compute @workgroup_size(128, 1, 1) fn main(@builtin(workgroup_id) wg_id: vec3<u32>, @builtin(local_invocation_index) lid: u32) { let b = wg_id.x; if (b >= params.batch_count) { return; } let n = params.n; let stride = params.elems_per_matrix; let base = b * stride; let base_ipiv = b * n; for (var kk = 0u; kk < n; kk = kk + 1u) { var pv = -1.0; var pr = kk; var ii = kk + lid; while (ii < n) { let aik = matrices[base + ii * n + kk]; let av = abs(aik); if (av > pv || (av == pv && ii < pr)) { pv = av; pr = ii; } ii = ii + 128u; } wg_abs[lid] = pv; wg_row[lid] = pr; workgroupBarrier(); var s = 64u; while (s > 0u) { if (lid < s) { let i1 = lid + s; if (i1 < 128u) { let av0 = wg_abs[lid]; let av1 = wg_abs[i1]; let r0 = wg_row[lid]; let r1 = wg_row[i1]; if (av1 > av0 || (av1 == av0 && r1 < r0)) { wg_abs[lid] = av1; wg_row[lid] = r1; } } } workgroupBarrier(); s = s >> 1u; } if (lid == 0u) { pivot_row = wg_row[0]; ipiv[base_ipiv + kk] = pivot_row; } workgroupBarrier(); let piv = pivot_row; var jj = lid; while (jj < n) { let ia = base + kk * n + jj; let ib = base + piv * n + jj; let va = matrices[ia]; let vb = matrices[ib]; matrices[ia] = vb; matrices[ib] = va; jj = jj + 128u; } workgroupBarrier(); let p = matrices[base + kk * n + kk]; let col_len = n - kk - 1u; var t = lid; while (t < col_len) { let i = kk + 1u + t; let ik = base + i * n + kk; matrices[ik] = matrices[ik] / p; t = t + 128u; } workgroupBarrier(); let dim = n - kk - 1u; let total = dim * dim; t = lid; while (t < total) { let ii = t / dim; let jj2 = t % dim; let i = kk + 1u + ii; let j = kk + 1u + jj2; let lik = matrices[base + i * n + kk]; let ukj = matrices[base + kk * n + j]; let ij = base + i * n + j; matrices[ij] = matrices[ij] - lik * ukj; t = t + 128u; } workgroupBarrier(); } }";
+var lu_factor_f32_default = "struct LuBatchedParams { batch_count: u32, n: u32, elems_per_matrix: u32, _pad: u32, } @group(0) @binding(0) var<uniform> params: LuBatchedParams; @group(0) @binding(1) var<storage, read_write> matrices: array<f32>; @group(0) @binding(2) var<storage, read_write> ipiv: array<u32>; var<workgroup> wg_abs: array<f32, 128>; var<workgroup> wg_row: array<u32, 128>; var<workgroup> pivot_row: u32; fn workgroup_index(wid: vec3<u32>, nwg: vec3<u32>) -> u32 { return wid.y * nwg.x + wid.x; } @compute @workgroup_size(128, 1, 1) fn main( @builtin(workgroup_id) wg_id: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>, @builtin(local_invocation_index) lid: u32, ) { let b = workgroup_index(wg_id, nwg); if (b >= params.batch_count) { return; } let n = params.n; let stride = params.elems_per_matrix; let base = b * stride; let base_ipiv = b * n; for (var kk = 0u; kk < n; kk = kk + 1u) { var pv = -1.0; var pr = kk; var ii = kk + lid; while (ii < n) { let aik = matrices[base + ii * n + kk]; let av = abs(aik); if (av > pv || (av == pv && ii < pr)) { pv = av; pr = ii; } ii = ii + 128u; } wg_abs[lid] = pv; wg_row[lid] = pr; workgroupBarrier(); var s = 64u; while (s > 0u) { if (lid < s) { let i1 = lid + s; if (i1 < 128u) { let av0 = wg_abs[lid]; let av1 = wg_abs[i1]; let r0 = wg_row[lid]; let r1 = wg_row[i1]; if (av1 > av0 || (av1 == av0 && r1 < r0)) { wg_abs[lid] = av1; wg_row[lid] = r1; } } } workgroupBarrier(); s = s >> 1u; } if (lid == 0u) { pivot_row = wg_row[0]; ipiv[base_ipiv + kk] = pivot_row; } workgroupBarrier(); let piv = pivot_row; var jj = lid; while (jj < n) { let ia = base + kk * n + jj; let ib = base + piv * n + jj; let va = matrices[ia]; let vb = matrices[ib]; matrices[ia] = vb; matrices[ib] = va; jj = jj + 128u; } workgroupBarrier(); let p = matrices[base + kk * n + kk]; let col_len = n - kk - 1u; var t = lid; while (t < col_len) { let i = kk + 1u + t; let ik = base + i * n + kk; matrices[ik] = matrices[ik] / p; t = t + 128u; } workgroupBarrier(); let dim = n - kk - 1u; let total = dim * dim; t = lid; while (t < total) { let ii = t / dim; let jj2 = t % dim; let i = kk + 1u + ii; let j = kk + 1u + jj2; let lik = matrices[base + i * n + kk]; let ukj = matrices[base + kk * n + j]; let ij = base + i * n + j; matrices[ij] = matrices[ij] - lik * ukj; t = t + 128u; } workgroupBarrier(); } }";
 
 // wgsl/compute/lu-factor-lead-f32.wgsl
-var lu_factor_lead_f32_default = "const WG_SIZE: u32 = 128u; struct LuBlockedParams { batch_count: u32, n: u32, elems_per_matrix: u32, kk: u32, pw: u32, _pad0: u32, _pad1: u32, _pad2: u32, } @group(0) @binding(0) var<uniform> params: LuBlockedParams; @group(0) @binding(1) var<storage, read_write> matrices: array<f32>; @group(0) @binding(2) var<storage, read_write> ipiv: array<u32>; var<workgroup> wg_abs: array<f32, WG_SIZE>; var<workgroup> wg_row: array<u32, WG_SIZE>; var<workgroup> pivot_row: u32; @compute @workgroup_size(WG_SIZE, 1, 1) fn main(@builtin(workgroup_id) wg_id: vec3<u32>, @builtin(local_invocation_index) lid: u32) { let b = wg_id.x; if (b >= params.batch_count) { return; } let n = params.n; let base = b * params.elems_per_matrix; let base_ipiv = b * n; let kk = params.kk; let pw = params.pw; for (var j: u32 = 0u; j < pw; j = j + 1u) { let col = kk + j; if (col >= n) { break; } var pv: f32 = -1.0; var pr: u32 = col; var ii = col + lid; while (ii < n) { let aik = matrices[base + ii * n + col]; let av = abs(aik); if (av > pv || (av == pv && ii < pr)) { pv = av; pr = ii; } ii = ii + WG_SIZE; } wg_abs[lid] = pv; wg_row[lid] = pr; workgroupBarrier(); var s: u32 = WG_SIZE >> 1u; while (s > 0u) { if (lid < s) { let i1 = lid + s; let av0 = wg_abs[lid]; let av1 = wg_abs[i1]; let r0 = wg_row[lid]; let r1 = wg_row[i1]; if (av1 > av0 || (av1 == av0 && r1 < r0)) { wg_abs[lid] = av1; wg_row[lid] = r1; } } workgroupBarrier(); s = s >> 1u; } if (lid == 0u) { pivot_row = wg_row[0]; ipiv[base_ipiv + col] = pivot_row; } workgroupBarrier(); let piv = pivot_row; var jj: u32 = lid; while (jj < n) { let ia = base + col * n + jj; let ib = base + piv * n + jj; let va = matrices[ia]; let vb = matrices[ib]; matrices[ia] = vb; matrices[ib] = va; jj = jj + WG_SIZE; } workgroupBarrier(); let pivval = matrices[base + col * n + col]; var t: u32 = col + 1u + lid; while (t < n) { let idx = base + t * n + col; matrices[idx] = matrices[idx] / pivval; t = t + WG_SIZE; } workgroupBarrier(); let endc = min(n, kk + pw); let inner_cols = endc - (col + 1u); if (inner_cols > 0u) { let inner_rows = n - (col + 1u); let total = inner_rows * inner_cols; var u: u32 = lid; while (u < total) { let row_t = u / inner_cols; let col_t = u % inner_cols; let i = col + 1u + row_t; let c = col + 1u + col_t; let lik = matrices[base + i * n + col]; let ucj = matrices[base + col * n + c]; let idx = base + i * n + c; matrices[idx] = matrices[idx] - lik * ucj; u = u + WG_SIZE; } workgroupBarrier(); } } }";
+var lu_factor_lead_f32_default = "const WG_SIZE: u32 = 128u; struct LuBlockedParams { batch_count: u32, n: u32, elems_per_matrix: u32, kk: u32, pw: u32, _pad0: u32, _pad1: u32, _pad2: u32, } @group(0) @binding(0) var<uniform> params: LuBlockedParams; @group(0) @binding(1) var<storage, read_write> matrices: array<f32>; @group(0) @binding(2) var<storage, read_write> ipiv: array<u32>; var<workgroup> wg_abs: array<f32, WG_SIZE>; var<workgroup> wg_row: array<u32, WG_SIZE>; var<workgroup> pivot_row: u32; fn workgroup_index(wid: vec3<u32>, nwg: vec3<u32>) -> u32 { return wid.y * nwg.x + wid.x; } @compute @workgroup_size(WG_SIZE, 1, 1) fn main( @builtin(workgroup_id) wg_id: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>, @builtin(local_invocation_index) lid: u32, ) { let b = workgroup_index(wg_id, nwg); if (b >= params.batch_count) { return; } let n = params.n; let base = b * params.elems_per_matrix; let base_ipiv = b * n; let kk = params.kk; let pw = params.pw; for (var j: u32 = 0u; j < pw; j = j + 1u) { let col = kk + j; if (col >= n) { break; } var pv: f32 = -1.0; var pr: u32 = col; var ii = col + lid; while (ii < n) { let aik = matrices[base + ii * n + col]; let av = abs(aik); if (av > pv || (av == pv && ii < pr)) { pv = av; pr = ii; } ii = ii + WG_SIZE; } wg_abs[lid] = pv; wg_row[lid] = pr; workgroupBarrier(); var s: u32 = WG_SIZE >> 1u; while (s > 0u) { if (lid < s) { let i1 = lid + s; let av0 = wg_abs[lid]; let av1 = wg_abs[i1]; let r0 = wg_row[lid]; let r1 = wg_row[i1]; if (av1 > av0 || (av1 == av0 && r1 < r0)) { wg_abs[lid] = av1; wg_row[lid] = r1; } } workgroupBarrier(); s = s >> 1u; } if (lid == 0u) { pivot_row = wg_row[0]; ipiv[base_ipiv + col] = pivot_row; } workgroupBarrier(); let piv = pivot_row; var jj: u32 = lid; while (jj < n) { let ia = base + col * n + jj; let ib = base + piv * n + jj; let va = matrices[ia]; let vb = matrices[ib]; matrices[ia] = vb; matrices[ib] = va; jj = jj + WG_SIZE; } workgroupBarrier(); let pivval = matrices[base + col * n + col]; var t: u32 = col + 1u + lid; while (t < n) { let idx = base + t * n + col; matrices[idx] = matrices[idx] / pivval; t = t + WG_SIZE; } workgroupBarrier(); let endc = min(n, kk + pw); let inner_cols = endc - (col + 1u); if (inner_cols > 0u) { let inner_rows = n - (col + 1u); let total = inner_rows * inner_cols; var u: u32 = lid; while (u < total) { let row_t = u / inner_cols; let col_t = u % inner_cols; let i = col + 1u + row_t; let c = col + 1u + col_t; let lik = matrices[base + i * n + col]; let ucj = matrices[base + col * n + c]; let idx = base + i * n + c; matrices[idx] = matrices[idx] - lik * ucj; u = u + WG_SIZE; } workgroupBarrier(); } } }";
 
 // wgsl/compute/lu-factor-upper-f32.wgsl
-var lu_factor_upper_f32_default = "const MAX_PANEL_B: u32 = 16u; struct LuBlockedParams { batch_count: u32, n: u32, elems_per_matrix: u32, kk: u32, pw: u32, _pad0: u32, _pad1: u32, _pad2: u32, } @group(0) @binding(0) var<uniform> params: LuBlockedParams; @group(0) @binding(1) var<storage, read_write> matrices: array<f32>; @compute @workgroup_size(256, 1, 1) fn main(@builtin(global_invocation_id) gid: vec3<u32>) { let n = params.n; let kk = params.kk; let pw = params.pw; let trail_n = n - (kk + pw); if (trail_n == 0u || pw == 0u) { return; } let idx = gid.x; let b = idx / trail_n; if (b >= params.batch_count) { return; } let j = idx - b * trail_n; let col = (kk + pw) + j; let base = b * params.elems_per_matrix; var u_col: array<f32, MAX_PANEL_B>; for (var i: u32 = 0u; i < pw; i = i + 1u) { let row = kk + i; var sum_v = matrices[base + row * n + col]; for (var r: u32 = 0u; r < i; r = r + 1u) { let l_val = matrices[base + row * n + (kk + r)]; sum_v = sum_v - l_val * u_col[r]; } u_col[i] = sum_v; matrices[base + row * n + col] = sum_v; } }";
+var lu_factor_upper_f32_default = "const MAX_PANEL_B: u32 = 16u; struct LuBlockedParams { batch_count: u32, n: u32, elems_per_matrix: u32, kk: u32, pw: u32, _pad0: u32, _pad1: u32, _pad2: u32, } @group(0) @binding(0) var<uniform> params: LuBlockedParams; @group(0) @binding(1) var<storage, read_write> matrices: array<f32>; fn invocation_index(wid: vec3<u32>, nwg: vec3<u32>, lid: u32) -> u32 { return (wid.y * nwg.x + wid.x) * 256u + lid; } @compute @workgroup_size(256, 1, 1) fn main( @builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>, @builtin(local_invocation_index) lid: u32, ) { let n = params.n; let kk = params.kk; let pw = params.pw; let trail_n = n - (kk + pw); if (trail_n == 0u || pw == 0u) { return; } let idx = invocation_index(wid, nwg, lid); let b = idx / trail_n; if (b >= params.batch_count) { return; } let j = idx - b * trail_n; let col = (kk + pw) + j; let base = b * params.elems_per_matrix; var u_col: array<f32, MAX_PANEL_B>; for (var i: u32 = 0u; i < pw; i = i + 1u) { let row = kk + i; var sum_v = matrices[base + row * n + col]; for (var r: u32 = 0u; r < i; r = r + 1u) { let l_val = matrices[base + row * n + (kk + r)]; sum_v = sum_v - l_val * u_col[r]; } u_col[i] = sum_v; matrices[base + row * n + col] = sum_v; } }";
 
 // wgsl/compute/lu-factor-trailing-f32.wgsl
-var lu_factor_trailing_f32_default = "const TILE_M: u32 = 16u; const TILE_N: u32 = 8u; struct LuBlockedParams { batch_count: u32, n: u32, elems_per_matrix: u32, kk: u32, pw: u32, _pad0: u32, _pad1: u32, _pad2: u32, } @group(0) @binding(0) var<uniform> params: LuBlockedParams; @group(0) @binding(1) var<storage, read_write> matrices: array<f32>; var<workgroup> l_tile: array<f32, TILE_M>; var<workgroup> u_tile: array<f32, TILE_N>; @compute @workgroup_size(TILE_M, TILE_N, 1) fn main( @builtin(workgroup_id) wg_id: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>, @builtin(local_invocation_index) lid_idx: u32, ) { let b = wg_id.z; if (b >= params.batch_count) { return; } let n = params.n; let kk = params.kk; let pw = params.pw; let base = b * params.elems_per_matrix; let m_dim = n - (kk + pw); let n_dim = n - (kk + pw); if (m_dim == 0u || n_dim == 0u || pw == 0u) { return; } let global_i = wg_id.y * TILE_M + lid.x; let global_j = wg_id.x * TILE_N + lid.y; let valid = (global_i < m_dim) && (global_j < n_dim); var acc = 0.0; for (var k: u32 = 0u; k < pw; k = k + 1u) { if (lid_idx < TILE_M) { let i_g = wg_id.y * TILE_M + lid_idx; if (i_g < m_dim) { let row = (kk + pw) + i_g; l_tile[lid_idx] = matrices[base + row * n + (kk + k)]; } else { l_tile[lid_idx] = 0.0; } } else if (lid_idx < TILE_M + TILE_N) { let j_local = lid_idx - TILE_M; let j_g = wg_id.x * TILE_N + j_local; if (j_g < n_dim) { let col = (kk + pw) + j_g; u_tile[j_local] = matrices[base + (kk + k) * n + col]; } else { u_tile[j_local] = 0.0; } } workgroupBarrier(); acc = acc + l_tile[lid.x] * u_tile[lid.y]; workgroupBarrier(); } if (valid) { let row = (kk + pw) + global_i; let col = (kk + pw) + global_j; let idx = base + row * n + col; matrices[idx] = matrices[idx] - acc; } }";
+var lu_factor_trailing_f32_default = "const TILE_M: u32 = 16u; const TILE_N: u32 = 8u; struct LuBlockedParams { batch_count: u32, n: u32, elems_per_matrix: u32, kk: u32, pw: u32, _pad0: u32, _pad1: u32, _pad2: u32, } @group(0) @binding(0) var<uniform> params: LuBlockedParams; @group(0) @binding(1) var<storage, read_write> matrices: array<f32>; var<workgroup> l_tile: array<f32, TILE_M>; var<workgroup> u_tile: array<f32, TILE_N>; fn workgroup_index(wid: vec3<u32>, nwg: vec3<u32>) -> u32 { return wid.y * nwg.x + wid.x; } @compute @workgroup_size(TILE_M, TILE_N, 1) fn main( @builtin(workgroup_id) wg_id: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>, @builtin(local_invocation_index) lid_idx: u32, ) { let n = params.n; let kk = params.kk; let pw = params.pw; let m_dim = n - (kk + pw); let n_dim = n - (kk + pw); if (m_dim == 0u || n_dim == 0u || pw == 0u) { return; } let tiles_n = (n_dim + TILE_N - 1u) / TILE_N; let tiles_m = (m_dim + TILE_M - 1u) / TILE_M; let linear = workgroup_index(wg_id, nwg); let tile_n = linear % tiles_n; let rest = linear / tiles_n; let tile_m = rest % tiles_m; let b = rest / tiles_m; if (b >= params.batch_count) { return; } let base = b * params.elems_per_matrix; let global_i = tile_m * TILE_M + lid.x; let global_j = tile_n * TILE_N + lid.y; let valid = (global_i < m_dim) && (global_j < n_dim); var acc = 0.0; for (var k: u32 = 0u; k < pw; k = k + 1u) { if (lid_idx < TILE_M) { let i_g = tile_m * TILE_M + lid_idx; if (i_g < m_dim) { let row = (kk + pw) + i_g; l_tile[lid_idx] = matrices[base + row * n + (kk + k)]; } else { l_tile[lid_idx] = 0.0; } } else if (lid_idx < TILE_M + TILE_N) { let j_local = lid_idx - TILE_M; let j_g = tile_n * TILE_N + j_local; if (j_g < n_dim) { let col = (kk + pw) + j_g; u_tile[j_local] = matrices[base + (kk + k) * n + col]; } else { u_tile[j_local] = 0.0; } } workgroupBarrier(); acc = acc + l_tile[lid.x] * u_tile[lid.y]; workgroupBarrier(); } if (valid) { let row = (kk + pw) + global_i; let col = (kk + pw) + global_j; let idx = base + row * n + col; matrices[idx] = matrices[idx] - acc; } }";
 
 // wgsl/compute/lu-factor-c64.wgsl
-var lu_factor_c64_default = "struct LuBatchedParams { batch_count: u32, n: u32, elems_per_matrix: u32, _pad: u32, } @group(0) @binding(0) var<uniform> params: LuBatchedParams; @group(0) @binding(1) var<storage, read_write> matrices: array<vec2<f32>>; @group(0) @binding(2) var<storage, read_write> ipiv: array<u32>; var<workgroup> wg_abs: array<f32, 128>; var<workgroup> wg_row: array<u32, 128>; var<workgroup> pivot_row: u32; fn cx_mul(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> { return vec2<f32>(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x); } fn cx_div(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> { let d = b.x * b.x + b.y * b.y; return vec2<f32>((a.x * b.x + a.y * b.y) / d, (a.y * b.x - a.x * b.y) / d); } fn cx_magsq(z: vec2<f32>) -> f32 { return z.x * z.x + z.y * z.y; } @compute @workgroup_size(128, 1, 1) fn main(@builtin(workgroup_id) wg_id: vec3<u32>, @builtin(local_invocation_index) lid: u32) { let b = wg_id.x; if (b >= params.batch_count) { return; } let n = params.n; let stride = params.elems_per_matrix; let base = b * stride; let base_ipiv = b * n; for (var kk = 0u; kk < n; kk = kk + 1u) { var pv = -1.0; var pr = kk; var ii = kk + lid; while (ii < n) { let aik = matrices[base + ii * n + kk]; let ms = cx_magsq(aik); if (ms > pv || (ms == pv && ii < pr)) { pv = ms; pr = ii; } ii = ii + 128u; } wg_abs[lid] = pv; wg_row[lid] = pr; workgroupBarrier(); var s = 64u; while (s > 0u) { if (lid < s) { let i1 = lid + s; if (i1 < 128u) { let av0 = wg_abs[lid]; let av1 = wg_abs[i1]; let r0 = wg_row[lid]; let r1 = wg_row[i1]; if (av1 > av0 || (av1 == av0 && r1 < r0)) { wg_abs[lid] = av1; wg_row[lid] = r1; } } } workgroupBarrier(); s = s >> 1u; } if (lid == 0u) { pivot_row = wg_row[0]; ipiv[base_ipiv + kk] = pivot_row; } workgroupBarrier(); let piv = pivot_row; var jj = lid; while (jj < n) { let ia = base + kk * n + jj; let ib = base + piv * n + jj; let va = matrices[ia]; let vb = matrices[ib]; matrices[ia] = vb; matrices[ib] = va; jj = jj + 128u; } workgroupBarrier(); let p = matrices[base + kk * n + kk]; let col_len = n - kk - 1u; var t = lid; while (t < col_len) { let i = kk + 1u + t; let ik = base + i * n + kk; matrices[ik] = cx_div(matrices[ik], p); t = t + 128u; } workgroupBarrier(); let dim = n - kk - 1u; let total = dim * dim; t = lid; while (t < total) { let ii2 = t / dim; let jj2 = t % dim; let i = kk + 1u + ii2; let j = kk + 1u + jj2; let lik = matrices[base + i * n + kk]; let ukj = matrices[base + kk * n + j]; let ij = base + i * n + j; matrices[ij] = matrices[ij] - cx_mul(lik, ukj); t = t + 128u; } workgroupBarrier(); } }";
+var lu_factor_c64_default = "struct LuBatchedParams { batch_count: u32, n: u32, elems_per_matrix: u32, _pad: u32, } @group(0) @binding(0) var<uniform> params: LuBatchedParams; @group(0) @binding(1) var<storage, read_write> matrices: array<vec2<f32>>; @group(0) @binding(2) var<storage, read_write> ipiv: array<u32>; var<workgroup> wg_abs: array<f32, 128>; var<workgroup> wg_row: array<u32, 128>; var<workgroup> pivot_row: u32; fn cx_mul(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> { return vec2<f32>(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x); } fn cx_div(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> { let d = b.x * b.x + b.y * b.y; return vec2<f32>((a.x * b.x + a.y * b.y) / d, (a.y * b.x - a.x * b.y) / d); } fn cx_magsq(z: vec2<f32>) -> f32 { return z.x * z.x + z.y * z.y; } fn workgroup_index(wid: vec3<u32>, nwg: vec3<u32>) -> u32 { return wid.y * nwg.x + wid.x; } @compute @workgroup_size(128, 1, 1) fn main( @builtin(workgroup_id) wg_id: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>, @builtin(local_invocation_index) lid: u32, ) { let b = workgroup_index(wg_id, nwg); if (b >= params.batch_count) { return; } let n = params.n; let stride = params.elems_per_matrix; let base = b * stride; let base_ipiv = b * n; for (var kk = 0u; kk < n; kk = kk + 1u) { var pv = -1.0; var pr = kk; var ii = kk + lid; while (ii < n) { let aik = matrices[base + ii * n + kk]; let ms = cx_magsq(aik); if (ms > pv || (ms == pv && ii < pr)) { pv = ms; pr = ii; } ii = ii + 128u; } wg_abs[lid] = pv; wg_row[lid] = pr; workgroupBarrier(); var s = 64u; while (s > 0u) { if (lid < s) { let i1 = lid + s; if (i1 < 128u) { let av0 = wg_abs[lid]; let av1 = wg_abs[i1]; let r0 = wg_row[lid]; let r1 = wg_row[i1]; if (av1 > av0 || (av1 == av0 && r1 < r0)) { wg_abs[lid] = av1; wg_row[lid] = r1; } } } workgroupBarrier(); s = s >> 1u; } if (lid == 0u) { pivot_row = wg_row[0]; ipiv[base_ipiv + kk] = pivot_row; } workgroupBarrier(); let piv = pivot_row; var jj = lid; while (jj < n) { let ia = base + kk * n + jj; let ib = base + piv * n + jj; let va = matrices[ia]; let vb = matrices[ib]; matrices[ia] = vb; matrices[ib] = va; jj = jj + 128u; } workgroupBarrier(); let p = matrices[base + kk * n + kk]; let col_len = n - kk - 1u; var t = lid; while (t < col_len) { let i = kk + 1u + t; let ik = base + i * n + kk; matrices[ik] = cx_div(matrices[ik], p); t = t + 128u; } workgroupBarrier(); let dim = n - kk - 1u; let total = dim * dim; t = lid; while (t < total) { let ii2 = t / dim; let jj2 = t % dim; let i = kk + 1u + ii2; let j = kk + 1u + jj2; let lik = matrices[base + i * n + kk]; let ukj = matrices[base + kk * n + j]; let ij = base + i * n + j; matrices[ij] = matrices[ij] - cx_mul(lik, ukj); t = t + 128u; } workgroupBarrier(); } }";
 
 // wgsl/compute/lu-factor-lead-c64.wgsl
-var lu_factor_lead_c64_default = "const WG_SIZE: u32 = 128u; struct LuBlockedParams { batch_count: u32, n: u32, elems_per_matrix: u32, kk: u32, pw: u32, _pad0: u32, _pad1: u32, _pad2: u32, } @group(0) @binding(0) var<uniform> params: LuBlockedParams; @group(0) @binding(1) var<storage, read_write> matrices: array<vec2<f32>>; @group(0) @binding(2) var<storage, read_write> ipiv: array<u32>; var<workgroup> wg_abs: array<f32, WG_SIZE>; var<workgroup> wg_row: array<u32, WG_SIZE>; var<workgroup> pivot_row: u32; fn cx_mul(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> { return vec2<f32>(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x); } fn cx_div(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> { let d = b.x * b.x + b.y * b.y; return vec2<f32>((a.x * b.x + a.y * b.y) / d, (a.y * b.x - a.x * b.y) / d); } fn cx_magsq(z: vec2<f32>) -> f32 { return z.x * z.x + z.y * z.y; } @compute @workgroup_size(WG_SIZE, 1, 1) fn main(@builtin(workgroup_id) wg_id: vec3<u32>, @builtin(local_invocation_index) lid: u32) { let b = wg_id.x; if (b >= params.batch_count) { return; } let n = params.n; let base = b * params.elems_per_matrix; let base_ipiv = b * n; let kk = params.kk; let pw = params.pw; for (var j: u32 = 0u; j < pw; j = j + 1u) { let col = kk + j; if (col >= n) { break; } var pv: f32 = -1.0; var pr: u32 = col; var ii = col + lid; while (ii < n) { let aik = matrices[base + ii * n + col]; let ms = cx_magsq(aik); if (ms > pv || (ms == pv && ii < pr)) { pv = ms; pr = ii; } ii = ii + WG_SIZE; } wg_abs[lid] = pv; wg_row[lid] = pr; workgroupBarrier(); var s: u32 = WG_SIZE >> 1u; while (s > 0u) { if (lid < s) { let i1 = lid + s; let av0 = wg_abs[lid]; let av1 = wg_abs[i1]; let r0 = wg_row[lid]; let r1 = wg_row[i1]; if (av1 > av0 || (av1 == av0 && r1 < r0)) { wg_abs[lid] = av1; wg_row[lid] = r1; } } workgroupBarrier(); s = s >> 1u; } if (lid == 0u) { pivot_row = wg_row[0]; ipiv[base_ipiv + col] = pivot_row; } workgroupBarrier(); let piv = pivot_row; var jj: u32 = lid; while (jj < n) { let ia = base + col * n + jj; let ib = base + piv * n + jj; let va = matrices[ia]; let vb = matrices[ib]; matrices[ia] = vb; matrices[ib] = va; jj = jj + WG_SIZE; } workgroupBarrier(); let pivval = matrices[base + col * n + col]; var t: u32 = col + 1u + lid; while (t < n) { let idx = base + t * n + col; matrices[idx] = cx_div(matrices[idx], pivval); t = t + WG_SIZE; } workgroupBarrier(); let endc = min(n, kk + pw); let inner_cols = endc - (col + 1u); if (inner_cols > 0u) { let inner_rows = n - (col + 1u); let total = inner_rows * inner_cols; var u: u32 = lid; while (u < total) { let row_t = u / inner_cols; let col_t = u % inner_cols; let i = col + 1u + row_t; let c = col + 1u + col_t; let lik = matrices[base + i * n + col]; let ucj = matrices[base + col * n + c]; let idx = base + i * n + c; matrices[idx] = matrices[idx] - cx_mul(lik, ucj); u = u + WG_SIZE; } workgroupBarrier(); } } }";
+var lu_factor_lead_c64_default = "const WG_SIZE: u32 = 128u; struct LuBlockedParams { batch_count: u32, n: u32, elems_per_matrix: u32, kk: u32, pw: u32, _pad0: u32, _pad1: u32, _pad2: u32, } @group(0) @binding(0) var<uniform> params: LuBlockedParams; @group(0) @binding(1) var<storage, read_write> matrices: array<vec2<f32>>; @group(0) @binding(2) var<storage, read_write> ipiv: array<u32>; var<workgroup> wg_abs: array<f32, WG_SIZE>; var<workgroup> wg_row: array<u32, WG_SIZE>; var<workgroup> pivot_row: u32; fn cx_mul(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> { return vec2<f32>(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x); } fn cx_div(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> { let d = b.x * b.x + b.y * b.y; return vec2<f32>((a.x * b.x + a.y * b.y) / d, (a.y * b.x - a.x * b.y) / d); } fn cx_magsq(z: vec2<f32>) -> f32 { return z.x * z.x + z.y * z.y; } fn workgroup_index(wid: vec3<u32>, nwg: vec3<u32>) -> u32 { return wid.y * nwg.x + wid.x; } @compute @workgroup_size(WG_SIZE, 1, 1) fn main( @builtin(workgroup_id) wg_id: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>, @builtin(local_invocation_index) lid: u32, ) { let b = workgroup_index(wg_id, nwg); if (b >= params.batch_count) { return; } let n = params.n; let base = b * params.elems_per_matrix; let base_ipiv = b * n; let kk = params.kk; let pw = params.pw; for (var j: u32 = 0u; j < pw; j = j + 1u) { let col = kk + j; if (col >= n) { break; } var pv: f32 = -1.0; var pr: u32 = col; var ii = col + lid; while (ii < n) { let aik = matrices[base + ii * n + col]; let ms = cx_magsq(aik); if (ms > pv || (ms == pv && ii < pr)) { pv = ms; pr = ii; } ii = ii + WG_SIZE; } wg_abs[lid] = pv; wg_row[lid] = pr; workgroupBarrier(); var s: u32 = WG_SIZE >> 1u; while (s > 0u) { if (lid < s) { let i1 = lid + s; let av0 = wg_abs[lid]; let av1 = wg_abs[i1]; let r0 = wg_row[lid]; let r1 = wg_row[i1]; if (av1 > av0 || (av1 == av0 && r1 < r0)) { wg_abs[lid] = av1; wg_row[lid] = r1; } } workgroupBarrier(); s = s >> 1u; } if (lid == 0u) { pivot_row = wg_row[0]; ipiv[base_ipiv + col] = pivot_row; } workgroupBarrier(); let piv = pivot_row; var jj: u32 = lid; while (jj < n) { let ia = base + col * n + jj; let ib = base + piv * n + jj; let va = matrices[ia]; let vb = matrices[ib]; matrices[ia] = vb; matrices[ib] = va; jj = jj + WG_SIZE; } workgroupBarrier(); let pivval = matrices[base + col * n + col]; var t: u32 = col + 1u + lid; while (t < n) { let idx = base + t * n + col; matrices[idx] = cx_div(matrices[idx], pivval); t = t + WG_SIZE; } workgroupBarrier(); let endc = min(n, kk + pw); let inner_cols = endc - (col + 1u); if (inner_cols > 0u) { let inner_rows = n - (col + 1u); let total = inner_rows * inner_cols; var u: u32 = lid; while (u < total) { let row_t = u / inner_cols; let col_t = u % inner_cols; let i = col + 1u + row_t; let c = col + 1u + col_t; let lik = matrices[base + i * n + col]; let ucj = matrices[base + col * n + c]; let idx = base + i * n + c; matrices[idx] = matrices[idx] - cx_mul(lik, ucj); u = u + WG_SIZE; } workgroupBarrier(); } } }";
 
 // wgsl/compute/lu-factor-upper-c64.wgsl
-var lu_factor_upper_c64_default = "const MAX_PANEL_B: u32 = 16u; struct LuBlockedParams { batch_count: u32, n: u32, elems_per_matrix: u32, kk: u32, pw: u32, _pad0: u32, _pad1: u32, _pad2: u32, } @group(0) @binding(0) var<uniform> params: LuBlockedParams; @group(0) @binding(1) var<storage, read_write> matrices: array<vec2<f32>>; fn cx_mul(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> { return vec2<f32>(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x); } @compute @workgroup_size(256, 1, 1) fn main(@builtin(global_invocation_id) gid: vec3<u32>) { let n = params.n; let kk = params.kk; let pw = params.pw; let trail_n = n - (kk + pw); if (trail_n == 0u || pw == 0u) { return; } let idx = gid.x; let b = idx / trail_n; if (b >= params.batch_count) { return; } let j = idx - b * trail_n; let col = (kk + pw) + j; let base = b * params.elems_per_matrix; var u_col: array<vec2<f32>, MAX_PANEL_B>; for (var i: u32 = 0u; i < pw; i = i + 1u) { let row = kk + i; var sum_v = matrices[base + row * n + col]; for (var r: u32 = 0u; r < i; r = r + 1u) { let l_val = matrices[base + row * n + (kk + r)]; sum_v = sum_v - cx_mul(l_val, u_col[r]); } u_col[i] = sum_v; matrices[base + row * n + col] = sum_v; } }";
+var lu_factor_upper_c64_default = "const MAX_PANEL_B: u32 = 16u; struct LuBlockedParams { batch_count: u32, n: u32, elems_per_matrix: u32, kk: u32, pw: u32, _pad0: u32, _pad1: u32, _pad2: u32, } @group(0) @binding(0) var<uniform> params: LuBlockedParams; @group(0) @binding(1) var<storage, read_write> matrices: array<vec2<f32>>; fn cx_mul(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> { return vec2<f32>(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x); } fn invocation_index(wid: vec3<u32>, nwg: vec3<u32>, lid: u32) -> u32 { return (wid.y * nwg.x + wid.x) * 256u + lid; } @compute @workgroup_size(256, 1, 1) fn main( @builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>, @builtin(local_invocation_index) lid: u32, ) { let n = params.n; let kk = params.kk; let pw = params.pw; let trail_n = n - (kk + pw); if (trail_n == 0u || pw == 0u) { return; } let idx = invocation_index(wid, nwg, lid); let b = idx / trail_n; if (b >= params.batch_count) { return; } let j = idx - b * trail_n; let col = (kk + pw) + j; let base = b * params.elems_per_matrix; var u_col: array<vec2<f32>, MAX_PANEL_B>; for (var i: u32 = 0u; i < pw; i = i + 1u) { let row = kk + i; var sum_v = matrices[base + row * n + col]; for (var r: u32 = 0u; r < i; r = r + 1u) { let l_val = matrices[base + row * n + (kk + r)]; sum_v = sum_v - cx_mul(l_val, u_col[r]); } u_col[i] = sum_v; matrices[base + row * n + col] = sum_v; } }";
 
 // wgsl/compute/lu-factor-trailing-c64.wgsl
-var lu_factor_trailing_c64_default = "const TILE_M: u32 = 16u; const TILE_N: u32 = 8u; struct LuBlockedParams { batch_count: u32, n: u32, elems_per_matrix: u32, kk: u32, pw: u32, _pad0: u32, _pad1: u32, _pad2: u32, } @group(0) @binding(0) var<uniform> params: LuBlockedParams; @group(0) @binding(1) var<storage, read_write> matrices: array<vec2<f32>>; var<workgroup> l_tile: array<vec2<f32>, TILE_M>; var<workgroup> u_tile: array<vec2<f32>, TILE_N>; fn cx_mul(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> { return vec2<f32>(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x); } @compute @workgroup_size(TILE_M, TILE_N, 1) fn main( @builtin(workgroup_id) wg_id: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>, @builtin(local_invocation_index) lid_idx: u32, ) { let b = wg_id.z; if (b >= params.batch_count) { return; } let n = params.n; let kk = params.kk; let pw = params.pw; let base = b * params.elems_per_matrix; let m_dim = n - (kk + pw); let n_dim = n - (kk + pw); if (m_dim == 0u || n_dim == 0u || pw == 0u) { return; } let global_i = wg_id.y * TILE_M + lid.x; let global_j = wg_id.x * TILE_N + lid.y; let valid = (global_i < m_dim) && (global_j < n_dim); var acc = vec2<f32>(0.0, 0.0); for (var k: u32 = 0u; k < pw; k = k + 1u) { if (lid_idx < TILE_M) { let i_g = wg_id.y * TILE_M + lid_idx; if (i_g < m_dim) { let row = (kk + pw) + i_g; l_tile[lid_idx] = matrices[base + row * n + (kk + k)]; } else { l_tile[lid_idx] = vec2<f32>(0.0, 0.0); } } else if (lid_idx < TILE_M + TILE_N) { let j_local = lid_idx - TILE_M; let j_g = wg_id.x * TILE_N + j_local; if (j_g < n_dim) { let col = (kk + pw) + j_g; u_tile[j_local] = matrices[base + (kk + k) * n + col]; } else { u_tile[j_local] = vec2<f32>(0.0, 0.0); } } workgroupBarrier(); acc = acc + cx_mul(l_tile[lid.x], u_tile[lid.y]); workgroupBarrier(); } if (valid) { let row = (kk + pw) + global_i; let col = (kk + pw) + global_j; let idx = base + row * n + col; matrices[idx] = matrices[idx] - acc; } }";
+var lu_factor_trailing_c64_default = "const TILE_M: u32 = 16u; const TILE_N: u32 = 8u; struct LuBlockedParams { batch_count: u32, n: u32, elems_per_matrix: u32, kk: u32, pw: u32, _pad0: u32, _pad1: u32, _pad2: u32, } @group(0) @binding(0) var<uniform> params: LuBlockedParams; @group(0) @binding(1) var<storage, read_write> matrices: array<vec2<f32>>; var<workgroup> l_tile: array<vec2<f32>, TILE_M>; var<workgroup> u_tile: array<vec2<f32>, TILE_N>; fn cx_mul(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> { return vec2<f32>(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x); } fn workgroup_index(wid: vec3<u32>, nwg: vec3<u32>) -> u32 { return wid.y * nwg.x + wid.x; } @compute @workgroup_size(TILE_M, TILE_N, 1) fn main( @builtin(workgroup_id) wg_id: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>, @builtin(local_invocation_index) lid_idx: u32, ) { let n = params.n; let kk = params.kk; let pw = params.pw; let m_dim = n - (kk + pw); let n_dim = n - (kk + pw); if (m_dim == 0u || n_dim == 0u || pw == 0u) { return; } let tiles_n = (n_dim + TILE_N - 1u) / TILE_N; let tiles_m = (m_dim + TILE_M - 1u) / TILE_M; let linear = workgroup_index(wg_id, nwg); let tile_n = linear % tiles_n; let rest = linear / tiles_n; let tile_m = rest % tiles_m; let b = rest / tiles_m; if (b >= params.batch_count) { return; } let base = b * params.elems_per_matrix; let global_i = tile_m * TILE_M + lid.x; let global_j = tile_n * TILE_N + lid.y; let valid = (global_i < m_dim) && (global_j < n_dim); var acc = vec2<f32>(0.0, 0.0); for (var k: u32 = 0u; k < pw; k = k + 1u) { if (lid_idx < TILE_M) { let i_g = tile_m * TILE_M + lid_idx; if (i_g < m_dim) { let row = (kk + pw) + i_g; l_tile[lid_idx] = matrices[base + row * n + (kk + k)]; } else { l_tile[lid_idx] = vec2<f32>(0.0, 0.0); } } else if (lid_idx < TILE_M + TILE_N) { let j_local = lid_idx - TILE_M; let j_g = tile_n * TILE_N + j_local; if (j_g < n_dim) { let col = (kk + pw) + j_g; u_tile[j_local] = matrices[base + (kk + k) * n + col]; } else { u_tile[j_local] = vec2<f32>(0.0, 0.0); } } workgroupBarrier(); acc = acc + cx_mul(l_tile[lid.x], u_tile[lid.y]); workgroupBarrier(); } if (valid) { let row = (kk + pw) + global_i; let col = (kk + pw) + global_j; let idx = base + row * n + col; matrices[idx] = matrices[idx] - acc; } }";
 
 // wgsl/compute/lu-solve-large-f32.wgsl
-var lu_solve_large_f32_default = "struct LuBatchedParams { batch_count: u32, n: u32, elems_per_matrix: u32, _pad: u32, } @group(0) @binding(0) var<uniform> params: LuBatchedParams; @group(0) @binding(1) var<storage, read> lu: array<f32>; @group(0) @binding(2) var<storage, read> rhs: array<f32>; @group(0) @binding(3) var<storage, read_write> x: array<f32>; @group(0) @binding(4) var<storage, read> ipiv: array<u32>; @compute @workgroup_size(1, 1, 1) fn main(@builtin(global_invocation_id) gid: vec3<u32>) { let b = gid.x; if (b >= params.batch_count) { return; } let n = params.n; let stride = params.elems_per_matrix; let base = b * stride; let base_rhs = b * n; let base_ipiv = b * n; for (var i = 0u; i < n; i = i + 1u) { x[base_rhs + i] = rhs[base_rhs + i]; } for (var kk = 0u; kk < n - 1u; kk = kk + 1u) { let p = ipiv[base_ipiv + kk]; if (p != kk) { let t = x[base_rhs + kk]; x[base_rhs + kk] = x[base_rhs + p]; x[base_rhs + p] = t; } } for (var i = 0u; i < n; i = i + 1u) { var sum = x[base_rhs + i]; for (var j = 0u; j < i; j = j + 1u) { sum = sum - lu[base + i * n + j] * x[base_rhs + j]; } x[base_rhs + i] = sum; } for (var ii = n; ii > 0u; ii = ii - 1u) { let i = ii - 1u; var sum = x[base_rhs + i]; for (var j = i + 1u; j < n; j = j + 1u) { sum = sum - lu[base + i * n + j] * x[base_rhs + j]; } x[base_rhs + i] = sum / lu[base + i * n + i]; } }";
+var lu_solve_large_f32_default = "struct LuBatchedParams { batch_count: u32, n: u32, elems_per_matrix: u32, _pad: u32, } @group(0) @binding(0) var<uniform> params: LuBatchedParams; @group(0) @binding(1) var<storage, read> lu: array<f32>; @group(0) @binding(2) var<storage, read> rhs: array<f32>; @group(0) @binding(3) var<storage, read_write> x: array<f32>; @group(0) @binding(4) var<storage, read> ipiv: array<u32>; fn workgroup_index(wid: vec3<u32>, nwg: vec3<u32>) -> u32 { return wid.y * nwg.x + wid.x; } @compute @workgroup_size(1, 1, 1) fn main(@builtin(workgroup_id) wg_id: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>) { let b = workgroup_index(wg_id, nwg); if (b >= params.batch_count) { return; } let n = params.n; let stride = params.elems_per_matrix; let base = b * stride; let base_rhs = b * n; let base_ipiv = b * n; for (var i = 0u; i < n; i = i + 1u) { x[base_rhs + i] = rhs[base_rhs + i]; } for (var kk = 0u; kk < n - 1u; kk = kk + 1u) { let p = ipiv[base_ipiv + kk]; if (p != kk) { let t = x[base_rhs + kk]; x[base_rhs + kk] = x[base_rhs + p]; x[base_rhs + p] = t; } } for (var i = 0u; i < n; i = i + 1u) { var sum = x[base_rhs + i]; for (var j = 0u; j < i; j = j + 1u) { sum = sum - lu[base + i * n + j] * x[base_rhs + j]; } x[base_rhs + i] = sum; } for (var ii = n; ii > 0u; ii = ii - 1u) { let i = ii - 1u; var sum = x[base_rhs + i]; for (var j = i + 1u; j < n; j = j + 1u) { sum = sum - lu[base + i * n + j] * x[base_rhs + j]; } x[base_rhs + i] = sum / lu[base + i * n + i]; } }";
 
 // wgsl/compute/lu-solve-shared-f32.wgsl
-var lu_solve_shared_f32_default = "const WG_SIZE: u32 = 64u; const BS: u32 = 32u; const MAX_N: u32 = 512u; const STRIDE_ITERS: u32 = 8u; struct LuBatchedParams { batch_count: u32, n: u32, elems_per_matrix: u32, _pad: u32, } @group(0) @binding(0) var<uniform> params: LuBatchedParams; @group(0) @binding(1) var<storage, read> lu: array<f32>; @group(0) @binding(2) var<storage, read> rhs: array<f32>; @group(0) @binding(3) var<storage, read_write> x: array<f32>; @group(0) @binding(4) var<storage, read> ipiv: array<u32>; var<workgroup> wg_x: array<f32, MAX_N>; var<workgroup> wg_partial: array<f32, WG_SIZE>; @compute @workgroup_size(WG_SIZE, 1, 1) fn main(@builtin(workgroup_id) wg_id: vec3<u32>, @builtin(local_invocation_index) lid: u32) { let b = wg_id.x; if (b >= params.batch_count) { return; } let n = params.n; let base = b * params.elems_per_matrix; let base_rhs = b * n; let base_ipiv = b * n; { for (var s: u32 = 0u; s < STRIDE_ITERS; s = s + 1u) { let t = lid + s * WG_SIZE; if (t < n) { wg_x[t] = rhs[base_rhs + t]; } } } workgroupBarrier(); if (lid == 0u) { for (var k: u32 = 0u; k < n; k = k + 1u) { let p = ipiv[base_ipiv + k]; if (p != k) { let tmp = wg_x[k]; wg_x[k] = wg_x[p]; wg_x[p] = tmp; } } } workgroupBarrier(); let n_blocks = (n + BS - 1u) / BS; for (var bi: u32 = 0u; bi < n_blocks; bi = bi + 1u) { let bs0 = bi * BS; let bs1 = min(bs0 + BS, n); for (var ii: u32 = bs0; ii < bs1; ii = ii + 1u) { var partial = 0.0; for (var s: u32 = 0u; s < STRIDE_ITERS; s = s + 1u) { let j = bs0 + lid + s * WG_SIZE; if (j < ii) { partial = partial + lu[base + ii * n + j] * wg_x[j]; } } wg_partial[lid] = partial; workgroupBarrier(); if (lid == 0u) { var sum = wg_partial[0]; for (var t: u32 = 1u; t < WG_SIZE; t = t + 1u) { sum = sum + wg_partial[t]; } wg_x[ii] = wg_x[ii] - sum; } workgroupBarrier(); } var k = bs1 + lid; while (k < n) { var update = 0.0; for (var j: u32 = bs0; j < bs1; j = j + 1u) { update = update + lu[base + k * n + j] * wg_x[j]; } wg_x[k] = wg_x[k] - update; k = k + WG_SIZE; } workgroupBarrier(); } for (var b_idx: u32 = 0u; b_idx < n_blocks; b_idx = b_idx + 1u) { let bi = n_blocks - 1u - b_idx; let bs0 = bi * BS; let bs1 = min(bs0 + BS, n); let bsz = bs1 - bs0; for (var ii_off: u32 = 0u; ii_off < bsz; ii_off = ii_off + 1u) { let ii = bs1 - 1u - ii_off; var partial = 0.0; for (var s: u32 = 0u; s < STRIDE_ITERS; s = s + 1u) { let j = ii + 1u + lid + s * WG_SIZE; if (j < bs1) { partial = partial + lu[base + ii * n + j] * wg_x[j]; } } wg_partial[lid] = partial; workgroupBarrier(); if (lid == 0u) { var sum = wg_partial[0]; for (var t: u32 = 1u; t < WG_SIZE; t = t + 1u) { sum = sum + wg_partial[t]; } let new_val = wg_x[ii] - sum; wg_x[ii] = new_val / lu[base + ii * n + ii]; } workgroupBarrier(); } var k = lid; while (k < bs0) { var update = 0.0; for (var j: u32 = bs0; j < bs1; j = j + 1u) { update = update + lu[base + k * n + j] * wg_x[j]; } wg_x[k] = wg_x[k] - update; k = k + WG_SIZE; } workgroupBarrier(); } { for (var s: u32 = 0u; s < STRIDE_ITERS; s = s + 1u) { let w = lid + s * WG_SIZE; if (w < n) { x[base_rhs + w] = wg_x[w]; } } } }";
+var lu_solve_shared_f32_default = "const WG_SIZE: u32 = 64u; const BS: u32 = 32u; const MAX_N: u32 = 512u; const STRIDE_ITERS: u32 = 8u; struct LuBatchedParams { batch_count: u32, n: u32, elems_per_matrix: u32, _pad: u32, } @group(0) @binding(0) var<uniform> params: LuBatchedParams; @group(0) @binding(1) var<storage, read> lu: array<f32>; @group(0) @binding(2) var<storage, read> rhs: array<f32>; @group(0) @binding(3) var<storage, read_write> x: array<f32>; @group(0) @binding(4) var<storage, read> ipiv: array<u32>; var<workgroup> wg_x: array<f32, MAX_N>; var<workgroup> wg_partial: array<f32, WG_SIZE>; fn workgroup_index(wid: vec3<u32>, nwg: vec3<u32>) -> u32 { return wid.y * nwg.x + wid.x; } @compute @workgroup_size(WG_SIZE, 1, 1) fn main( @builtin(workgroup_id) wg_id: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>, @builtin(local_invocation_index) lid: u32, ) { let b = workgroup_index(wg_id, nwg); if (b >= params.batch_count) { return; } let n = params.n; let base = b * params.elems_per_matrix; let base_rhs = b * n; let base_ipiv = b * n; { for (var s: u32 = 0u; s < STRIDE_ITERS; s = s + 1u) { let t = lid + s * WG_SIZE; if (t < n) { wg_x[t] = rhs[base_rhs + t]; } } } workgroupBarrier(); if (lid == 0u) { for (var k: u32 = 0u; k < n; k = k + 1u) { let p = ipiv[base_ipiv + k]; if (p != k) { let tmp = wg_x[k]; wg_x[k] = wg_x[p]; wg_x[p] = tmp; } } } workgroupBarrier(); let n_blocks = (n + BS - 1u) / BS; for (var bi: u32 = 0u; bi < n_blocks; bi = bi + 1u) { let bs0 = bi * BS; let bs1 = min(bs0 + BS, n); for (var ii: u32 = bs0; ii < bs1; ii = ii + 1u) { var partial = 0.0; for (var s: u32 = 0u; s < STRIDE_ITERS; s = s + 1u) { let j = bs0 + lid + s * WG_SIZE; if (j < ii) { partial = partial + lu[base + ii * n + j] * wg_x[j]; } } wg_partial[lid] = partial; workgroupBarrier(); if (lid == 0u) { var sum = wg_partial[0]; for (var t: u32 = 1u; t < WG_SIZE; t = t + 1u) { sum = sum + wg_partial[t]; } wg_x[ii] = wg_x[ii] - sum; } workgroupBarrier(); } var k = bs1 + lid; while (k < n) { var update = 0.0; for (var j: u32 = bs0; j < bs1; j = j + 1u) { update = update + lu[base + k * n + j] * wg_x[j]; } wg_x[k] = wg_x[k] - update; k = k + WG_SIZE; } workgroupBarrier(); } for (var b_idx: u32 = 0u; b_idx < n_blocks; b_idx = b_idx + 1u) { let bi = n_blocks - 1u - b_idx; let bs0 = bi * BS; let bs1 = min(bs0 + BS, n); let bsz = bs1 - bs0; for (var ii_off: u32 = 0u; ii_off < bsz; ii_off = ii_off + 1u) { let ii = bs1 - 1u - ii_off; var partial = 0.0; for (var s: u32 = 0u; s < STRIDE_ITERS; s = s + 1u) { let j = ii + 1u + lid + s * WG_SIZE; if (j < bs1) { partial = partial + lu[base + ii * n + j] * wg_x[j]; } } wg_partial[lid] = partial; workgroupBarrier(); if (lid == 0u) { var sum = wg_partial[0]; for (var t: u32 = 1u; t < WG_SIZE; t = t + 1u) { sum = sum + wg_partial[t]; } let new_val = wg_x[ii] - sum; wg_x[ii] = new_val / lu[base + ii * n + ii]; } workgroupBarrier(); } var k = lid; while (k < bs0) { var update = 0.0; for (var j: u32 = bs0; j < bs1; j = j + 1u) { update = update + lu[base + k * n + j] * wg_x[j]; } wg_x[k] = wg_x[k] - update; k = k + WG_SIZE; } workgroupBarrier(); } { for (var s: u32 = 0u; s < STRIDE_ITERS; s = s + 1u) { let w = lid + s * WG_SIZE; if (w < n) { x[base_rhs + w] = wg_x[w]; } } } }";
 
 // wgsl/compute/lu-solve-large-c64.wgsl
-var lu_solve_large_c64_default = "struct LuBatchedParams { batch_count: u32, n: u32, elems_per_matrix: u32, _pad: u32, } @group(0) @binding(0) var<uniform> params: LuBatchedParams; @group(0) @binding(1) var<storage, read> lu: array<vec2<f32>>; @group(0) @binding(2) var<storage, read> rhs: array<vec2<f32>>; @group(0) @binding(3) var<storage, read_write> x: array<vec2<f32>>; @group(0) @binding(4) var<storage, read> ipiv: array<u32>; fn cx_mul(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> { return vec2<f32>(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x); } fn cx_div(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> { let d = b.x * b.x + b.y * b.y; return vec2<f32>((a.x * b.x + a.y * b.y) / d, (a.y * b.x - a.x * b.y) / d); } @compute @workgroup_size(1, 1, 1) fn main(@builtin(global_invocation_id) gid: vec3<u32>) { let b = gid.x; if (b >= params.batch_count) { return; } let n = params.n; let stride = params.elems_per_matrix; let base = b * stride; let base_rhs = b * n; let base_ipiv = b * n; for (var i = 0u; i < n; i = i + 1u) { x[base_rhs + i] = rhs[base_rhs + i]; } for (var kk = 0u; kk < n - 1u; kk = kk + 1u) { let p = ipiv[base_ipiv + kk]; if (p != kk) { let t = x[base_rhs + kk]; x[base_rhs + kk] = x[base_rhs + p]; x[base_rhs + p] = t; } } for (var i = 0u; i < n; i = i + 1u) { var sum = x[base_rhs + i]; for (var j = 0u; j < i; j = j + 1u) { sum = sum - cx_mul(lu[base + i * n + j], x[base_rhs + j]); } x[base_rhs + i] = sum; } for (var ii = n; ii > 0u; ii = ii - 1u) { let i = ii - 1u; var sum = x[base_rhs + i]; for (var j = i + 1u; j < n; j = j + 1u) { sum = sum - cx_mul(lu[base + i * n + j], x[base_rhs + j]); } x[base_rhs + i] = cx_div(sum, lu[base + i * n + i]); } }";
+var lu_solve_large_c64_default = "struct LuBatchedParams { batch_count: u32, n: u32, elems_per_matrix: u32, _pad: u32, } @group(0) @binding(0) var<uniform> params: LuBatchedParams; @group(0) @binding(1) var<storage, read> lu: array<vec2<f32>>; @group(0) @binding(2) var<storage, read> rhs: array<vec2<f32>>; @group(0) @binding(3) var<storage, read_write> x: array<vec2<f32>>; @group(0) @binding(4) var<storage, read> ipiv: array<u32>; fn cx_mul(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> { return vec2<f32>(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x); } fn cx_div(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> { let d = b.x * b.x + b.y * b.y; return vec2<f32>((a.x * b.x + a.y * b.y) / d, (a.y * b.x - a.x * b.y) / d); } fn workgroup_index(wid: vec3<u32>, nwg: vec3<u32>) -> u32 { return wid.y * nwg.x + wid.x; } @compute @workgroup_size(1, 1, 1) fn main(@builtin(workgroup_id) wg_id: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>) { let b = workgroup_index(wg_id, nwg); if (b >= params.batch_count) { return; } let n = params.n; let stride = params.elems_per_matrix; let base = b * stride; let base_rhs = b * n; let base_ipiv = b * n; for (var i = 0u; i < n; i = i + 1u) { x[base_rhs + i] = rhs[base_rhs + i]; } for (var kk = 0u; kk < n - 1u; kk = kk + 1u) { let p = ipiv[base_ipiv + kk]; if (p != kk) { let t = x[base_rhs + kk]; x[base_rhs + kk] = x[base_rhs + p]; x[base_rhs + p] = t; } } for (var i = 0u; i < n; i = i + 1u) { var sum = x[base_rhs + i]; for (var j = 0u; j < i; j = j + 1u) { sum = sum - cx_mul(lu[base + i * n + j], x[base_rhs + j]); } x[base_rhs + i] = sum; } for (var ii = n; ii > 0u; ii = ii - 1u) { let i = ii - 1u; var sum = x[base_rhs + i]; for (var j = i + 1u; j < n; j = j + 1u) { sum = sum - cx_mul(lu[base + i * n + j], x[base_rhs + j]); } x[base_rhs + i] = cx_div(sum, lu[base + i * n + i]); } }";
 
 // wgsl/compute/lu-solve-shared-c64.wgsl
-var lu_solve_shared_c64_default = "const WG_SIZE: u32 = 64u; const BS: u32 = 32u; const MAX_N: u32 = 512u; const STRIDE_ITERS: u32 = 8u; struct LuBatchedParams { batch_count: u32, n: u32, elems_per_matrix: u32, _pad: u32, } @group(0) @binding(0) var<uniform> params: LuBatchedParams; @group(0) @binding(1) var<storage, read> lu: array<vec2<f32>>; @group(0) @binding(2) var<storage, read> rhs: array<vec2<f32>>; @group(0) @binding(3) var<storage, read_write> x: array<vec2<f32>>; @group(0) @binding(4) var<storage, read> ipiv: array<u32>; var<workgroup> wg_x: array<vec2<f32>, MAX_N>; var<workgroup> wg_partial: array<vec2<f32>, WG_SIZE>; fn cx_mul(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> { return vec2<f32>(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x); } fn cx_div(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> { let d = b.x * b.x + b.y * b.y; return vec2<f32>((a.x * b.x + a.y * b.y) / d, (a.y * b.x - a.x * b.y) / d); } @compute @workgroup_size(WG_SIZE, 1, 1) fn main(@builtin(workgroup_id) wg_id: vec3<u32>, @builtin(local_invocation_index) lid: u32) { let b = wg_id.x; if (b >= params.batch_count) { return; } let n = params.n; let base = b * params.elems_per_matrix; let base_rhs = b * n; let base_ipiv = b * n; { for (var s: u32 = 0u; s < STRIDE_ITERS; s = s + 1u) { let t = lid + s * WG_SIZE; if (t < n) { wg_x[t] = rhs[base_rhs + t]; } } } workgroupBarrier(); if (lid == 0u) { for (var k: u32 = 0u; k < n; k = k + 1u) { let p = ipiv[base_ipiv + k]; if (p != k) { let tmp = wg_x[k]; wg_x[k] = wg_x[p]; wg_x[p] = tmp; } } } workgroupBarrier(); let n_blocks = (n + BS - 1u) / BS; for (var bi: u32 = 0u; bi < n_blocks; bi = bi + 1u) { let bs0 = bi * BS; let bs1 = min(bs0 + BS, n); for (var ii: u32 = bs0; ii < bs1; ii = ii + 1u) { var partial = vec2<f32>(0.0, 0.0); for (var s: u32 = 0u; s < STRIDE_ITERS; s = s + 1u) { let j = bs0 + lid + s * WG_SIZE; if (j < ii) { partial = partial + cx_mul(lu[base + ii * n + j], wg_x[j]); } } wg_partial[lid] = partial; workgroupBarrier(); if (lid == 0u) { var sum = wg_partial[0]; for (var t: u32 = 1u; t < WG_SIZE; t = t + 1u) { sum = sum + wg_partial[t]; } wg_x[ii] = wg_x[ii] - sum; } workgroupBarrier(); } var k = bs1 + lid; while (k < n) { var update = vec2<f32>(0.0, 0.0); for (var j: u32 = bs0; j < bs1; j = j + 1u) { update = update + cx_mul(lu[base + k * n + j], wg_x[j]); } wg_x[k] = wg_x[k] - update; k = k + WG_SIZE; } workgroupBarrier(); } for (var b_idx: u32 = 0u; b_idx < n_blocks; b_idx = b_idx + 1u) { let bi = n_blocks - 1u - b_idx; let bs0 = bi * BS; let bs1 = min(bs0 + BS, n); let bsz = bs1 - bs0; for (var ii_off: u32 = 0u; ii_off < bsz; ii_off = ii_off + 1u) { let ii = bs1 - 1u - ii_off; var partial = vec2<f32>(0.0, 0.0); for (var s: u32 = 0u; s < STRIDE_ITERS; s = s + 1u) { let j = ii + 1u + lid + s * WG_SIZE; if (j < bs1) { partial = partial + cx_mul(lu[base + ii * n + j], wg_x[j]); } } wg_partial[lid] = partial; workgroupBarrier(); if (lid == 0u) { var sum = wg_partial[0]; for (var t: u32 = 1u; t < WG_SIZE; t = t + 1u) { sum = sum + wg_partial[t]; } let new_val = wg_x[ii] - sum; wg_x[ii] = cx_div(new_val, lu[base + ii * n + ii]); } workgroupBarrier(); } var k = lid; while (k < bs0) { var update = vec2<f32>(0.0, 0.0); for (var j: u32 = bs0; j < bs1; j = j + 1u) { update = update + cx_mul(lu[base + k * n + j], wg_x[j]); } wg_x[k] = wg_x[k] - update; k = k + WG_SIZE; } workgroupBarrier(); } { for (var s: u32 = 0u; s < STRIDE_ITERS; s = s + 1u) { let w = lid + s * WG_SIZE; if (w < n) { x[base_rhs + w] = wg_x[w]; } } } }";
+var lu_solve_shared_c64_default = "const WG_SIZE: u32 = 64u; const BS: u32 = 32u; const MAX_N: u32 = 512u; const STRIDE_ITERS: u32 = 8u; struct LuBatchedParams { batch_count: u32, n: u32, elems_per_matrix: u32, _pad: u32, } @group(0) @binding(0) var<uniform> params: LuBatchedParams; @group(0) @binding(1) var<storage, read> lu: array<vec2<f32>>; @group(0) @binding(2) var<storage, read> rhs: array<vec2<f32>>; @group(0) @binding(3) var<storage, read_write> x: array<vec2<f32>>; @group(0) @binding(4) var<storage, read> ipiv: array<u32>; var<workgroup> wg_x: array<vec2<f32>, MAX_N>; var<workgroup> wg_partial: array<vec2<f32>, WG_SIZE>; fn cx_mul(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> { return vec2<f32>(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x); } fn cx_div(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> { let d = b.x * b.x + b.y * b.y; return vec2<f32>((a.x * b.x + a.y * b.y) / d, (a.y * b.x - a.x * b.y) / d); } fn workgroup_index(wid: vec3<u32>, nwg: vec3<u32>) -> u32 { return wid.y * nwg.x + wid.x; } @compute @workgroup_size(WG_SIZE, 1, 1) fn main( @builtin(workgroup_id) wg_id: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>, @builtin(local_invocation_index) lid: u32, ) { let b = workgroup_index(wg_id, nwg); if (b >= params.batch_count) { return; } let n = params.n; let base = b * params.elems_per_matrix; let base_rhs = b * n; let base_ipiv = b * n; { for (var s: u32 = 0u; s < STRIDE_ITERS; s = s + 1u) { let t = lid + s * WG_SIZE; if (t < n) { wg_x[t] = rhs[base_rhs + t]; } } } workgroupBarrier(); if (lid == 0u) { for (var k: u32 = 0u; k < n; k = k + 1u) { let p = ipiv[base_ipiv + k]; if (p != k) { let tmp = wg_x[k]; wg_x[k] = wg_x[p]; wg_x[p] = tmp; } } } workgroupBarrier(); let n_blocks = (n + BS - 1u) / BS; for (var bi: u32 = 0u; bi < n_blocks; bi = bi + 1u) { let bs0 = bi * BS; let bs1 = min(bs0 + BS, n); for (var ii: u32 = bs0; ii < bs1; ii = ii + 1u) { var partial = vec2<f32>(0.0, 0.0); for (var s: u32 = 0u; s < STRIDE_ITERS; s = s + 1u) { let j = bs0 + lid + s * WG_SIZE; if (j < ii) { partial = partial + cx_mul(lu[base + ii * n + j], wg_x[j]); } } wg_partial[lid] = partial; workgroupBarrier(); if (lid == 0u) { var sum = wg_partial[0]; for (var t: u32 = 1u; t < WG_SIZE; t = t + 1u) { sum = sum + wg_partial[t]; } wg_x[ii] = wg_x[ii] - sum; } workgroupBarrier(); } var k = bs1 + lid; while (k < n) { var update = vec2<f32>(0.0, 0.0); for (var j: u32 = bs0; j < bs1; j = j + 1u) { update = update + cx_mul(lu[base + k * n + j], wg_x[j]); } wg_x[k] = wg_x[k] - update; k = k + WG_SIZE; } workgroupBarrier(); } for (var b_idx: u32 = 0u; b_idx < n_blocks; b_idx = b_idx + 1u) { let bi = n_blocks - 1u - b_idx; let bs0 = bi * BS; let bs1 = min(bs0 + BS, n); let bsz = bs1 - bs0; for (var ii_off: u32 = 0u; ii_off < bsz; ii_off = ii_off + 1u) { let ii = bs1 - 1u - ii_off; var partial = vec2<f32>(0.0, 0.0); for (var s: u32 = 0u; s < STRIDE_ITERS; s = s + 1u) { let j = ii + 1u + lid + s * WG_SIZE; if (j < bs1) { partial = partial + cx_mul(lu[base + ii * n + j], wg_x[j]); } } wg_partial[lid] = partial; workgroupBarrier(); if (lid == 0u) { var sum = wg_partial[0]; for (var t: u32 = 1u; t < WG_SIZE; t = t + 1u) { sum = sum + wg_partial[t]; } let new_val = wg_x[ii] - sum; wg_x[ii] = cx_div(new_val, lu[base + ii * n + ii]); } workgroupBarrier(); } var k = lid; while (k < bs0) { var update = vec2<f32>(0.0, 0.0); for (var j: u32 = bs0; j < bs1; j = j + 1u) { update = update + cx_mul(lu[base + k * n + j], wg_x[j]); } wg_x[k] = wg_x[k] - update; k = k + WG_SIZE; } workgroupBarrier(); } { for (var s: u32 = 0u; s < STRIDE_ITERS; s = s + 1u) { let w = lid + s * WG_SIZE; if (w < n) { x[base_rhs + w] = wg_x[w]; } } } }";
 
 // typescript/compute/kernels.ts
-var bytesPerElement = (type) => 4;
-var identityU32 = (op) => {
-  if (op === "sum") return 0;
-  if (op === "min") return 4294967295;
-  return 0;
+var ARITHMETIC = ["f32", "u32", "c64"];
+var REAL = ["f32", "u32"];
+var LU = ["f32", "c64"];
+var F32 = ["f32"];
+var U32 = ["u32"];
+var kindKeys = (prefix) => ({ f32: `${prefix}:f32`, u32: `${prefix}:u32`, c64: `${prefix}:c64` });
+var ELEMENTWISE_KEYS = { add: kindKeys("kernels:add"), sub: kindKeys("kernels:sub"), mul: kindKeys("kernels:mul") };
+var SCL_KEYS = kindKeys("kernels:scl");
+var AXPY_KEYS = kindKeys("kernels:axpy");
+var DOT_KEYS = kindKeys("kernels:dot");
+var MATMUL_KEYS = kindKeys("kernels:matmul");
+var STRIDED_KEYS = { add: kindKeys("kernels:strided:add"), sub: kindKeys("kernels:strided:sub"), mul: kindKeys("kernels:strided:mul"), axpy: kindKeys("kernels:strided:axpy") };
+var STRIDED_OPERATION = { add: 0, sub: 1, mul: 2, axpy: 3 };
+var STRIDED_KIND = { f32: 0, u32: 1, c64: 2 };
+var ELEMENTWISE_WGSL = {
+  add: { f32: add_f32_default, u32: add_u32_default, c64: add_c64_default },
+  sub: { f32: sub_f32_default, u32: sub_u32_default, c64: sub_c64_default },
+  mul: { f32: mul_f32_default, u32: mul_u32_default, c64: mul_c64_default }
 };
-var identityF32Bits = (op) => {
-  if (op === "sum") return 0;
-  if (op === "min") return 2139095040;
-  return 4286578688;
+var SCL_WGSL = { f32: scl_f32_default, u32: scl_u32_default, c64: scl_c64_default };
+var AXPY_WGSL = { f32: axpy_f32_default, u32: axpy_u32_default, c64: axpy_c64_default };
+var DOT_WGSL = { f32: dot_f32_default, u32: dot_u32_default, c64: dot_c64_default };
+var MATMUL_WGSL = { f32: matmul_f32_default, u32: matmul_u32_default, c64: matmul_c64_default };
+var kernelOp = (op) => `compute.kernels.${op}`;
+var rawBuffer = (res) => {
+  const buffer = "offset" in res ? res.buffer : res;
+  return isGPUBuffer(buffer) ? buffer : buffer.buffer;
 };
-var identityArgPairBits = (op) => {
-  if (op === "argmin") return { valueBits: 2139095040, index: 4294967295 };
-  return { valueBits: 4286578688, index: 4294967295 };
+var product = (shape) => shape.reduce((n, d) => n * d, 1);
+var broadcastShapes = (a, b, op) => {
+  if (sameShape(a, b)) return a;
+  const ndim = Math.max(a.length, b.length);
+  const out = new Array(ndim);
+  for (let i = 0; i < ndim; i++) {
+    const da = a[a.length - ndim + i] ?? 1;
+    const db = b[b.length - ndim + i] ?? 1;
+    assert(da === db || da === 1 || db === 1, () => `${op}: shapes [${a}] and [${b}] cannot be broadcast together`);
+    out[i] = da === 1 ? db : da;
+  }
+  return out;
 };
-var assertByteLengthMultipleOf = (byteLength, unit, label) => assert(byteLength % unit === 0, `${label}: byteLength (${byteLength}) must be divisible by ${unit}`);
+var extent = (a) => {
+  let start = a.buffer.offsetBytes + a.baseOffsetBytes + a.offsetBytes, end = start + a.bytesPerElement;
+  for (let i = 0; i < a.ndim; i++) {
+    const span = (a.shape[i] - 1) * a.stridesBytes[i];
+    if (span < 0) start += span;
+    else end += span;
+  }
+  return [start, end];
+};
+var overlaps = (a, b) => {
+  if (a.buffer.buffer !== b.buffer.buffer || a.numel === 0 || b.numel === 0) return false;
+  const [startA, endA] = extent(a), [startB, endB] = extent(b);
+  return startA < endB && startB < endA;
+};
+var dtypeList = (dtypes) => dtypes.length <= 2 ? dtypes.join(" and ") : `${dtypes.slice(0, -1).join(", ")}, and ${dtypes[dtypes.length - 1]}`;
+var assertOrdered = (a, op, label) => assert(!(a instanceof GPUndarray && a.dtype === "c64"), () => `${op}: ${label} has dtype c64, but complex values have no ordering; reduce compute.ndarray.real() or compute.ndarray.imag() views instead`);
+var scalarWords = (value, fallback, kind, op, label) => {
+  const v = value ?? fallback;
+  if (kind === "c64") {
+    if (typeof v === "number") return [v, 0];
+    assert(Array.isArray(v) && v.length === 2 && typeof v[0] === "number" && typeof v[1] === "number", () => `${op}: ${label} must be a number or a [real, imaginary] tuple`);
+    return [v[0], v[1]];
+  }
+  assert(!Array.isArray(v), () => `${op}: ${label} is a [real, imaginary] tuple, which requires c64 arrays`);
+  assert(typeof v === "number", () => `${op}: ${label} must be a number (got ${String(v)})`);
+  if (kind === "u32") assert(Number.isInteger(v) && v >= 0 && v <= 4294967295, () => `${op}: ${label} must be a u32 integer for u32 arrays (got ${v})`);
+  return [v];
+};
 var ComputeKernels = class {
   device;
   queue;
   scratch;
+  ownsScratch;
+  engine;
+  ownsEngine;
   pipelines;
-  luBatchedParamsBuffer;
-  luBlockedParamsBuffer;
-  scaleExtractParamsBuffer;
-  scaleHistogramParamsBuffer;
-  scaleRemapParamsBuffer;
   scaleExtractParamsData;
   scaleHistogramParamsData;
   scaleHistogramParamsView;
@@ -22334,16 +25586,21 @@ var ComputeKernels = class {
   scaleRemapParamsView;
   scaleRemapParamsF32;
   scaleTransformPacked;
-  constructor(device, queue) {
+  matmulParamsData;
+  matmulParamsView;
+  stridedParamsData;
+  stridedAlpha;
+  maxBindingBytes;
+  maxWorkgroups;
+  constructor(device, queue, scratch, engine) {
+    assert(!engine || scratch, "ComputeKernels: an injected engine requires the scratch allocator it was created with");
     this.device = device;
     this.queue = queue;
-    this.scratch = new ScratchBufferPool(device, { usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST, labelPrefix: "kernels:scratch" });
+    this.scratch = scratch ?? new ScratchAllocator(device, queue);
+    this.ownsScratch = !scratch;
+    this.engine = engine ?? new NdarrayGPUEngine(device, queue, this.scratch);
+    this.ownsEngine = !engine;
     this.pipelines = /* @__PURE__ */ new Map();
-    this.luBatchedParamsBuffer = null;
-    this.luBlockedParamsBuffer = null;
-    this.scaleExtractParamsBuffer = null;
-    this.scaleHistogramParamsBuffer = null;
-    this.scaleRemapParamsBuffer = null;
     this.scaleExtractParamsData = new Uint32Array(8);
     this.scaleHistogramParamsData = new ArrayBuffer(16);
     this.scaleHistogramParamsView = new DataView(this.scaleHistogramParamsData);
@@ -22351,40 +25608,17 @@ var ComputeKernels = class {
     this.scaleRemapParamsView = new DataView(this.scaleRemapParamsData);
     this.scaleRemapParamsF32 = new Float32Array(this.scaleRemapParamsData);
     this.scaleTransformPacked = new Float32Array(20);
+    this.matmulParamsData = new ArrayBuffer(80);
+    this.matmulParamsView = new DataView(this.matmulParamsData);
+    this.stridedParamsData = new Uint32Array(32);
+    this.stridedAlpha = new Float32Array(this.stridedParamsData.buffer, 24, 2);
+    this.maxBindingBytes = device.limits.maxStorageBufferBindingSize;
+    this.maxWorkgroups = device.limits.maxComputeWorkgroupsPerDimension;
   }
   destroy() {
-    this.scratch.destroy();
+    if (this.ownsEngine) this.engine.destroy();
+    if (this.ownsScratch) this.scratch.destroy();
     this.pipelines.clear();
-    this.luBatchedParamsBuffer?.destroy();
-    this.luBatchedParamsBuffer = null;
-    this.luBlockedParamsBuffer?.destroy();
-    this.luBlockedParamsBuffer = null;
-    this.scaleExtractParamsBuffer?.destroy();
-    this.scaleExtractParamsBuffer = null;
-    this.scaleHistogramParamsBuffer?.destroy();
-    this.scaleHistogramParamsBuffer = null;
-    this.scaleRemapParamsBuffer?.destroy();
-    this.scaleRemapParamsBuffer = null;
-  }
-  getLuBatchedParamsBuffer() {
-    if (!this.luBatchedParamsBuffer) this.luBatchedParamsBuffer = this.device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST, label: "kernels:luBatchedParams" });
-    return this.luBatchedParamsBuffer;
-  }
-  getLuBlockedParamsBuffer() {
-    if (!this.luBlockedParamsBuffer) this.luBlockedParamsBuffer = this.device.createBuffer({ size: 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST, label: "kernels:luBlockedParams" });
-    return this.luBlockedParamsBuffer;
-  }
-  getScaleExtractParamsBuffer() {
-    if (!this.scaleExtractParamsBuffer) this.scaleExtractParamsBuffer = this.device.createBuffer({ size: 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST, label: "scale:extract:params" });
-    return this.scaleExtractParamsBuffer;
-  }
-  getScaleHistogramParamsBuffer() {
-    if (!this.scaleHistogramParamsBuffer) this.scaleHistogramParamsBuffer = this.device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST, label: "histogramF32:params" });
-    return this.scaleHistogramParamsBuffer;
-  }
-  getScaleRemapParamsBuffer() {
-    if (!this.scaleRemapParamsBuffer) this.scaleRemapParamsBuffer = this.device.createBuffer({ size: 80, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST, label: "scale:remap:params" });
-    return this.scaleRemapParamsBuffer;
   }
   getPipeline(key, create) {
     let p = this.pipelines.get(key);
@@ -22395,171 +25629,108 @@ var ComputeKernels = class {
     return p;
   }
   bindSized(res, sizeBytes) {
-    assert(Number.isInteger(sizeBytes) && sizeBytes >= 0, `bindSized: sizeBytes must be an integer >= 0 (got ${sizeBytes})`);
+    assert(Number.isInteger(sizeBytes) && sizeBytes >= 0, () => `bindSized: sizeBytes must be an integer >= 0 (got ${sizeBytes})`);
     const aligned = alignTo(sizeBytes, 4);
-    return { buffer: res, size: Math.max(4, aligned) };
+    const limit = this.maxBindingBytes;
+    assert(aligned <= limit, () => `bindSized: a ${aligned}-byte binding exceeds device.limits.maxStorageBufferBindingSize (${limit}); request larger maxStorageBufferBindingSize and maxBufferSize limits through the renderer's device descriptor`);
+    if ("offset" in res) return { buffer: res.buffer, offset: res.offset, size: Math.max(4, aligned) };
+    return { buffer: res, offset: 0, size: Math.max(4, aligned) };
   }
-  resolveCount(buf, elemBytes, count) {
-    assertByteLengthMultipleOf(buf.byteLength, elemBytes, "resolveCount");
-    const total = buf.byteLength / elemBytes;
-    if (count === void 0) return total;
-    assert(Number.isInteger(count) && count >= 0, `count must be an integer >= 0 (got ${count})`);
-    assert(count <= total, `count (${count}) exceeds buffer element capacity (${total})`);
-    return count;
+  workgroups(invocations, perWorkgroup) {
+    const workgroups = workgroupsFolded(invocations, perWorkgroup, this.maxWorkgroups);
+    assert(workgroups[2] === 1, () => `${invocations} invocations of ${perWorkgroup} per workgroup fold into ${workgroups[0]}x${workgroups[1]}x${workgroups[2]} workgroups, but built-in kernels only decode folded grids with z = 1`);
+    return workgroups;
   }
-  execute(commands, opts) {
-    if (commands.length === 0) return;
-    const encoder = opts?.encoder ?? this.device.createCommandEncoder();
-    encodeDispatchBatchWithLimit(encoder, commands, opts?.label, opts?.validateLimits ? this.device.limits.maxComputeWorkgroupsPerDimension : void 0);
-    if (!opts?.encoder) {
-      this.queue.submit([encoder.finish()]);
-      this.scratch.reset();
+  input(a, op, label, dtypes) {
+    assert(!(a instanceof CPUndarray), () => `${op}: ${label} must be a GPUndarray; use compute.ndarray.toGPU() first`);
+    assert(a instanceof GPUndarray, () => `${op}: ${label} must be a GPUndarray`);
+    this.engine.assertArray(a, op, label);
+    this.assertBindingBytes(alignTo(a.numel * a.bytesPerElement, 4), op);
+    const dtype = a.dtype;
+    assert(dtypes.includes(dtype), () => `${op}: ${label} has dtype ${dtype}, but ${op} supports ${dtypeList(dtypes)}; convert it with compute.ndarray.cast() first`);
+    return { array: a, dtype, shape: a.shape };
+  }
+  assertBindingBytes(bytes, op) {
+    const limit = this.maxBindingBytes;
+    assert(bytes <= limit, () => `${op}: a ${bytes}-byte binding exceeds device.limits.maxStorageBufferBindingSize (${limit}); request larger maxStorageBufferBindingSize and maxBufferSize limits through the renderer's device descriptor`);
+  }
+  sameDType(a, b, op, labels) {
+    assert(a.dtype === b.dtype, () => `${op}: ${labels} must have the same dtype (got ${a.dtype} and ${b.dtype}); kernels never promote, so convert with compute.ndarray.cast() first`);
+  }
+  oneDimensional(a, op, label) {
+    assert(a.shape.length === 1, () => `${op}: ${label} must be 1-D (got shape [${a.shape}]); use compute.ndarray.reshape() (free for contiguous arrays) or compute.ndarray.contiguous() first`);
+    return a.shape[0];
+  }
+  output(out, dtype, shape, opts, op, owned, label = "out", suffix = "") {
+    if (out === void 0) {
+      const array = this.engine.output(dtype, shape, { label: `${opts.label ?? op}${suffix}`, copySrc: opts.copySrc, copyDst: opts.copyDst, usage: opts.usage }, op);
+      owned.push(array);
+      return array;
     }
+    assert(!(out instanceof CPUndarray), () => `${op}: ${label} must be a GPUndarray; kernels write only GPU arrays`);
+    assert(out instanceof GPUndarray, () => `${op}: ${label} must be a GPUndarray`);
+    this.engine.assertArray(out, op, label);
+    assert(opts.copySrc === void 0 && opts.copyDst === void 0 && opts.usage === void 0, () => `${op}: copySrc, copyDst, and usage apply only to newly created outputs`);
+    assert(out.dtype === dtype, () => `${op}: ${label} must have dtype ${dtype} (got ${out.dtype})`);
+    assert(sameShape(out.shape, shape), () => `${op}: ${label} must have shape [${shape}] (got [${out.shape}])`);
+    assert(out.isContiguousC, () => `${op}: ${label} must be C-contiguous`);
+    return out;
   }
-  executeHistogramCommands(commands, bins, binCount, nativeClear, opts) {
-    if (!nativeClear) {
-      this.execute(commands, opts);
+  operand(commands, a, encoder, op) {
+    return this.engine.direct(this.engine.bindable(a) ? a : this.engine.stage(a, commands, encoder, op));
+  }
+  target(commands, out, reads, encoder, op, preload = false) {
+    let aliased = false;
+    for (let i = 0; i < reads.length; i++) aliased ||= rawBuffer(reads[i]) === out.buffer.buffer;
+    if (!aliased && this.engine.bindable(out)) return { array: out, binding: this.engine.direct(out), temp: null };
+    const temp = preload ? this.engine.stage(out, commands, encoder, op) : this.engine.temp(out.dtype, out.shape, op);
+    return { array: out, binding: this.engine.direct(temp), temp };
+  }
+  finish(commands, target, encoder, op) {
+    if (target.temp) this.engine.copy(target.temp, target.array, commands, encoder, op);
+  }
+  clear(batch, res, size) {
+    const storage = res.buffer;
+    if (storage instanceof StorageBuffer) validateStorageBufferRange(storage, res.offset, size, true);
+    const buffer = storage instanceof StorageBuffer ? storage.buffer : storage;
+    const offset = storage instanceof StorageBuffer ? storage.offsetBytes + res.offset : res.offset;
+    batch.transfers.push({ at: batch.commands.length, encode: (encoder) => encoder.clearBuffer(buffer, offset, alignTo(size, 4)) });
+  }
+  zero(batch, out, owned, encoder, op) {
+    if (out.numel === 0 || owned.includes(out)) return;
+    if ((out.buffer.usage & GPUBufferUsage.COPY_DST) !== 0) {
+      this.clear(batch, { buffer: out.buffer, offset: out.baseOffsetBytes + out.offsetBytes }, out.numel * out.bytesPerElement);
       return;
     }
-    const encoder = opts?.encoder ?? this.device.createCommandEncoder();
-    encoder.clearBuffer(bins.buffer, 0, binCount * 4);
-    encodeDispatchBatchWithLimit(encoder, commands, opts?.label, opts?.validateLimits ? this.device.limits.maxComputeWorkgroupsPerDimension : void 0);
-    if (!opts?.encoder) {
-      this.queue.submit([encoder.finish()]);
-      this.scratch.reset();
-    }
+    const temp = this.engine.temp(out.dtype, out.shape, op);
+    this.clear(batch, this.engine.direct(temp), temp.numel * temp.bytesPerElement);
+    this.engine.copy(temp, out, batch.commands, encoder, op);
   }
-  writeScalarU32(dst, value) {
-    const buf = resolveGPUBuffer(dst);
-    const tmp = new Uint32Array([value >>> 0]);
-    this.queue.writeBuffer(buf, 0, tmp);
-  }
-  writeScalarF32(dst, value) {
-    const buf = resolveGPUBuffer(dst);
-    const tmp = new Float32Array([value]);
-    this.queue.writeBuffer(buf, 0, tmp);
-  }
-  writeScalarF32Bits(dst, bits) {
-    const buf = resolveGPUBuffer(dst);
-    const tmp = new Uint32Array([bits >>> 0]);
-    this.queue.writeBuffer(buf, 0, tmp);
-  }
-  writeArgPairBits(dst, valueBits, index) {
-    const buf = resolveGPUBuffer(dst);
-    const tmp = new Uint32Array([valueBits >>> 0, index >>> 0]);
-    this.queue.writeBuffer(buf, 0, tmp);
-  }
-  getReducePipeline(type, op) {
-    const key = `kernels:reduce:${type}:${op}`;
-    return this.getPipeline(key, () => {
-      return new ComputePipeline(this.device, {
-        label: key,
-        code: type === "f32" ? op === "sum" ? reduce_sum_f32_default : op === "max" ? reduce_max_f32_default : reduce_min_f32_default : op === "sum" ? reduce_sum_u32_default : op === "max" ? reduce_max_u32_default : reduce_min_u32_default,
-        entryPoint: "main",
-        bindGroups: [
-          {
-            label: `${key}:bg0`,
-            entries: [
-              storageBufferLayout({ binding: 0, readOnly: true }),
-              storageBufferLayout({ binding: 1, readOnly: false })
-            ]
+  run(opts, owned, encode) {
+    const batch = { commands: [], transfers: [] };
+    try {
+      const result = encode(batch);
+      const { commands, transfers } = batch;
+      if (commands.length > 0 || transfers.length > 0) {
+        const encoder = opts.encoder ?? this.device.createCommandEncoder();
+        const limit = opts.validateLimits ? this.maxWorkgroups : void 0;
+        let at = 0;
+        for (const transfer of transfers) {
+          if (transfer.at > at) {
+            encodeDispatchBatchWithLimit(encoder, commands.slice(at, transfer.at), opts.label, limit);
+            at = transfer.at;
           }
-        ]
-      });
-    });
-  }
-  getArgReduceInitialPipeline(op) {
-    const key = `kernels:argreduce:init:${op}`;
-    return this.getPipeline(key, () => {
-      return new ComputePipeline(this.device, {
-        label: key,
-        code: op === "argmax" ? argreduce_argmax_initial_default : argreduce_argmin_initial_default,
-        entryPoint: "main",
-        bindGroups: [
-          {
-            label: `${key}:bg0`,
-            entries: [
-              storageBufferLayout({ binding: 0, readOnly: true }),
-              storageBufferLayout({ binding: 1, readOnly: false })
-            ]
-          }
-        ]
-      });
-    });
-  }
-  getArgReducePairsPipeline(op) {
-    const key = `kernels:argreduce:pairs:${op}`;
-    return this.getPipeline(key, () => {
-      const code = op === "argmax" ? argreduce_argmax_pairs_default : argreduce_argmin_pairs_default;
-      return new ComputePipeline(this.device, {
-        label: key,
-        code,
-        entryPoint: "main",
-        bindGroups: [
-          {
-            label: `${key}:bg0`,
-            entries: [
-              storageBufferLayout({ binding: 0, readOnly: true }),
-              storageBufferLayout({ binding: 1, readOnly: false })
-            ]
-          }
-        ]
-      });
-    });
-  }
-  encodeReduceScalar(commands, type, op, input, inputCount, out, labelPrefix) {
-    assert(Number.isInteger(inputCount) && inputCount > 0, "encodeReduceScalar expects inputCount > 0");
-    const elemBytes = bytesPerElement(type);
-    let inRes = input;
-    let n = inputCount;
-    let pass = 0;
-    while (true) {
-      const outCount = ceilDiv(n, 512);
-      const isFinal = outCount <= 1;
-      const outRes = isFinal ? out : this.scratch.acquire(outCount * elemBytes, `${labelPrefix}:reduce:${pass}`);
-      const pipeline = this.getReducePipeline(type, op);
-      const bg = pipeline.createBindGroup(0, {
-        0: this.bindSized(inRes, n * elemBytes),
-        1: this.bindSized(outRes, outCount * elemBytes)
-      }, `${labelPrefix}:reduce:${pass}:bg`);
-      commands.push({
-        pipeline,
-        bindGroups: [bg],
-        workgroups: makeWorkgroupCounts(outCount, 1, 1),
-        label: `${labelPrefix}:reduce:${pass}`
-      });
-      if (isFinal) break;
-      inRes = outRes;
-      n = outCount;
-      pass++;
-    }
-  }
-  encodeArgReduceF32Scalar(commands, op, input, inputCount, out, labelPrefix) {
-    assert(Number.isInteger(inputCount) && inputCount > 0, "encodeArgReduceF32Scalar expects inputCount > 0");
-    let inRes = input;
-    let n = inputCount;
-    let inStrideBytes = 4;
-    let pass = 0;
-    while (true) {
-      const outCount = ceilDiv(n, 512);
-      const isFinal = outCount <= 1;
-      const outRes = isFinal ? out : this.scratch.acquire(outCount * 8, `${labelPrefix}:argreduce:${pass}`);
-      const pipeline = pass === 0 ? this.getArgReduceInitialPipeline(op) : this.getArgReducePairsPipeline(op);
-      const bg = pipeline.createBindGroup(0, {
-        0: this.bindSized(inRes, n * inStrideBytes),
-        1: this.bindSized(outRes, outCount * 8)
-      }, `${labelPrefix}:argreduce:${pass}:bg`);
-      commands.push({
-        pipeline,
-        bindGroups: [bg],
-        workgroups: makeWorkgroupCounts(outCount, 1, 1),
-        label: `${labelPrefix}:argreduce:${pass}`
-      });
-      if (isFinal) break;
-      inRes = outRes;
-      n = outCount;
-      inStrideBytes = 8;
-      pass++;
+          transfer.encode(encoder);
+        }
+        if (at < commands.length) encodeDispatchBatchWithLimit(encoder, at === 0 ? commands : commands.slice(at), opts.label, limit);
+        if (!opts.encoder) this.queue.submit([encoder.finish()]);
+      }
+      return result;
+    } catch (error) {
+      for (const array of owned) array.destroy();
+      throw error;
+    } finally {
+      this.scratch.reset(opts.encoder);
     }
   }
   getScanBlockExclusiveU32Pipeline() {
@@ -22602,7 +25773,7 @@ var ComputeKernels = class {
     });
   }
   encodeScanExclusiveU32Into(commands, input, count, out, labelPrefix) {
-    assert(Number.isInteger(count) && count >= 0, `encodeScanExclusiveU32Into: count must be an integer >= 0 (got ${count})`);
+    assert(Number.isInteger(count) && count >= 0, () => `encodeScanExclusiveU32Into: count must be an integer >= 0 (got ${count})`);
     if (count === 0) return;
     const numBlocks = ceilDiv(count, 1024);
     const blockSums = this.scratch.acquire(numBlocks * 4, `${labelPrefix}:blockSums`);
@@ -22616,7 +25787,7 @@ var ComputeKernels = class {
       commands.push({
         pipeline,
         bindGroups: [bg],
-        workgroups: makeWorkgroupCounts(numBlocks, 1, 1),
+        workgroups: this.workgroups(count, 1024),
         label: `${labelPrefix}:scanBlocks`
       });
     }
@@ -22632,7 +25803,7 @@ var ComputeKernels = class {
       commands.push({
         pipeline,
         bindGroups: [bg],
-        workgroups: workgroups1D(count, 256),
+        workgroups: this.workgroups(count, 256),
         label: `${labelPrefix}:addOffsets`
       });
     }
@@ -22649,7 +25820,7 @@ var ComputeKernels = class {
     commands.push({
       pipeline,
       bindGroups: [bg],
-      workgroups: makeWorkgroupCounts(numBlocks, 1, 1),
+      workgroups: this.workgroups(count, 1024),
       label: `${labelPrefix}:scanBlocks`
     });
     if (numBlocks <= 1) return;
@@ -22663,7 +25834,7 @@ var ComputeKernels = class {
     commands.push({
       pipeline: addPipeline,
       bindGroups: [addBg],
-      workgroups: workgroups1D(count, 256),
+      workgroups: this.workgroups(count, 256),
       label: `${labelPrefix}:addOffsets`
     });
   }
@@ -22794,25 +25965,6 @@ var ComputeKernels = class {
       });
     });
   }
-  getCopyF32Pipeline() {
-    const key = "kernels:copy:f32";
-    return this.getPipeline(key, () => {
-      return new ComputePipeline(this.device, {
-        label: key,
-        code: copy_f32_default,
-        entryPoint: "main",
-        bindGroups: [
-          {
-            label: `${key}:bg0`,
-            entries: [
-              storageBufferLayout({ binding: 0, readOnly: true }),
-              storageBufferLayout({ binding: 1, readOnly: false })
-            ]
-          }
-        ]
-      });
-    });
-  }
   getCopyU32Pipeline() {
     const key = "kernels:copy:u32";
     return this.getPipeline(key, () => {
@@ -22893,12 +26045,12 @@ var ComputeKernels = class {
       });
     });
   }
-  getAddF32Pipeline() {
-    const key = "kernels:add:f32";
+  getElementwisePipeline(op, kind) {
+    const key = ELEMENTWISE_KEYS[op][kind];
     return this.getPipeline(key, () => {
       return new ComputePipeline(this.device, {
         label: key,
-        code: add_f32_default,
+        code: ELEMENTWISE_WGSL[op][kind],
         entryPoint: "main",
         bindGroups: [
           {
@@ -22913,172 +26065,12 @@ var ComputeKernels = class {
       });
     });
   }
-  getAddU32Pipeline() {
-    const key = "kernels:add:u32";
+  getSclPipeline(kind) {
+    const key = SCL_KEYS[kind];
     return this.getPipeline(key, () => {
       return new ComputePipeline(this.device, {
         label: key,
-        code: add_u32_default,
-        entryPoint: "main",
-        bindGroups: [
-          {
-            label: `${key}:bg0`,
-            entries: [
-              storageBufferLayout({ binding: 0, readOnly: true }),
-              storageBufferLayout({ binding: 1, readOnly: true }),
-              storageBufferLayout({ binding: 2, readOnly: false })
-            ]
-          }
-        ]
-      });
-    });
-  }
-  getAddC64Pipeline() {
-    const key = "kernels:add:c64";
-    return this.getPipeline(key, () => {
-      return new ComputePipeline(this.device, {
-        label: key,
-        code: add_c64_default,
-        entryPoint: "main",
-        bindGroups: [
-          {
-            label: `${key}:bg0`,
-            entries: [
-              storageBufferLayout({ binding: 0, readOnly: true }),
-              storageBufferLayout({ binding: 1, readOnly: true }),
-              storageBufferLayout({ binding: 2, readOnly: false })
-            ]
-          }
-        ]
-      });
-    });
-  }
-  getSubF32Pipeline() {
-    const key = "kernels:sub:f32";
-    return this.getPipeline(key, () => {
-      return new ComputePipeline(this.device, {
-        label: key,
-        code: sub_f32_default,
-        entryPoint: "main",
-        bindGroups: [
-          {
-            label: `${key}:bg0`,
-            entries: [
-              storageBufferLayout({ binding: 0, readOnly: true }),
-              storageBufferLayout({ binding: 1, readOnly: true }),
-              storageBufferLayout({ binding: 2, readOnly: false })
-            ]
-          }
-        ]
-      });
-    });
-  }
-  getSubU32Pipeline() {
-    const key = "kernels:sub:u32";
-    return this.getPipeline(key, () => {
-      return new ComputePipeline(this.device, {
-        label: key,
-        code: sub_u32_default,
-        entryPoint: "main",
-        bindGroups: [
-          {
-            label: `${key}:bg0`,
-            entries: [
-              storageBufferLayout({ binding: 0, readOnly: true }),
-              storageBufferLayout({ binding: 1, readOnly: true }),
-              storageBufferLayout({ binding: 2, readOnly: false })
-            ]
-          }
-        ]
-      });
-    });
-  }
-  getSubC64Pipeline() {
-    const key = "kernels:sub:c64";
-    return this.getPipeline(key, () => {
-      return new ComputePipeline(this.device, {
-        label: key,
-        code: sub_c64_default,
-        entryPoint: "main",
-        bindGroups: [
-          {
-            label: `${key}:bg0`,
-            entries: [
-              storageBufferLayout({ binding: 0, readOnly: true }),
-              storageBufferLayout({ binding: 1, readOnly: true }),
-              storageBufferLayout({ binding: 2, readOnly: false })
-            ]
-          }
-        ]
-      });
-    });
-  }
-  getMulF32Pipeline() {
-    const key = "kernels:mul:f32";
-    return this.getPipeline(key, () => {
-      return new ComputePipeline(this.device, {
-        label: key,
-        code: mul_f32_default,
-        entryPoint: "main",
-        bindGroups: [
-          {
-            label: `${key}:bg0`,
-            entries: [
-              storageBufferLayout({ binding: 0, readOnly: true }),
-              storageBufferLayout({ binding: 1, readOnly: true }),
-              storageBufferLayout({ binding: 2, readOnly: false })
-            ]
-          }
-        ]
-      });
-    });
-  }
-  getMulU32Pipeline() {
-    const key = "kernels:mul:u32";
-    return this.getPipeline(key, () => {
-      return new ComputePipeline(this.device, {
-        label: key,
-        code: mul_u32_default,
-        entryPoint: "main",
-        bindGroups: [
-          {
-            label: `${key}:bg0`,
-            entries: [
-              storageBufferLayout({ binding: 0, readOnly: true }),
-              storageBufferLayout({ binding: 1, readOnly: true }),
-              storageBufferLayout({ binding: 2, readOnly: false })
-            ]
-          }
-        ]
-      });
-    });
-  }
-  getMulC64Pipeline() {
-    const key = "kernels:mul:c64";
-    return this.getPipeline(key, () => {
-      return new ComputePipeline(this.device, {
-        label: key,
-        code: mul_c64_default,
-        entryPoint: "main",
-        bindGroups: [
-          {
-            label: `${key}:bg0`,
-            entries: [
-              storageBufferLayout({ binding: 0, readOnly: true }),
-              storageBufferLayout({ binding: 1, readOnly: true }),
-              storageBufferLayout({ binding: 2, readOnly: false })
-            ]
-          }
-        ]
-      });
-    });
-  }
-  getSclF32Pipeline() {
-    const key = "kernels:scl:f32";
-    return this.getPipeline(key, () => {
-      return new ComputePipeline(this.device, {
-        label: key,
-        code: scl_f32_default,
+        code: SCL_WGSL[kind],
         entryPoint: "main",
         bindGroups: [
           {
@@ -23093,52 +26085,12 @@ var ComputeKernels = class {
       });
     });
   }
-  getSclU32Pipeline() {
-    const key = "kernels:scl:u32";
+  getDotPipeline(kind) {
+    const key = DOT_KEYS[kind];
     return this.getPipeline(key, () => {
       return new ComputePipeline(this.device, {
         label: key,
-        code: scl_u32_default,
-        entryPoint: "main",
-        bindGroups: [
-          {
-            label: `${key}:bg0`,
-            entries: [
-              storageBufferLayout({ binding: 0, readOnly: true }),
-              storageBufferLayout({ binding: 1, readOnly: false }),
-              storageBufferLayout({ binding: 2, readOnly: true })
-            ]
-          }
-        ]
-      });
-    });
-  }
-  getSclC64Pipeline() {
-    const key = "kernels:scl:c64";
-    return this.getPipeline(key, () => {
-      return new ComputePipeline(this.device, {
-        label: key,
-        code: scl_c64_default,
-        entryPoint: "main",
-        bindGroups: [
-          {
-            label: `${key}:bg0`,
-            entries: [
-              storageBufferLayout({ binding: 0, readOnly: true }),
-              storageBufferLayout({ binding: 1, readOnly: false }),
-              storageBufferLayout({ binding: 2, readOnly: true })
-            ]
-          }
-        ]
-      });
-    });
-  }
-  getDotF32Pipeline() {
-    const key = "kernels:dot:f32";
-    return this.getPipeline(key, () => {
-      return new ComputePipeline(this.device, {
-        label: key,
-        code: dot_f32_default,
+        code: DOT_WGSL[kind],
         entryPoint: "main",
         bindGroups: [
           {
@@ -23153,72 +26105,12 @@ var ComputeKernels = class {
       });
     });
   }
-  getDotU32Pipeline() {
-    const key = "kernels:dot:u32";
+  getAxpyPipeline(kind) {
+    const key = AXPY_KEYS[kind];
     return this.getPipeline(key, () => {
       return new ComputePipeline(this.device, {
         label: key,
-        code: dot_u32_default,
-        entryPoint: "main",
-        bindGroups: [
-          {
-            label: `${key}:bg0`,
-            entries: [
-              storageBufferLayout({ binding: 0, readOnly: true }),
-              storageBufferLayout({ binding: 1, readOnly: true }),
-              storageBufferLayout({ binding: 2, readOnly: false })
-            ]
-          }
-        ]
-      });
-    });
-  }
-  getDotC64Pipeline() {
-    const key = "kernels:dot:c64";
-    return this.getPipeline(key, () => {
-      return new ComputePipeline(this.device, {
-        label: key,
-        code: dot_c64_default,
-        entryPoint: "main",
-        bindGroups: [
-          {
-            label: `${key}:bg0`,
-            entries: [
-              storageBufferLayout({ binding: 0, readOnly: true }),
-              storageBufferLayout({ binding: 1, readOnly: true }),
-              storageBufferLayout({ binding: 2, readOnly: false })
-            ]
-          }
-        ]
-      });
-    });
-  }
-  getDotC64ReducePipeline() {
-    const key = "kernels:dot:c64:reduce";
-    return this.getPipeline(key, () => {
-      return new ComputePipeline(this.device, {
-        label: key,
-        code: dot_c64_default,
-        entryPoint: "reduce",
-        bindGroups: [
-          {
-            label: `${key}:bg0`,
-            entries: [
-              storageBufferLayout({ binding: 0, readOnly: true }),
-              storageBufferLayout({ binding: 1, readOnly: true }),
-              storageBufferLayout({ binding: 2, readOnly: false })
-            ]
-          }
-        ]
-      });
-    });
-  }
-  getAxpyF32Pipeline() {
-    const key = "kernels:axpy:f32";
-    return this.getPipeline(key, () => {
-      return new ComputePipeline(this.device, {
-        label: key,
-        code: axpy_f32_default,
+        code: AXPY_WGSL[kind],
         entryPoint: "main",
         bindGroups: [
           {
@@ -23234,12 +26126,12 @@ var ComputeKernels = class {
       });
     });
   }
-  getAxpyU32Pipeline() {
-    const key = "kernels:axpy:u32";
+  getMatmulPipeline(kind) {
+    const key = MATMUL_KEYS[kind];
     return this.getPipeline(key, () => {
       return new ComputePipeline(this.device, {
         label: key,
-        code: axpy_u32_default,
+        code: MATMUL_WGSL[kind],
         entryPoint: "main",
         bindGroups: [
           {
@@ -23255,76 +26147,14 @@ var ComputeKernels = class {
       });
     });
   }
-  getAxpyC64Pipeline() {
-    const key = "kernels:axpy:c64";
+  getStridedPipeline(op, kind) {
+    const key = STRIDED_KEYS[op][kind];
     return this.getPipeline(key, () => {
       return new ComputePipeline(this.device, {
         label: key,
-        code: axpy_c64_default,
+        code: elementwise_strided_default,
         entryPoint: "main",
-        bindGroups: [
-          {
-            label: `${key}:bg0`,
-            entries: [
-              storageBufferLayout({ binding: 0, readOnly: true }),
-              storageBufferLayout({ binding: 1, readOnly: true }),
-              storageBufferLayout({ binding: 2, readOnly: false }),
-              storageBufferLayout({ binding: 3, readOnly: true })
-            ]
-          }
-        ]
-      });
-    });
-  }
-  getGemmF32Pipeline() {
-    const key = "kernels:gemm:f32";
-    return this.getPipeline(key, () => {
-      return new ComputePipeline(this.device, {
-        label: key,
-        code: gemm_f32_default,
-        entryPoint: "main",
-        bindGroups: [
-          {
-            label: `${key}:bg0`,
-            entries: [
-              storageBufferLayout({ binding: 0, readOnly: true }),
-              storageBufferLayout({ binding: 1, readOnly: true }),
-              storageBufferLayout({ binding: 2, readOnly: false }),
-              storageBufferLayout({ binding: 3, readOnly: true })
-            ]
-          }
-        ]
-      });
-    });
-  }
-  getGemmU32Pipeline() {
-    const key = "kernels:gemm:u32";
-    return this.getPipeline(key, () => {
-      return new ComputePipeline(this.device, {
-        label: key,
-        code: gemm_u32_default,
-        entryPoint: "main",
-        bindGroups: [
-          {
-            label: `${key}:bg0`,
-            entries: [
-              storageBufferLayout({ binding: 0, readOnly: true }),
-              storageBufferLayout({ binding: 1, readOnly: true }),
-              storageBufferLayout({ binding: 2, readOnly: false }),
-              storageBufferLayout({ binding: 3, readOnly: true })
-            ]
-          }
-        ]
-      });
-    });
-  }
-  getGemmC64Pipeline() {
-    const key = "kernels:gemm:c64";
-    return this.getPipeline(key, () => {
-      return new ComputePipeline(this.device, {
-        label: key,
-        code: gemm_c64_default,
-        entryPoint: "main",
+        constants: { OPERATION: STRIDED_OPERATION[op], KIND: STRIDED_KIND[kind] },
         bindGroups: [
           {
             label: `${key}:bg0`,
@@ -23583,23 +26413,8 @@ var ComputeKernels = class {
       });
     });
   }
-  encodeCopyF32(commands, src, count, dst, labelPrefix) {
-    assert(Number.isInteger(count) && count >= 0, `encodeCopyF32: count must be an integer >= 0 (got ${count})`);
-    if (count === 0) return;
-    const pipeline = this.getCopyF32Pipeline();
-    const bg = pipeline.createBindGroup(0, {
-      0: this.bindSized(src, count * 4),
-      1: this.bindSized(dst, count * 4)
-    }, `${labelPrefix}:copy:bg`);
-    commands.push({
-      pipeline,
-      bindGroups: [bg],
-      workgroups: workgroups1D(count, 256),
-      label: `${labelPrefix}:copy`
-    });
-  }
   encodeCopyU32(commands, src, count, dst, labelPrefix) {
-    assert(Number.isInteger(count) && count >= 0, `encodeCopyU32: count must be an integer >= 0 (got ${count})`);
+    assert(Number.isInteger(count) && count >= 0, () => `encodeCopyU32: count must be an integer >= 0 (got ${count})`);
     if (count === 0) return;
     const pipeline = this.getCopyU32Pipeline();
     const bg = pipeline.createBindGroup(0, {
@@ -23609,982 +26424,696 @@ var ComputeKernels = class {
     commands.push({
       pipeline,
       bindGroups: [bg],
-      workgroups: workgroups1D(count, 256),
+      workgroups: this.workgroups(count, 256),
       label: `${labelPrefix}:copy`
     });
   }
-  resolveVectorPairCount(a, b, elemBytes, count, label) {
-    assertByteLengthMultipleOf(a.byteLength, elemBytes, `${label}: a`);
-    assertByteLengthMultipleOf(b.byteLength, elemBytes, `${label}: b`);
-    const aCount = a.byteLength / elemBytes;
-    const bCount = b.byteLength / elemBytes;
-    if (count === void 0) {
-      assert(aCount === bCount, `${label}: input logical lengths must match when count is omitted (${aCount} != ${bCount})`);
-      return aCount;
-    }
-    assert(Number.isInteger(count) && count >= 0, `${label}: count must be an integer >= 0 (got ${count})`);
-    assert(count <= aCount, `${label}: a has insufficient capacity for count ${count}`);
-    assert(count <= bCount, `${label}: b has insufficient capacity for count ${count}`);
-    return count;
-  }
-  resolveVectorOutput(a, b, elemBytes, count, out, label) {
-    const result = out ?? new StorageBuffer(this.device, this.queue, { label: `${label}:out`, byteLength: count * elemBytes, copySrc: true });
-    assertByteLengthMultipleOf(result.byteLength, elemBytes, `${label}: out`);
-    assert(result.byteLength >= count * elemBytes, `${label}: out has insufficient capacity for count ${count}`);
-    assert(result !== a && result !== b, `${label}: out must be distinct from all inputs`);
-    return result;
-  }
-  validateGemmDimensions(m, n, k, label) {
-    assert(Number.isInteger(m) && m >= 0, `${label}: m must be an integer >= 0 (got ${m})`);
-    assert(Number.isInteger(n) && n >= 0, `${label}: n must be an integer >= 0 (got ${n})`);
-    assert(Number.isInteger(k) && k >= 0, `${label}: k must be an integer >= 0 (got ${k})`);
-    assert(m <= 4294967295 && n <= 4294967295 && k <= 4294967295, `${label}: dimensions must fit in u32`);
-    const aCount = m * k;
-    const bCount = k * n;
-    const cCount = m * n;
-    assert(Number.isSafeInteger(aCount) && Number.isSafeInteger(bCount) && Number.isSafeInteger(cCount), `${label}: matrix element-count overflow`);
-    assert(aCount <= 4294967295 && bCount <= 4294967295 && cCount <= 4294967295, `${label}: matrix element count must fit in u32`);
-    return { aCount, bCount, cCount };
-  }
-  addF32(a, b, opts = {}) {
-    const count = this.resolveVectorPairCount(a, b, 4, opts.count, "addF32");
-    const out = this.resolveVectorOutput(a, b, 4, count, opts.out, "addF32");
-    if (count === 0) return out;
-    const pipeline = this.getAddF32Pipeline();
-    const bg = pipeline.createBindGroup(0, { 0: this.bindSized(a, count * 4), 1: this.bindSized(b, count * 4), 2: this.bindSized(out, count * 4) }, "addF32:bg");
-    this.execute([{ pipeline, bindGroups: [bg], workgroups: workgroups1D(count, 256), label: "addF32" }], opts);
-    return out;
-  }
-  addU32(a, b, opts = {}) {
-    const count = this.resolveVectorPairCount(a, b, 4, opts.count, "addU32");
-    const out = this.resolveVectorOutput(a, b, 4, count, opts.out, "addU32");
-    if (count === 0) return out;
-    const pipeline = this.getAddU32Pipeline();
-    const bg = pipeline.createBindGroup(0, { 0: this.bindSized(a, count * 4), 1: this.bindSized(b, count * 4), 2: this.bindSized(out, count * 4) }, "addU32:bg");
-    this.execute([{ pipeline, bindGroups: [bg], workgroups: workgroups1D(count, 256), label: "addU32" }], opts);
-    return out;
-  }
-  addC64(a, b, opts = {}) {
-    const count = this.resolveVectorPairCount(a, b, 8, opts.count, "addC64");
-    const out = this.resolveVectorOutput(a, b, 8, count, opts.out, "addC64");
-    if (count === 0) return out;
-    const pipeline = this.getAddC64Pipeline();
-    const bg = pipeline.createBindGroup(0, { 0: this.bindSized(a, count * 8), 1: this.bindSized(b, count * 8), 2: this.bindSized(out, count * 8) }, "addC64:bg");
-    this.execute([{ pipeline, bindGroups: [bg], workgroups: workgroups1D(count, 256), label: "addC64" }], opts);
-    return out;
-  }
-  subF32(a, b, opts = {}) {
-    const count = this.resolveVectorPairCount(a, b, 4, opts.count, "subF32");
-    const out = this.resolveVectorOutput(a, b, 4, count, opts.out, "subF32");
-    if (count === 0) return out;
-    const pipeline = this.getSubF32Pipeline();
-    const bg = pipeline.createBindGroup(0, { 0: this.bindSized(a, count * 4), 1: this.bindSized(b, count * 4), 2: this.bindSized(out, count * 4) }, "subF32:bg");
-    this.execute([{ pipeline, bindGroups: [bg], workgroups: workgroups1D(count, 256), label: "subF32" }], opts);
-    return out;
-  }
-  subU32(a, b, opts = {}) {
-    const count = this.resolveVectorPairCount(a, b, 4, opts.count, "subU32");
-    const out = this.resolveVectorOutput(a, b, 4, count, opts.out, "subU32");
-    if (count === 0) return out;
-    const pipeline = this.getSubU32Pipeline();
-    const bg = pipeline.createBindGroup(0, { 0: this.bindSized(a, count * 4), 1: this.bindSized(b, count * 4), 2: this.bindSized(out, count * 4) }, "subU32:bg");
-    this.execute([{ pipeline, bindGroups: [bg], workgroups: workgroups1D(count, 256), label: "subU32" }], opts);
-    return out;
-  }
-  subC64(a, b, opts = {}) {
-    const count = this.resolveVectorPairCount(a, b, 8, opts.count, "subC64");
-    const out = this.resolveVectorOutput(a, b, 8, count, opts.out, "subC64");
-    if (count === 0) return out;
-    const pipeline = this.getSubC64Pipeline();
-    const bg = pipeline.createBindGroup(0, { 0: this.bindSized(a, count * 8), 1: this.bindSized(b, count * 8), 2: this.bindSized(out, count * 8) }, "subC64:bg");
-    this.execute([{ pipeline, bindGroups: [bg], workgroups: workgroups1D(count, 256), label: "subC64" }], opts);
-    return out;
-  }
-  mulF32(a, b, opts = {}) {
-    const count = this.resolveVectorPairCount(a, b, 4, opts.count, "mulF32");
-    const out = this.resolveVectorOutput(a, b, 4, count, opts.out, "mulF32");
-    if (count === 0) return out;
-    const pipeline = this.getMulF32Pipeline();
-    const bg = pipeline.createBindGroup(0, { 0: this.bindSized(a, count * 4), 1: this.bindSized(b, count * 4), 2: this.bindSized(out, count * 4) }, "mulF32:bg");
-    this.execute([{ pipeline, bindGroups: [bg], workgroups: workgroups1D(count, 256), label: "mulF32" }], opts);
-    return out;
-  }
-  mulU32(a, b, opts = {}) {
-    const count = this.resolveVectorPairCount(a, b, 4, opts.count, "mulU32");
-    const out = this.resolveVectorOutput(a, b, 4, count, opts.out, "mulU32");
-    if (count === 0) return out;
-    const pipeline = this.getMulU32Pipeline();
-    const bg = pipeline.createBindGroup(0, { 0: this.bindSized(a, count * 4), 1: this.bindSized(b, count * 4), 2: this.bindSized(out, count * 4) }, "mulU32:bg");
-    this.execute([{ pipeline, bindGroups: [bg], workgroups: workgroups1D(count, 256), label: "mulU32" }], opts);
-    return out;
-  }
-  mulC64(a, b, opts = {}) {
-    const count = this.resolveVectorPairCount(a, b, 8, opts.count, "mulC64");
-    const out = this.resolveVectorOutput(a, b, 8, count, opts.out, "mulC64");
-    if (count === 0) return out;
-    const pipeline = this.getMulC64Pipeline();
-    const bg = pipeline.createBindGroup(0, { 0: this.bindSized(a, count * 8), 1: this.bindSized(b, count * 8), 2: this.bindSized(out, count * 8) }, "mulC64:bg");
-    this.execute([{ pipeline, bindGroups: [bg], workgroups: workgroups1D(count, 256), label: "mulC64" }], opts);
-    return out;
-  }
-  sclF32(input, scalar, opts = {}) {
-    const count = this.resolveCount(input, 4, opts.count);
-    const out = this.resolveVectorOutput(input, null, 4, count, opts.out, "sclF32");
-    if (count === 0) return out;
-    const params = this.scratch.acquire(4, "sclF32:params");
-    this.queue.writeBuffer(params, 0, new Float32Array([scalar]));
-    const pipeline = this.getSclF32Pipeline();
-    const bg = pipeline.createBindGroup(0, { 0: this.bindSized(input, count * 4), 1: this.bindSized(out, count * 4), 2: { buffer: params, size: 4 } }, "sclF32:bg");
-    this.execute([{ pipeline, bindGroups: [bg], workgroups: workgroups1D(count, 256), label: "sclF32" }], opts);
-    return out;
-  }
-  sclU32(input, scalar, opts = {}) {
-    assert(Number.isInteger(scalar) && scalar >= 0 && scalar <= 4294967295, `sclU32: scalar must be a u32 integer (got ${scalar})`);
-    const count = this.resolveCount(input, 4, opts.count);
-    const out = this.resolveVectorOutput(input, null, 4, count, opts.out, "sclU32");
-    if (count === 0) return out;
-    const params = this.scratch.acquire(4, "sclU32:params");
-    this.queue.writeBuffer(params, 0, new Uint32Array([scalar]));
-    const pipeline = this.getSclU32Pipeline();
-    const bg = pipeline.createBindGroup(0, { 0: this.bindSized(input, count * 4), 1: this.bindSized(out, count * 4), 2: { buffer: params, size: 4 } }, "sclU32:bg");
-    this.execute([{ pipeline, bindGroups: [bg], workgroups: workgroups1D(count, 256), label: "sclU32" }], opts);
-    return out;
-  }
-  sclC64(input, scalar, opts = {}) {
-    assert(Array.isArray(scalar) && scalar.length === 2 && typeof scalar[0] === "number" && typeof scalar[1] === "number", `sclC64: scalar must be a [real, imaginary] tuple`);
-    const count = this.resolveCount(input, 8, opts.count);
-    const out = this.resolveVectorOutput(input, null, 8, count, opts.out, "sclC64");
-    if (count === 0) return out;
-    const params = this.scratch.acquire(8, "sclC64:params");
-    this.queue.writeBuffer(params, 0, new Float32Array(scalar));
-    const pipeline = this.getSclC64Pipeline();
-    const bg = pipeline.createBindGroup(0, { 0: this.bindSized(input, count * 8), 1: this.bindSized(out, count * 8), 2: { buffer: params, size: 8 } }, "sclC64:bg");
-    this.execute([{ pipeline, bindGroups: [bg], workgroups: workgroups1D(count, 256), label: "sclC64" }], opts);
-    return out;
-  }
-  axpyF32(x, y, alpha, opts = {}) {
-    const count = this.resolveVectorPairCount(x, y, 4, opts.count, "axpyF32");
-    const out = this.resolveVectorOutput(x, y, 4, count, opts.out, "axpyF32");
-    if (count === 0) return out;
-    const params = this.scratch.acquire(4, "axpyF32:params");
-    this.queue.writeBuffer(params, 0, new Float32Array([alpha]));
-    const pipeline = this.getAxpyF32Pipeline();
-    const bg = pipeline.createBindGroup(0, { 0: this.bindSized(x, count * 4), 1: this.bindSized(y, count * 4), 2: this.bindSized(out, count * 4), 3: { buffer: params, size: 4 } }, "axpyF32:bg");
-    this.execute([{ pipeline, bindGroups: [bg], workgroups: workgroups1D(count, 256), label: "axpyF32" }], opts);
-    return out;
-  }
-  axpyU32(x, y, alpha, opts = {}) {
-    assert(Number.isInteger(alpha) && alpha >= 0 && alpha <= 4294967295, `axpyU32: alpha must be a u32 integer (got ${alpha})`);
-    const count = this.resolveVectorPairCount(x, y, 4, opts.count, "axpyU32");
-    const out = this.resolveVectorOutput(x, y, 4, count, opts.out, "axpyU32");
-    if (count === 0) return out;
-    const params = this.scratch.acquire(4, "axpyU32:params");
-    this.queue.writeBuffer(params, 0, new Uint32Array([alpha]));
-    const pipeline = this.getAxpyU32Pipeline();
-    const bg = pipeline.createBindGroup(0, { 0: this.bindSized(x, count * 4), 1: this.bindSized(y, count * 4), 2: this.bindSized(out, count * 4), 3: { buffer: params, size: 4 } }, "axpyU32:bg");
-    this.execute([{ pipeline, bindGroups: [bg], workgroups: workgroups1D(count, 256), label: "axpyU32" }], opts);
-    return out;
-  }
-  axpyC64(x, y, alpha, opts = {}) {
-    assert(Array.isArray(alpha) && alpha.length === 2 && typeof alpha[0] === "number" && typeof alpha[1] === "number", `axpyC64: alpha must be a [real, imaginary] tuple`);
-    const count = this.resolveVectorPairCount(x, y, 8, opts.count, "axpyC64");
-    const out = this.resolveVectorOutput(x, y, 8, count, opts.out, "axpyC64");
-    if (count === 0) return out;
-    const params = this.scratch.acquire(8, "axpyC64:params");
-    this.queue.writeBuffer(params, 0, new Float32Array(alpha));
-    const pipeline = this.getAxpyC64Pipeline();
-    const bg = pipeline.createBindGroup(0, { 0: this.bindSized(x, count * 8), 1: this.bindSized(y, count * 8), 2: this.bindSized(out, count * 8), 3: { buffer: params, size: 8 } }, "axpyC64:bg");
-    this.execute([{ pipeline, bindGroups: [bg], workgroups: workgroups1D(count, 256), label: "axpyC64" }], opts);
-    return out;
-  }
-  dotF32(a, b, opts = {}) {
-    const count = this.resolveVectorPairCount(a, b, 4, opts.count, "dotF32");
-    const out = opts.out ?? new StorageBuffer(this.device, this.queue, { label: "dotF32:out", byteLength: 4, copySrc: true });
-    assertByteLengthMultipleOf(out.byteLength, 4, "dotF32: out");
-    assert(out.byteLength >= 4, "dotF32: out must be at least 4 bytes");
-    assert(out !== a && out !== b, "dotF32: out must be distinct from all inputs");
-    if (count === 0) {
-      this.writeScalarF32(out, 0);
-      return out;
-    }
-    const commands = [];
-    const partialCount = ceilDiv(count, 512);
-    const partial = partialCount === 1 ? out : this.scratch.acquire(partialCount * 4, "dotF32:partial");
-    const pipeline = this.getDotF32Pipeline();
-    const bg = pipeline.createBindGroup(0, { 0: this.bindSized(a, count * 4), 1: this.bindSized(b, count * 4), 2: this.bindSized(partial, partialCount * 4) }, "dotF32:bg");
-    commands.push({ pipeline, bindGroups: [bg], workgroups: makeWorkgroupCounts(partialCount, 1, 1), label: "dotF32" });
-    if (partialCount > 1) this.encodeReduceScalar(commands, "f32", "sum", partial, partialCount, out, "dotF32");
-    this.execute(commands, opts);
-    return out;
-  }
-  dotU32(a, b, opts = {}) {
-    const count = this.resolveVectorPairCount(a, b, 4, opts.count, "dotU32");
-    const out = opts.out ?? new StorageBuffer(this.device, this.queue, { label: "dotU32:out", byteLength: 4, copySrc: true });
-    assertByteLengthMultipleOf(out.byteLength, 4, "dotU32: out");
-    assert(out.byteLength >= 4, "dotU32: out must be at least 4 bytes");
-    assert(out !== a && out !== b, "dotU32: out must be distinct from all inputs");
-    if (count === 0) {
-      this.writeScalarU32(out, 0);
-      return out;
-    }
-    const commands = [];
-    const partialCount = ceilDiv(count, 512);
-    const partial = partialCount === 1 ? out : this.scratch.acquire(partialCount * 4, "dotU32:partial");
-    const pipeline = this.getDotU32Pipeline();
-    const bg = pipeline.createBindGroup(0, { 0: this.bindSized(a, count * 4), 1: this.bindSized(b, count * 4), 2: this.bindSized(partial, partialCount * 4) }, "dotU32:bg");
-    commands.push({ pipeline, bindGroups: [bg], workgroups: makeWorkgroupCounts(partialCount, 1, 1), label: "dotU32" });
-    if (partialCount > 1) this.encodeReduceScalar(commands, "u32", "sum", partial, partialCount, out, "dotU32");
-    this.execute(commands, opts);
-    return out;
-  }
-  dotC64(a, b, opts = {}) {
-    const count = this.resolveVectorPairCount(a, b, 8, opts.count, "dotC64");
-    const out = opts.out ?? new StorageBuffer(this.device, this.queue, { label: "dotC64:out", byteLength: 8, copySrc: true });
-    assertByteLengthMultipleOf(out.byteLength, 8, "dotC64: out");
-    assert(out.byteLength >= 8, "dotC64: out must be at least 8 bytes");
-    assert(out !== a && out !== b, "dotC64: out must be distinct from all inputs");
-    if (count === 0) {
-      this.queue.writeBuffer(out.buffer, 0, new Float32Array([0, 0]));
-      return out;
-    }
-    const commands = [];
-    let n = count;
-    let input = a;
-    let pass = 0;
-    while (true) {
-      const partialCount = ceilDiv(n, 512);
-      const partial = partialCount === 1 ? out : this.scratch.acquire(partialCount * 8, `dotC64:partial:${pass}`);
-      const pipeline = pass === 0 ? this.getDotC64Pipeline() : this.getDotC64ReducePipeline();
-      const second = pass === 0 ? b : input;
-      const bg = pipeline.createBindGroup(0, { 0: this.bindSized(input, n * 8), 1: this.bindSized(second, n * 8), 2: this.bindSized(partial, partialCount * 8) }, `dotC64:${pass}:bg`);
-      commands.push({ pipeline, bindGroups: [bg], workgroups: makeWorkgroupCounts(partialCount, 1, 1), label: `dotC64:${pass}` });
-      if (partialCount === 1) break;
-      input = partial;
-      n = partialCount;
-      pass++;
-    }
-    this.execute(commands, opts);
-    return out;
-  }
-  gemmF32(a, b, m, n, k, opts = {}) {
-    const sizes = this.validateGemmDimensions(m, n, k, "gemmF32");
-    assertByteLengthMultipleOf(a.byteLength, 4, "gemmF32: a");
-    assertByteLengthMultipleOf(b.byteLength, 4, "gemmF32: b");
-    assert(a.byteLength >= sizes.aCount * 4, "gemmF32: a has insufficient capacity");
-    assert(b.byteLength >= sizes.bCount * 4, "gemmF32: b has insufficient capacity");
-    const out = opts.out ?? new StorageBuffer(this.device, this.queue, { label: "gemmF32:out", byteLength: sizes.cCount * 4, copySrc: true });
-    assertByteLengthMultipleOf(out.byteLength, 4, "gemmF32: out");
-    assert(out.byteLength >= sizes.cCount * 4, "gemmF32: out has insufficient capacity");
-    assert(out !== a && out !== b, "gemmF32: out must be distinct from a and b");
-    if (m === 0 || n === 0) return out;
-    const raw = new ArrayBuffer(32);
-    const view = new DataView(raw);
-    view.setUint32(0, m, true);
-    view.setUint32(4, n, true);
-    view.setUint32(8, k, true);
-    view.setFloat32(12, opts.alpha ?? 1, true);
-    view.setFloat32(16, opts.beta ?? 0, true);
-    const params = this.scratch.acquire(32, "gemmF32:params");
-    this.queue.writeBuffer(params, 0, raw);
-    const pipeline = this.getGemmF32Pipeline();
-    const bg = pipeline.createBindGroup(0, { 0: this.bindSized(a, sizes.aCount * 4), 1: this.bindSized(b, sizes.bCount * 4), 2: this.bindSized(out, sizes.cCount * 4), 3: { buffer: params, size: 32 } }, "gemmF32:bg");
-    this.execute([{ pipeline, bindGroups: [bg], workgroups: makeWorkgroupCounts(ceilDiv(n, 16), ceilDiv(m, 16), 1), label: "gemmF32" }], opts);
-    return out;
-  }
-  gemmU32(a, b, m, n, k, opts = {}) {
-    const alpha = opts.alpha ?? 1;
-    const beta = opts.beta ?? 0;
-    assert(Number.isInteger(alpha) && alpha >= 0 && alpha <= 4294967295, `gemmU32: alpha must be a u32 integer (got ${alpha})`);
-    assert(Number.isInteger(beta) && beta >= 0 && beta <= 4294967295, `gemmU32: beta must be a u32 integer (got ${beta})`);
-    const sizes = this.validateGemmDimensions(m, n, k, "gemmU32");
-    assertByteLengthMultipleOf(a.byteLength, 4, "gemmU32: a");
-    assertByteLengthMultipleOf(b.byteLength, 4, "gemmU32: b");
-    assert(a.byteLength >= sizes.aCount * 4, "gemmU32: a has insufficient capacity");
-    assert(b.byteLength >= sizes.bCount * 4, "gemmU32: b has insufficient capacity");
-    const out = opts.out ?? new StorageBuffer(this.device, this.queue, { label: "gemmU32:out", byteLength: sizes.cCount * 4, copySrc: true });
-    assertByteLengthMultipleOf(out.byteLength, 4, "gemmU32: out");
-    assert(out.byteLength >= sizes.cCount * 4, "gemmU32: out has insufficient capacity");
-    assert(out !== a && out !== b, "gemmU32: out must be distinct from a and b");
-    if (m === 0 || n === 0) return out;
-    const data = new Uint32Array(8);
-    data[0] = m;
-    data[1] = n;
-    data[2] = k;
-    data[3] = alpha;
-    data[4] = beta;
-    const params = this.scratch.acquire(32, "gemmU32:params");
-    this.queue.writeBuffer(params, 0, data);
-    const pipeline = this.getGemmU32Pipeline();
-    const bg = pipeline.createBindGroup(0, { 0: this.bindSized(a, sizes.aCount * 4), 1: this.bindSized(b, sizes.bCount * 4), 2: this.bindSized(out, sizes.cCount * 4), 3: { buffer: params, size: 32 } }, "gemmU32:bg");
-    this.execute([{ pipeline, bindGroups: [bg], workgroups: makeWorkgroupCounts(ceilDiv(n, 16), ceilDiv(m, 16), 1), label: "gemmU32" }], opts);
-    return out;
-  }
-  gemmC64(a, b, m, n, k, opts = {}) {
-    const alpha = opts.alpha ?? [1, 0];
-    const beta = opts.beta ?? [0, 0];
-    assert(Array.isArray(alpha) && alpha.length === 2 && typeof alpha[0] === "number" && typeof alpha[1] === "number", `gemmC64: alpha must be a [real, imaginary] tuple`);
-    assert(Array.isArray(beta) && beta.length === 2 && typeof beta[0] === "number" && typeof beta[1] === "number", `gemmC64: beta must be a [real, imaginary] tuple`);
-    const sizes = this.validateGemmDimensions(m, n, k, "gemmC64");
-    assertByteLengthMultipleOf(a.byteLength, 8, "gemmC64: a");
-    assertByteLengthMultipleOf(b.byteLength, 8, "gemmC64: b");
-    assert(a.byteLength >= sizes.aCount * 8, "gemmC64: a has insufficient capacity");
-    assert(b.byteLength >= sizes.bCount * 8, "gemmC64: b has insufficient capacity");
-    const out = opts.out ?? new StorageBuffer(this.device, this.queue, { label: "gemmC64:out", byteLength: sizes.cCount * 8, copySrc: true });
-    assertByteLengthMultipleOf(out.byteLength, 8, "gemmC64: out");
-    assert(out.byteLength >= sizes.cCount * 8, "gemmC64: out has insufficient capacity");
-    assert(out !== a && out !== b, "gemmC64: out must be distinct from a and b");
-    if (m === 0 || n === 0) return out;
-    const raw = new ArrayBuffer(32);
-    const view = new DataView(raw);
-    view.setUint32(0, m, true);
-    view.setUint32(4, n, true);
-    view.setUint32(8, k, true);
-    view.setFloat32(12, alpha[0], true);
-    view.setFloat32(16, alpha[1], true);
-    view.setFloat32(20, beta[0], true);
-    view.setFloat32(24, beta[1], true);
-    const params = this.scratch.acquire(32, "gemmC64:params");
-    this.queue.writeBuffer(params, 0, raw);
-    const aBinding = sizes.aCount === 0 ? this.scratch.acquire(8, "gemmC64:emptyA") : a;
-    const bBinding = sizes.bCount === 0 ? this.scratch.acquire(8, "gemmC64:emptyB") : b;
-    const pipeline = this.getGemmC64Pipeline();
-    const bg = pipeline.createBindGroup(0, { 0: this.bindSized(aBinding, Math.max(8, sizes.aCount * 8)), 1: this.bindSized(bBinding, Math.max(8, sizes.bCount * 8)), 2: this.bindSized(out, sizes.cCount * 8), 3: { buffer: params, size: 32 } }, "gemmC64:bg");
-    this.execute([{ pipeline, bindGroups: [bg], workgroups: makeWorkgroupCounts(ceilDiv(n, 16), ceilDiv(m, 16), 1), label: "gemmC64" }], opts);
-    return out;
-  }
-  copyU32(src, opts = {}) {
-    let count = opts.count;
-    if (count === void 0) {
-      if (src instanceof StorageBuffer) count = this.resolveCount(src, 4, void 0);
-      else assert(false, "copyU32: opts.count is required when src is not a StorageBuffer");
-    }
-    assert(Number.isInteger(count) && count >= 0, `copyU32: count must be an integer >= 0 (got ${count})`);
-    const out = opts.out ?? new StorageBuffer(this.device, this.queue, {
-      label: "copyU32:out",
-      byteLength: count * 4,
-      copySrc: true
-    });
-    assert(out.byteLength >= count * 4, "copyU32: out buffer is too small for requested count");
-    const commands = [];
-    this.encodeCopyU32(commands, src, count, out, "copyU32");
-    this.execute(commands, opts);
-    return out;
-  }
-  reduceU32(input, op, opts = {}) {
-    const count = this.resolveCount(input, 4, opts.count);
-    const out = opts.out ?? new StorageBuffer(this.device, this.queue, {
-      label: `reduceU32:${op}`,
-      byteLength: 4,
-      copySrc: true
-    });
-    assert(out.byteLength >= 4, "reduceU32: out buffer must be at least 4 bytes");
-    if (count === 0) {
-      this.writeScalarU32(out, identityU32(op));
-      return out;
-    }
-    const commands = [];
-    this.encodeReduceScalar(commands, "u32", op, input, count, out, `reduceU32:${op}`);
-    this.execute(commands, opts);
-    return out;
-  }
-  sumU32(input, opts = {}) {
-    return this.reduceU32(input, "sum", opts);
-  }
-  minU32(input, opts = {}) {
-    return this.reduceU32(input, "min", opts);
-  }
-  maxU32(input, opts = {}) {
-    return this.reduceU32(input, "max", opts);
-  }
-  copyF32(src, opts = {}) {
-    let count = opts.count;
-    if (count === void 0) {
-      if (src instanceof StorageBuffer) count = this.resolveCount(src, 4, void 0);
-      else assert(false, "copyF32: opts.count is required when src is not a StorageBuffer");
-    }
-    assert(Number.isInteger(count) && count >= 0, `copyF32: count must be an integer >= 0 (got ${count})`);
-    const out = opts.out ?? new StorageBuffer(this.device, this.queue, {
-      label: "copyF32:out",
-      byteLength: count * 4,
-      copySrc: true
-    });
-    assert(out.byteLength >= count * 4, "copyF32: out buffer is too small for requested count");
-    const commands = [];
-    this.encodeCopyF32(commands, src, count, out, "copyF32");
-    this.execute(commands, opts);
-    return out;
-  }
-  extractScaleValuesF32(src, opts) {
-    assert(!opts.encoder, "extractScaleValuesF32 does not support opts.encoder");
-    const count = opts.count;
-    assert(Number.isInteger(count) && count >= 0, `extractScaleValuesF32: count must be an integer >= 0 (got ${count})`);
-    const componentCount = Math.max(1, Math.min(4, Math.floor(opts.componentCount ?? 1)));
-    const componentIndex = Math.max(0, Math.min(3, Math.floor(opts.componentIndex ?? 0)));
-    const stride = Math.max(componentCount, Math.floor(opts.stride ?? componentCount));
-    const offset = Math.max(0, Math.floor(opts.offset ?? 0));
-    const valueMode = opts.valueMode ?? "component";
-    assert(valueMode === "component" || valueMode === "magnitude", `extractScaleValuesF32: invalid valueMode ${String(valueMode)}`);
-    const requiredSourceFloats = count > 0 ? offset + (count - 1) * stride + componentCount : 0;
-    const srcByteLength = src instanceof StorageBuffer ? src.byteLength : resolveGPUBuffer(src).size;
-    assert(requiredSourceFloats * 4 <= srcByteLength, `extractScaleValuesF32: source range exceeds source buffer capacity (required ${requiredSourceFloats} f32, capacity ${Math.floor(srcByteLength / 4)} f32)`);
-    const values = opts.values ?? new StorageBuffer(this.device, this.queue, {
-      label: "scale:extract:values",
-      byteLength: count * 4,
-      copySrc: true
-    });
-    const flags = opts.flags ?? new StorageBuffer(this.device, this.queue, {
-      label: "scale:extract:flags",
-      byteLength: count * 4,
-      copySrc: true
-    });
-    assert(values.byteLength >= count * 4, "extractScaleValuesF32: values buffer too small for count");
-    assert(flags.byteLength >= count * 4, "extractScaleValuesF32: flags buffer too small for count");
-    if (count === 0) return { values, flags };
-    const params = this.getScaleExtractParamsBuffer();
-    const paramsData = this.scaleExtractParamsData;
-    paramsData[0] = count >>> 0;
-    paramsData[1] = componentCount >>> 0;
-    paramsData[2] = componentIndex >>> 0;
-    paramsData[3] = scaleValueModeToId(valueMode) >>> 0;
-    paramsData[4] = stride >>> 0;
-    paramsData[5] = offset >>> 0;
-    paramsData[6] = 0;
-    paramsData[7] = 0;
-    this.queue.writeBuffer(params, 0, paramsData);
-    const commands = [];
-    const pipeline = this.getScaleExtractF32Pipeline();
-    const bg = pipeline.createBindGroup(0, {
-      0: this.bindSized(src, requiredSourceFloats * 4),
-      1: this.bindSized(values, count * 4),
-      2: this.bindSized(flags, count * 4),
-      3: { buffer: params, size: 32 }
-    }, "scale:extract:bg");
-    commands.push({
-      pipeline,
-      bindGroups: [bg],
-      workgroups: workgroups1D(count, 256),
-      label: "scale:extract"
-    });
-    this.execute(commands, opts);
-    return { values, flags };
-  }
-  histogramF32(values, binCount, opts) {
-    assert(!opts.encoder, "histogramF32 does not support opts.encoder");
-    assert(Number.isInteger(binCount) && binCount >= 0, `histogramF32: binCount must be an integer >= 0 (got ${binCount})`);
-    const count = this.resolveCount(values, 4, opts.count);
-    const bins = opts.bins ?? new StorageBuffer(this.device, this.queue, {
-      label: "histogramF32:bins",
-      byteLength: binCount * 4,
-      copySrc: true
-    });
-    assert(bins.byteLength >= binCount * 4, "histogramF32: bins buffer is too small for binCount");
-    const commands = [];
-    const shouldClear = binCount > 0 && (opts.clear ?? true);
-    const nativeClear = shouldClear && (bins.usage & GPUBufferUsage.COPY_DST) !== 0;
-    if (shouldClear && !nativeClear) {
-      const pipelineClear = this.getHistogramClearPipeline();
-      const bgClear = pipelineClear.createBindGroup(0, {
-        0: this.bindSized(bins, binCount * 4)
-      }, "histogramF32:clear:bg");
-      commands.push({
-        pipeline: pipelineClear,
-        bindGroups: [bgClear],
-        workgroups: workgroups1D(binCount, 256),
-        label: "histogramF32:clear"
-      });
-    }
-    if (count > 0 && binCount > 0 && Number.isFinite(opts.minValue) && Number.isFinite(opts.maxValue) && opts.maxValue > opts.minValue) {
-      const params = this.getScaleHistogramParamsBuffer();
-      const raw = this.scaleHistogramParamsData;
-      const dv = this.scaleHistogramParamsView;
-      dv.setUint32(0, count >>> 0, true);
-      dv.setUint32(4, binCount >>> 0, true);
-      dv.setFloat32(8, opts.minValue, true);
-      dv.setFloat32(12, opts.maxValue, true);
-      this.queue.writeBuffer(params, 0, raw);
-      const local256 = binCount <= 256;
-      const pipelineHist = this.getScaleHistogramF32Pipeline(local256);
-      const bgHist = pipelineHist.createBindGroup(0, {
-        0: this.bindSized(values, count * 4),
-        1: this.bindSized(bins, binCount * 4),
-        2: { buffer: params, size: 16 }
-      }, "histogramF32:hist:bg");
-      commands.push({
-        pipeline: pipelineHist,
-        bindGroups: [bgHist],
-        workgroups: workgroups1D(count, local256 ? 1024 : 256),
-        label: "histogramF32:accum"
-      });
-    }
-    this.executeHistogramCommands(commands, bins, binCount, nativeClear, opts);
-    return bins;
-  }
-  remapScaleF32(input, opts) {
-    assert(!opts.encoder, "remapScaleF32 does not support opts.encoder");
-    const count = this.resolveCount(input, 4, opts.count);
-    const out = opts.out ?? new StorageBuffer(this.device, this.queue, {
-      label: "scale:remap:out",
-      byteLength: count * 4,
-      copySrc: true
-    });
-    assert(out.byteLength >= count * 4, "remapScaleF32: out buffer is too small for requested count");
-    if (count === 0) return out;
-    const transform = normalizeScaleTransform(opts.transform);
-    const packed = this.scaleTransformPacked;
-    packScaleTransform(transform, packed, 0);
-    const params = this.getScaleRemapParamsBuffer();
-    const raw = this.scaleRemapParamsData;
-    const dv = this.scaleRemapParamsView;
-    dv.setUint32(0, count >>> 0, true);
-    const f32 = this.scaleRemapParamsF32;
-    f32[4] = packed[4];
-    f32[5] = packed[5];
-    f32[6] = 0;
-    f32[7] = scaleClampModeToId(transform.clampMode);
-    f32[8] = packed[8];
-    f32[9] = packed[9];
-    f32[10] = packed[10];
-    f32[11] = packed[11];
-    f32[12] = scaleModeToId(transform.mode);
-    f32[13] = packed[13];
-    f32[14] = packed[14];
-    f32[15] = packed[15];
-    f32[16] = packed[16];
-    f32[17] = 0;
-    f32[18] = 0;
-    f32[19] = 0;
-    this.queue.writeBuffer(params, 0, raw);
-    const pipeline = this.getScaleRemapF32Pipeline();
-    const bg = pipeline.createBindGroup(0, {
-      0: this.bindSized(input, count * 4),
-      1: this.bindSized(out, count * 4),
-      2: { buffer: params, size: 80 }
-    }, "scale:remap:bg");
-    this.execute([
-      {
-        pipeline,
-        bindGroups: [bg],
-        workgroups: workgroups1D(count, 256),
-        label: "scale:remap"
-      }
-    ], opts);
-    return out;
-  }
-  reduceF32(input, op, opts = {}) {
-    const count = this.resolveCount(input, 4, opts.count);
-    const out = opts.out ?? new StorageBuffer(this.device, this.queue, {
-      label: `reduceF32:${op}`,
-      byteLength: 4,
-      copySrc: true
-    });
-    assert(out.byteLength >= 4, "reduceF32: out buffer must be at least 4 bytes");
-    if (count === 0) {
-      this.writeScalarF32Bits(out, identityF32Bits(op));
-      return out;
-    }
-    const commands = [];
-    this.encodeReduceScalar(commands, "f32", op, input, count, out, `reduceF32:${op}`);
-    this.execute(commands, opts);
-    return out;
-  }
-  sumF32(input, opts = {}) {
-    return this.reduceF32(input, "sum", opts);
-  }
-  minF32(input, opts = {}) {
-    return this.reduceF32(input, "min", opts);
-  }
-  maxF32(input, opts = {}) {
-    return this.reduceF32(input, "max", opts);
-  }
-  argminF32(input, opts = {}) {
-    return this.argReduceF32(input, "argmin", opts);
-  }
-  argmaxF32(input, opts = {}) {
-    return this.argReduceF32(input, "argmax", opts);
-  }
-  argReduceF32(input, op, opts = {}) {
-    const count = this.resolveCount(input, 4, opts.count);
-    const out = opts.out ?? new StorageBuffer(this.device, this.queue, {
-      label: `argReduceF32:${op}`,
-      byteLength: 8,
-      copySrc: true
-    });
-    assert(out.byteLength >= 8, "argReduceF32: out buffer must be at least 8 bytes");
-    if (count === 0) {
-      const id = identityArgPairBits(op);
-      this.writeArgPairBits(out, id.valueBits, id.index);
-      return out;
-    }
-    const commands = [];
-    this.encodeArgReduceF32Scalar(commands, op, input, count, out, `argReduceF32:${op}`);
-    this.execute(commands, opts);
-    return out;
-  }
-  scanExclusiveU32(input, opts = {}) {
-    const count = this.resolveCount(input, 4, opts.count);
-    const out = opts.out ?? new StorageBuffer(this.device, this.queue, {
-      label: "scanExclusiveU32",
-      byteLength: count * 4,
-      copySrc: true
-    });
-    assert(out.byteLength >= count * 4, "scanExclusiveU32: out buffer is too small for requested count");
-    if (count === 0) return out;
-    const commands = [];
-    this.encodeScanExclusiveU32Into(commands, input, count, out, "scanExclusiveU32");
-    this.execute(commands, opts);
-    return out;
-  }
-  histogramU32(keys, binCount, opts = {}) {
-    assert(Number.isInteger(binCount) && binCount >= 0, `binCount must be an integer >= 0 (got ${binCount})`);
-    const count = this.resolveCount(keys, 4, opts.count);
-    const bins = opts.bins ?? new StorageBuffer(this.device, this.queue, {
-      label: "histogramU32:bins",
-      byteLength: binCount * 4,
-      copySrc: true
-    });
-    assert(bins.byteLength >= binCount * 4, "histogramU32: bins buffer is too small for binCount");
-    const commands = [];
-    const shouldClear = binCount > 0 && (opts.clear ?? true);
-    const nativeClear = shouldClear && (bins.usage & GPUBufferUsage.COPY_DST) !== 0;
-    if (shouldClear && !nativeClear) {
-      const pipelineClear = this.getHistogramClearPipeline();
-      const bgClear = pipelineClear.createBindGroup(0, {
-        0: this.bindSized(bins, binCount * 4)
-      }, "histogramU32:clear:bg");
-      commands.push({
-        pipeline: pipelineClear,
-        bindGroups: [bgClear],
-        workgroups: workgroups1D(binCount, 256),
-        label: "histogramU32:clear"
-      });
-    }
-    if (count > 0 && binCount > 0) {
-      const local256 = binCount <= 256;
-      const pipelineHist = this.getHistogramPipeline(local256);
-      const bgHist = pipelineHist.createBindGroup(0, {
-        0: this.bindSized(keys, count * 4),
-        1: this.bindSized(bins, binCount * 4)
-      }, "histogramU32:hist:bg");
-      commands.push({
-        pipeline: pipelineHist,
-        bindGroups: [bgHist],
-        workgroups: workgroups1D(count, local256 ? 1024 : 256),
-        label: "histogramU32:accum"
-      });
-    }
-    this.executeHistogramCommands(commands, bins, binCount, nativeClear, opts);
-    return bins;
-  }
-  compactU32(input, flags, opts = {}) {
-    return this.compactTyped(input, flags, "u32", opts);
-  }
-  compactF32(input, flags, opts = {}) {
-    return this.compactTyped(input, flags, "f32", opts);
-  }
-  compactTyped(input, flags, type, opts) {
-    const count = this.resolveCount(flags, 4, opts.count);
-    const inputCount = this.resolveCount(input, 4, opts.count);
-    assert(inputCount === count, "compact: input and flags counts must match");
-    const out = opts.out ?? new StorageBuffer(this.device, this.queue, {
-      label: `compact:${type}:out`,
-      byteLength: count * 4,
-      copySrc: true
-    });
-    assert(out.byteLength >= count * 4, "compact: out buffer is too small for requested count");
-    const countOut = new StorageBuffer(this.device, this.queue, {
-      label: `compact:${type}:count`,
-      byteLength: 4,
-      copySrc: true
-    });
-    if (count === 0) {
-      this.writeScalarU32(countOut, 0);
-      return { output: out, count: countOut };
-    }
-    const prefix = this.scratch.acquire(count * 4, `compact:${type}:prefix`);
-    const commands = [];
-    this.encodeScanExclusiveU32Into(commands, flags, count, prefix, `compact:${type}:scan`);
-    {
-      const pipeline = this.getCompactPipeline(type);
-      const bg = pipeline.createBindGroup(0, {
-        0: this.bindSized(input, count * 4),
-        1: this.bindSized(flags, count * 4),
-        2: this.bindSized(prefix, count * 4),
-        3: this.bindSized(out, count * 4),
-        4: this.bindSized(countOut, 4)
-      }, `compact:${type}:compact:bg`);
-      commands.push({
-        pipeline,
-        bindGroups: [bg],
-        workgroups: workgroups1D(count, 256),
-        label: `compact:${type}:scatter`
-      });
-    }
-    this.execute(commands, opts);
-    return { output: out, count: countOut };
-  }
-  radixSortKeysU32(keys, opts = {}) {
-    const count = this.resolveCount(keys, 4, opts.count);
-    const inPlace = opts.inPlace ?? false;
-    const out = inPlace ? keys : opts.out ?? new StorageBuffer(this.device, this.queue, {
-      label: "radixSortKeysU32:out",
-      byteLength: count * 4,
-      copySrc: true
-    });
-    if (!inPlace) assert(out.byteLength >= count * 4, "radixSortKeysU32: out buffer is too small for requested count");
-    if (count <= 1) {
-      if (!inPlace && count === 1) {
-        const commands2 = [];
-        this.encodeCopyU32(commands2, keys, 1, out, "radixSortKeysU32");
-        this.execute(commands2, opts);
-      }
-      return out;
-    }
-    const prefix = this.scratch.acquire(count * 4, "radix:prefix");
-    const scratchKeys = this.scratch.acquire(count * 4, "radix:keysScratch");
-    const bufA = scratchKeys;
+  encodeRadixSortInto(commands, keys, count, out, labelPrefix) {
+    const prefix = this.scratch.acquire(count * 4, `${labelPrefix}:prefix`);
+    const bufA = this.scratch.acquire(count * 4, `${labelPrefix}:keysScratch`);
     const bufB = out;
     let inBuf = keys;
     let outBuf = bufA;
-    const commands = [];
     for (let bit = 0; bit < 32; bit++) {
       this.encodeRadixZeroScanInto(commands, inBuf, count, prefix, bit, `radix:bit${bit}:scan`);
-      {
-        const pipeline = this.getRadixScatterPipeline(bit);
-        const bg = pipeline.createBindGroup(0, {
-          0: this.bindSized(inBuf, count * 4),
-          1: this.bindSized(prefix, count * 4),
-          2: this.bindSized(outBuf, count * 4)
-        }, `radix:bit${bit}:scatter:bg`);
-        commands.push({
-          pipeline,
-          bindGroups: [bg],
-          workgroups: workgroups1D(count, 256),
-          label: `radix:bit${bit}:scatter`
-        });
-      }
+      const pipeline = this.getRadixScatterPipeline(bit);
+      const bg = pipeline.createBindGroup(0, {
+        0: this.bindSized(inBuf, count * 4),
+        1: this.bindSized(prefix, count * 4),
+        2: this.bindSized(outBuf, count * 4)
+      }, `radix:bit${bit}:scatter:bg`);
+      commands.push({
+        pipeline,
+        bindGroups: [bg],
+        workgroups: this.workgroups(count, 256),
+        label: `radix:bit${bit}:scatter`
+      });
       inBuf = outBuf;
       outBuf = outBuf === bufA ? bufB : bufA;
     }
-    if (inPlace) {
-      if (inBuf !== keys) this.encodeCopyU32(commands, inBuf, count, keys, "radixSortKeysU32:finalize");
-      else if (inBuf !== out) this.encodeCopyU32(commands, inBuf, count, out, "radixSortKeysU32:finalize");
-    }
-    this.execute(commands, opts);
-    return out;
+    if (inBuf !== out) this.encodeCopyU32(commands, inBuf, count, out, `${labelPrefix}:finalize`);
   }
-  radixSortPairsU32(keys, values, opts = {}) {
-    assert(keys !== values, "radixSortPairsU32: keys and values must be distinct StorageBuffer instances");
-    const count = this.resolveCount(keys, 4, opts.count);
-    this.resolveCount(values, 4, count);
-    const inPlace = opts.inPlace ?? false;
-    assert(!(inPlace && (opts.outKeys !== void 0 || opts.outValues !== void 0)), "radixSortPairsU32: outKeys/outValues are not supported when inPlace is true");
-    const outKeys = inPlace ? keys : opts.outKeys ?? new StorageBuffer(this.device, this.queue, {
-      label: "radixSortPairsU32:outKeys",
-      byteLength: count * 4,
-      copySrc: true
-    });
-    const outValues = inPlace ? values : opts.outValues ?? new StorageBuffer(this.device, this.queue, {
-      label: "radixSortPairsU32:outValues",
-      byteLength: count * 4,
-      copySrc: true
-    });
-    if (!inPlace) {
-      assertByteLengthMultipleOf(outKeys.byteLength, 4, "radixSortPairsU32: outKeys");
-      assertByteLengthMultipleOf(outValues.byteLength, 4, "radixSortPairsU32: outValues");
-      assert(outKeys.byteLength >= count * 4, "radixSortPairsU32: outKeys buffer is too small for requested count");
-      assert(outValues.byteLength >= count * 4, "radixSortPairsU32: outValues buffer is too small for requested count");
-      assert(outKeys !== outValues, "radixSortPairsU32: outKeys and outValues must be distinct StorageBuffer instances");
-      assert(outKeys !== keys && outKeys !== values && outValues !== keys && outValues !== values, "radixSortPairsU32: output buffers must be distinct from input buffers unless inPlace is true");
-    }
-    if (count <= 1) {
-      if (!inPlace && count === 1) {
-        const commands2 = [];
-        this.encodeCopyU32(commands2, keys, 1, outKeys, "radixSortPairsU32:keys");
-        this.encodeCopyU32(commands2, values, 1, outValues, "radixSortPairsU32:values");
-        this.execute(commands2, opts);
-      }
-      return { keys: outKeys, values: outValues };
-    }
-    const prefix = this.scratch.acquire(count * 4, "radix:prefix");
-    const scratchKeys = this.scratch.acquire(count * 4, "radix:keysScratch");
-    const scratchValues = this.scratch.acquire(count * 4, "radix:valuesScratch");
-    const keyBufA = scratchKeys;
-    const keyBufB = outKeys;
-    const valueBufA = scratchValues;
-    const valueBufB = outValues;
+  encodeRadixSortPairsInto(commands, keys, values, count, outKeys, outValues, labelPrefix) {
+    const prefix = this.scratch.acquire(count * 4, `${labelPrefix}:prefix`);
+    const keyBufA = this.scratch.acquire(count * 4, `${labelPrefix}:keysScratch`);
+    const valueBufA = this.scratch.acquire(count * 4, `${labelPrefix}:valuesScratch`);
     let inKeys = keys;
     let outKeysBuf = keyBufA;
     let inValues = values;
     let outValuesBuf = valueBufA;
-    const commands = [];
     for (let bit = 0; bit < 32; bit++) {
       this.encodeRadixZeroScanInto(commands, inKeys, count, prefix, bit, `radixPairs:bit${bit}:scan`);
-      {
-        const pipeline = this.getRadixScatterPairsPipeline(bit);
-        const bg = pipeline.createBindGroup(0, {
-          0: this.bindSized(inKeys, count * 4),
-          1: this.bindSized(inValues, count * 4),
-          2: this.bindSized(prefix, count * 4),
-          3: this.bindSized(outKeysBuf, count * 4),
-          4: this.bindSized(outValuesBuf, count * 4)
-        }, `radixPairs:bit${bit}:scatter:bg`);
-        commands.push({
-          pipeline,
-          bindGroups: [bg],
-          workgroups: workgroups1D(count, 256),
-          label: `radixPairs:bit${bit}:scatter`
-        });
-      }
+      const pipeline = this.getRadixScatterPairsPipeline(bit);
+      const bg = pipeline.createBindGroup(0, {
+        0: this.bindSized(inKeys, count * 4),
+        1: this.bindSized(inValues, count * 4),
+        2: this.bindSized(prefix, count * 4),
+        3: this.bindSized(outKeysBuf, count * 4),
+        4: this.bindSized(outValuesBuf, count * 4)
+      }, `radixPairs:bit${bit}:scatter:bg`);
+      commands.push({
+        pipeline,
+        bindGroups: [bg],
+        workgroups: this.workgroups(count, 256),
+        label: `radixPairs:bit${bit}:scatter`
+      });
       inKeys = outKeysBuf;
-      outKeysBuf = outKeysBuf === keyBufA ? keyBufB : keyBufA;
+      outKeysBuf = outKeysBuf === keyBufA ? outKeys : keyBufA;
       inValues = outValuesBuf;
-      outValuesBuf = outValuesBuf === valueBufA ? valueBufB : valueBufA;
+      outValuesBuf = outValuesBuf === valueBufA ? outValues : valueBufA;
     }
-    if (inPlace) {
-      if (inKeys !== keys) this.encodeCopyU32(commands, inKeys, count, keys, "radixSortPairsU32:finalizeKeys");
-      if (inValues !== values) this.encodeCopyU32(commands, inValues, count, values, "radixSortPairsU32:finalizeValues");
-    } else {
-      if (inKeys !== outKeys) this.encodeCopyU32(commands, inKeys, count, outKeys, "radixSortPairsU32:finalizeKeys");
-      if (inValues !== outValues) this.encodeCopyU32(commands, inValues, count, outValues, "radixSortPairsU32:finalizeValues");
-    }
-    this.execute(commands, opts);
-    return { keys: outKeys, values: outValues };
+    if (inKeys !== outKeys) this.encodeCopyU32(commands, inKeys, count, outKeys, `${labelPrefix}:finalizeKeys`);
+    if (inValues !== outValues) this.encodeCopyU32(commands, inValues, count, outValues, `${labelPrefix}:finalizeValues`);
   }
-  luFactorF32Batched(matrices, ipiv, batchCount, n, opts = {}) {
-    assert(!opts.encoder, "luFactorF32Batched does not support opts.encoder");
-    assert(Number.isInteger(batchCount) && batchCount >= 0, `luFactorF32Batched: batchCount must be an integer >= 0 (got ${batchCount})`);
-    assert(Number.isInteger(n) && n >= 0, `luFactorF32Batched: n must be an integer >= 0 (got ${n})`);
-    assert(matrices !== ipiv, "luFactorF32Batched: matrices and ipiv must be distinct StorageBuffer instances");
-    if (batchCount === 0 || n === 0) return;
+  encodeLuFactor(commands, kind, matrices, ipiv, batchCount, n, encoder, labelPrefix) {
     const elemsPerMatrix = n * n;
-    assert(Number.isFinite(elemsPerMatrix) && elemsPerMatrix <= 4294967295, "luFactorF32Batched: n*n overflow");
-    const needBytes = batchCount * elemsPerMatrix * 4;
+    const needBytes = batchCount * elemsPerMatrix * (kind === "c64" ? 8 : 4);
     const ipivBytes = batchCount * n * 4;
-    assert(matrices.byteLength >= needBytes, `luFactorF32Batched: matrices buffer too small (need ${needBytes} bytes, have ${matrices.byteLength})`);
-    assert(ipiv.byteLength >= ipivBytes, `luFactorF32Batched: ipiv buffer too small (need ${ipivBytes} bytes, have ${ipiv.byteLength})`);
     if (n < 160) {
-      const params2 = this.getLuBatchedParamsBuffer();
-      this.queue.writeBuffer(params2, 0, new Uint32Array([batchCount >>> 0, n >>> 0, elemsPerMatrix >>> 0, 0]));
-      const pipeline = this.getLuFactorRealPipeline();
-      const bg = pipeline.createBindGroup(0, { 0: { buffer: params2, size: 16 }, 1: this.bindSized(matrices, needBytes), 2: this.bindSized(ipiv, ipivBytes) }, "luFactorF32Batched:bg");
-      this.execute([{ pipeline, bindGroups: [bg], workgroups: { x: batchCount, y: 1, z: 1 }, label: "luFactorF32Batched" }], opts);
+      const params = this.scratch.params(new Uint32Array([batchCount >>> 0, n >>> 0, elemsPerMatrix >>> 0, 0]), encoder);
+      const pipeline = kind === "c64" ? this.getLuFactorC64SmallPipeline() : this.getLuFactorRealPipeline();
+      const bg = pipeline.createBindGroup(0, { 0: params, 1: this.bindSized(matrices, needBytes), 2: this.bindSized(ipiv, ipivBytes) }, `${labelPrefix}:bg`);
+      commands.push({ pipeline, bindGroups: [bg], workgroups: this.workgroups(batchCount, 1), label: labelPrefix });
       return;
     }
-    const params = this.getLuBlockedParamsBuffer();
-    const leadPipe = this.getLuFactorRealLeadPipeline();
-    const upperPipe = this.getLuFactorRealUpperPipeline();
-    const trailingPipe = this.getLuFactorRealTrailingPipeline();
-    const bgLead = leadPipe.createBindGroup(0, { 0: { buffer: params, size: 32 }, 1: this.bindSized(matrices, needBytes), 2: this.bindSized(ipiv, ipivBytes) }, "luFactorF32:lead:bg");
-    const bgUpper = upperPipe.createBindGroup(0, { 0: { buffer: params, size: 32 }, 1: this.bindSized(matrices, needBytes) }, "luFactorF32:upper:bg");
-    const bgTrailing = trailingPipe.createBindGroup(0, { 0: { buffer: params, size: 32 }, 1: this.bindSized(matrices, needBytes) }, "luFactorF32:trailing:bg");
+    const leadPipe = kind === "c64" ? this.getLuFactorC64LeadPipeline() : this.getLuFactorRealLeadPipeline();
+    const upperPipe = kind === "c64" ? this.getLuFactorC64UpperPipeline() : this.getLuFactorRealUpperPipeline();
+    const trailingPipe = kind === "c64" ? this.getLuFactorC64TrailingPipeline() : this.getLuFactorRealTrailingPipeline();
     const PANEL_B = 16;
     for (let kk = 0; kk < n; kk += PANEL_B) {
       const pw = Math.min(PANEL_B, n - kk);
       const trail = n - (kk + pw);
-      this.queue.writeBuffer(params, 0, new Uint32Array([batchCount >>> 0, n >>> 0, elemsPerMatrix >>> 0, kk >>> 0, pw >>> 0, 0, 0, 0]));
-      const cmds = [{ pipeline: leadPipe, bindGroups: [bgLead], workgroups: { x: batchCount, y: 1, z: 1 }, label: `luFactorF32:lead:kk${kk}` }];
+      const params = this.scratch.params(new Uint32Array([batchCount >>> 0, n >>> 0, elemsPerMatrix >>> 0, kk >>> 0, pw >>> 0, 0, 0, 0]), encoder);
+      const bgLead = leadPipe.createBindGroup(0, { 0: params, 1: this.bindSized(matrices, needBytes), 2: this.bindSized(ipiv, ipivBytes) }, `${labelPrefix}:lead:bg`);
+      commands.push({ pipeline: leadPipe, bindGroups: [bgLead], workgroups: this.workgroups(batchCount, 1), label: `${labelPrefix}:lead:kk${kk}` });
       if (trail > 0) {
+        const bgUpper = upperPipe.createBindGroup(0, { 0: params, 1: this.bindSized(matrices, needBytes) }, `${labelPrefix}:upper:bg`);
+        const bgTrailing = trailingPipe.createBindGroup(0, { 0: params, 1: this.bindSized(matrices, needBytes) }, `${labelPrefix}:trailing:bg`);
         const totalTrsm = batchCount * trail;
-        cmds.push({ pipeline: upperPipe, bindGroups: [bgUpper], workgroups: workgroups1D(totalTrsm, 256), label: `luFactorF32:upper:kk${kk}` });
+        commands.push({ pipeline: upperPipe, bindGroups: [bgUpper], workgroups: this.workgroups(totalTrsm, 256), label: `${labelPrefix}:upper:kk${kk}` });
         const mDim = trail;
         const nDim = trail;
         const tileM = 16;
         const tileN = 8;
         const mTiles = Math.ceil(mDim / tileM);
         const nTiles = Math.ceil(nDim / tileN);
-        cmds.push({ pipeline: trailingPipe, bindGroups: [bgTrailing], workgroups: { x: nTiles, y: mTiles, z: batchCount }, label: `luFactorF32:trailing:kk${kk}` });
+        commands.push({ pipeline: trailingPipe, bindGroups: [bgTrailing], workgroups: this.workgroups(nTiles * mTiles * batchCount, 1), label: `${labelPrefix}:trailing:kk${kk}` });
       }
-      this.execute(cmds, opts);
     }
   }
-  luSolveF32Batched(lu, ipiv, rhs, outX, batchCount, n, opts = {}) {
-    assert(!opts.encoder, "luSolveF32Batched does not support opts.encoder");
-    assert(Number.isInteger(batchCount) && batchCount >= 0, `luSolveF32Batched: batchCount must be an integer >= 0 (got ${batchCount})`);
-    assert(Number.isInteger(n) && n >= 0, `luSolveF32Batched: n must be an integer >= 0 (got ${n})`);
-    assert(lu !== rhs && lu !== outX && lu !== ipiv && rhs !== outX && rhs !== ipiv && outX !== ipiv, "luSolveF32Batched: lu, ipiv, rhs, and outX must be distinct StorageBuffer instances");
-    if (batchCount === 0 || n === 0) return;
-    const elemsPerMatrix = n * n;
-    assert(Number.isFinite(elemsPerMatrix) && elemsPerMatrix <= 4294967295, "luSolveF32Batched: n*n overflow");
-    const luBytes = batchCount * elemsPerMatrix * 4;
-    const rhsBytes = batchCount * n * 4;
-    const ipivBytes = batchCount * n * 4;
-    assert(lu.byteLength >= luBytes, `luSolveF32Batched: lu buffer too small (need ${luBytes} bytes, have ${lu.byteLength})`);
-    assert(ipiv.byteLength >= ipivBytes, `luSolveF32Batched: ipiv buffer too small (need ${ipivBytes} bytes, have ${ipiv.byteLength})`);
-    assert(rhs.byteLength >= rhsBytes, `luSolveF32Batched: rhs buffer too small (need ${rhsBytes} bytes, have ${rhs.byteLength})`);
-    assert(outX.byteLength >= rhsBytes, `luSolveF32Batched: outX buffer too small (need ${rhsBytes} bytes, have ${outX.byteLength})`);
-    const params = this.getLuBatchedParamsBuffer();
-    this.queue.writeBuffer(params, 0, new Uint32Array([batchCount >>> 0, n >>> 0, elemsPerMatrix >>> 0, 0]));
-    const pipeline = n <= 512 ? this.getLuSolveRealSharedPipeline() : this.getLuSolveRealPipeline();
-    const bg = pipeline.createBindGroup(0, { 0: { buffer: params, size: 16 }, 1: this.bindSized(lu, luBytes), 2: this.bindSized(rhs, rhsBytes), 3: this.bindSized(outX, rhsBytes), 4: this.bindSized(ipiv, ipivBytes) }, "luSolveF32Batched:bg");
-    this.execute([{ pipeline, bindGroups: [bg], workgroups: { x: batchCount, y: 1, z: 1 }, label: "luSolveF32Batched" }], opts);
+  encodeLuSolve(commands, kind, lu, ipiv, rhs, x, batchCount, n, encoder, labelPrefix) {
+    const elemBytes = kind === "c64" ? 8 : 4;
+    const params = this.scratch.params(new Uint32Array([batchCount >>> 0, n >>> 0, n * n >>> 0, 0]), encoder);
+    const pipeline = kind === "c64" ? n <= 512 ? this.getLuSolveC64Pipeline() : this.getLuSolveC64LargePipeline() : n <= 512 ? this.getLuSolveRealSharedPipeline() : this.getLuSolveRealPipeline();
+    const rhsBytes = batchCount * n * elemBytes;
+    const bg = pipeline.createBindGroup(0, { 0: params, 1: this.bindSized(lu, batchCount * n * n * elemBytes), 2: this.bindSized(rhs, rhsBytes), 3: this.bindSized(x, rhsBytes), 4: this.bindSized(ipiv, batchCount * n * 4) }, `${labelPrefix}:bg`);
+    commands.push({ pipeline, bindGroups: [bg], workgroups: this.workgroups(batchCount, 1), label: labelPrefix });
   }
-  luFactorC64Batched(matrices, ipiv, batchCount, n, opts = {}) {
-    assert(!opts.encoder, "luFactorC64Batched does not support opts.encoder");
-    assert(Number.isInteger(batchCount) && batchCount >= 0, `luFactorC64Batched: batchCount must be an integer >= 0 (got ${batchCount})`);
-    assert(Number.isInteger(n) && n >= 0, `luFactorC64Batched: n must be an integer >= 0 (got ${n})`);
-    assert(matrices !== ipiv, "luFactorC64Batched: matrices and ipiv must be distinct StorageBuffer instances");
-    if (batchCount === 0 || n === 0) return;
-    const elemsPerMatrix = n * n;
-    assert(Number.isFinite(elemsPerMatrix) && elemsPerMatrix <= 4294967295, "luFactorC64Batched: n*n overflow");
-    const needBytes = batchCount * elemsPerMatrix * 8;
-    const ipivBytes = batchCount * n * 4;
-    assert(matrices.byteLength >= needBytes, `luFactorC64Batched: matrices buffer too small (need ${needBytes} bytes, have ${matrices.byteLength})`);
-    assert(ipiv.byteLength >= ipivBytes, `luFactorC64Batched: ipiv buffer too small (need ${ipivBytes} bytes, have ${ipiv.byteLength})`);
-    if (n < 160) {
-      const params2 = this.getLuBatchedParamsBuffer();
-      this.queue.writeBuffer(params2, 0, new Uint32Array([batchCount >>> 0, n >>> 0, elemsPerMatrix >>> 0, 0]));
-      const pipeline = this.getLuFactorC64SmallPipeline();
-      const bg = pipeline.createBindGroup(0, { 0: { buffer: params2, size: 16 }, 1: this.bindSized(matrices, needBytes), 2: this.bindSized(ipiv, ipivBytes) }, "luFactorC64Batched:bg");
-      this.execute([{ pipeline, bindGroups: [bg], workgroups: { x: batchCount, y: 1, z: 1 }, label: "luFactorC64Batched" }], opts);
+  matmulLayout(a, rowAxis, colAxis, kind, op) {
+    const elem = a.bytesPerElement;
+    const { resource, delta } = this.engine.binding(a, op);
+    const originBytes = delta + a.offsetBytes;
+    const rs = rowAxis >= 0 && a.shape[rowAxis] !== 1 ? a.stridesBytes[rowAxis] : 0;
+    const cs = colAxis >= 0 && a.shape[colAxis] !== 1 ? a.stridesBytes[colAxis] : 0;
+    if (kind === "c64" && originBytes % 8 !== 0) return null;
+    assert(resource.size / elem <= 2147483647, () => `${op}: a ${resource.size}-byte matmul binding exceeds the i32 element-index range`);
+    return { binding: resource, origin: originBytes / elem, rs: rs / elem, cs: cs / elem };
+  }
+  matmulOperand(commands, a, rowAxis, colAxis, kind, encoder, op) {
+    if (a.numel === 0) return { binding: { buffer: this.scratch.acquire(8, `${op}:empty`), offset: 0, size: 8 }, origin: 0, rs: 0, cs: 0 };
+    const native = this.matmulLayout(a, rowAxis, colAxis, kind, op);
+    if (native) return native;
+    return this.matmulLayout(this.engine.stage(a, commands, encoder, op), rowAxis, colAxis, kind, op);
+  }
+  encodeStrided(commands, name, kind, a, b, out, alpha, encoder, op) {
+    const shape = out.shape;
+    const sa = broadcastStrides(a.shape, a.stridesBytes, shape, op), sb = broadcastStrides(b.shape, b.stridesBytes, shape, op);
+    const so = new Array(shape.length);
+    for (let d = shape.length - 1, stride = out.bytesPerElement; d >= 0; d--) {
+      so[d] = stride;
+      stride *= shape[d];
+    }
+    const c = coalesceDims(shape, [sa, sb, so]);
+    assert(c.shape.length <= GPU_MAX_RANK, () => `${op}: strided operands support at most ${GPU_MAX_RANK} dimensions after coalescing (got ${c.shape.length})`);
+    const ba = this.engine.binding(a, op), bb = this.engine.binding(b, op);
+    const t = this.target(commands, out, [ba.resource, bb.resource], encoder, op);
+    const count = out.numel;
+    const words = this.stridedParamsData;
+    words.fill(0);
+    words[0] = count;
+    words[1] = c.shape.length;
+    words[2] = ba.delta + a.offsetBytes;
+    words[3] = bb.delta + b.offsetBytes;
+    words[4] = kind === "c64" ? 4 : 0;
+    words[5] = kind === "c64" ? 4 : 0;
+    if (alpha && kind === "u32") words[6] = alpha[0];
+    else if (alpha) this.stridedAlpha.set(alpha);
+    for (let d = 0; d < c.shape.length; d++) {
+      words[8 + d] = c.shape[d];
+      words[16 + d] = c.strides[0][d] >>> 0;
+      words[24 + d] = c.strides[1][d] >>> 0;
+    }
+    const params = this.scratch.params(words, encoder);
+    const pipeline = this.getStridedPipeline(name, kind);
+    const bg = pipeline.createBindGroup(0, { 0: ba.resource, 1: bb.resource, 2: this.bindSized(t.binding, out.numel * out.bytesPerElement), 3: params }, `${op}:bg`);
+    commands.push({ pipeline, bindGroups: [bg], workgroups: this.workgroups(count, 256), label: op });
+    this.finish(commands, t, encoder, op);
+  }
+  dense(a, b, shape) {
+    return sameShape(a.shape, shape) && sameShape(b.shape, shape) && this.engine.bindable(a) && this.engine.bindable(b);
+  }
+  add(a, b, opts = {}) {
+    return this.elementwise("add", a, b, opts);
+  }
+  sub(a, b, opts = {}) {
+    return this.elementwise("sub", a, b, opts);
+  }
+  mul(a, b, opts = {}) {
+    return this.elementwise("mul", a, b, opts);
+  }
+  elementwise(name, a, b, opts) {
+    const op = kernelOp(name);
+    const x = this.input(a, op, "a", ARITHMETIC);
+    const y = this.input(b, op, "b", ARITHMETIC);
+    this.sameDType(x, y, op, "a and b");
+    const shape = broadcastShapes(x.shape, y.shape, op);
+    const owned = [];
+    return this.run(opts, owned, ({ commands }) => {
+      const out = this.output(opts.out, x.dtype, shape, opts, op, owned);
+      if (out.numel === 0) return out;
+      if (!this.dense(a, b, shape)) {
+        this.encodeStrided(commands, name, x.dtype, a, b, out, null, opts.encoder, op);
+        return out;
+      }
+      const ab = this.engine.direct(a);
+      const bb = this.engine.direct(b);
+      const t = this.target(commands, out, [ab, bb], opts.encoder, op);
+      const bytes = out.numel * out.bytesPerElement;
+      const pipeline = this.getElementwisePipeline(name, x.dtype);
+      const bg = pipeline.createBindGroup(0, { 0: this.bindSized(ab, bytes), 1: this.bindSized(bb, bytes), 2: this.bindSized(t.binding, bytes) }, `${op}:bg`);
+      commands.push({ pipeline, bindGroups: [bg], workgroups: this.workgroups(out.numel, 256), label: op });
+      this.finish(commands, t, opts.encoder, op);
+      return out;
+    });
+  }
+  scl(x, alpha, opts = {}) {
+    const op = kernelOp("scl");
+    const input = this.input(x, op, "x", ARITHMETIC);
+    assert(alpha !== void 0, () => `${op}: alpha is required`);
+    const scalar = scalarWords(alpha, 1, input.dtype, op, "alpha");
+    const owned = [];
+    return this.run(opts, owned, ({ commands }) => {
+      const out = this.output(opts.out, input.dtype, x.shape, opts, op, owned);
+      if (out.numel === 0) return out;
+      const xb = this.operand(commands, x, opts.encoder, op);
+      const t = this.target(commands, out, [xb], opts.encoder, op);
+      const bytes = out.numel * out.bytesPerElement;
+      const params = this.scratch.params(input.dtype === "u32" ? new Uint32Array(scalar) : new Float32Array(scalar), opts.encoder);
+      const pipeline = this.getSclPipeline(input.dtype);
+      const bg = pipeline.createBindGroup(0, { 0: this.bindSized(xb, bytes), 1: this.bindSized(t.binding, bytes), 2: params }, `${op}:bg`);
+      commands.push({ pipeline, bindGroups: [bg], workgroups: this.workgroups(out.numel, 256), label: op });
+      this.finish(commands, t, opts.encoder, op);
+      return out;
+    });
+  }
+  axpy(x, y, alpha, opts = {}) {
+    const op = kernelOp("axpy");
+    const xi = this.input(x, op, "x", ARITHMETIC);
+    const yi = this.input(y, op, "y", ARITHMETIC);
+    this.sameDType(xi, yi, op, "x and y");
+    assert(alpha !== void 0, () => `${op}: alpha is required`);
+    const scalar = scalarWords(alpha, 1, xi.dtype, op, "alpha");
+    const shape = broadcastShapes(xi.shape, yi.shape, op);
+    const owned = [];
+    return this.run(opts, owned, ({ commands }) => {
+      const out = this.output(opts.out, xi.dtype, shape, opts, op, owned);
+      if (out.numel === 0) return out;
+      if (!this.dense(x, y, shape)) {
+        this.encodeStrided(commands, "axpy", xi.dtype, x, y, out, scalar, opts.encoder, op);
+        return out;
+      }
+      const xb = this.engine.direct(x);
+      const yb = this.engine.direct(y);
+      const t = this.target(commands, out, [xb, yb], opts.encoder, op);
+      const bytes = out.numel * out.bytesPerElement;
+      const params = this.scratch.params(xi.dtype === "u32" ? new Uint32Array(scalar) : new Float32Array(scalar), opts.encoder);
+      const pipeline = this.getAxpyPipeline(xi.dtype);
+      const bg = pipeline.createBindGroup(0, { 0: this.bindSized(xb, bytes), 1: this.bindSized(yb, bytes), 2: this.bindSized(t.binding, bytes), 3: params }, `${op}:bg`);
+      commands.push({ pipeline, bindGroups: [bg], workgroups: this.workgroups(out.numel, 256), label: op });
+      this.finish(commands, t, opts.encoder, op);
+      return out;
+    });
+  }
+  dot(a, b, opts = {}) {
+    const op = kernelOp("dot");
+    const x = this.input(a, op, "a", ARITHMETIC);
+    const y = this.input(b, op, "b", ARITHMETIC);
+    this.sameDType(x, y, op, "a and b");
+    const n = this.oneDimensional(x, op, "a");
+    assert(this.oneDimensional(y, op, "b") === n, () => `${op}: a and b must have the same length (got ${n} and ${y.shape[0]})`);
+    const elemBytes = a.bytesPerElement;
+    const owned = [];
+    return this.run(opts, owned, (batch) => {
+      const { commands } = batch;
+      const out = this.output(opts.out, x.dtype, [], opts, op, owned);
+      if (n === 0) {
+        this.zero(batch, out, owned, opts.encoder, op);
+        return out;
+      }
+      const ab = this.operand(commands, a, opts.encoder, op);
+      const bb = this.operand(commands, b, opts.encoder, op);
+      const partialCount = ceilDiv(n, 512);
+      const pipeline = this.getDotPipeline(x.dtype);
+      if (partialCount === 1) {
+        const t = this.target(commands, out, [ab, bb], opts.encoder, op);
+        const bg2 = pipeline.createBindGroup(0, { 0: this.bindSized(ab, n * elemBytes), 1: this.bindSized(bb, n * elemBytes), 2: this.bindSized(t.binding, elemBytes) }, `${op}:bg`);
+        commands.push({ pipeline, bindGroups: [bg2], workgroups: this.workgroups(n, 512), label: op });
+        this.finish(commands, t, opts.encoder, op);
+        return out;
+      }
+      const partials = this.engine.temp(x.dtype, [partialCount], op);
+      const bg = pipeline.createBindGroup(0, { 0: this.bindSized(ab, n * elemBytes), 1: this.bindSized(bb, n * elemBytes), 2: this.bindSized(this.engine.direct(partials), partialCount * elemBytes) }, `${op}:bg`);
+      commands.push({ pipeline, bindGroups: [bg], workgroups: this.workgroups(n, 512), label: op });
+      this.engine.reduce(commands, opts.encoder, wholeArrayReduce("sum", partials, x.dtype, false, false), partials, [out], op);
+      return out;
+    });
+  }
+  matmul(a, b, opts = {}) {
+    const op = kernelOp("matmul");
+    const x = this.input(a, op, "a", ARITHMETIC);
+    const y = this.input(b, op, "b", ARITHMETIC);
+    this.sameDType(x, y, op, "a and b");
+    const as = x.shape, bs = y.shape;
+    assert(as.length >= 1 && as.length <= 2 && bs.length >= 1 && bs.length <= 2, () => `${op}: a and b must be 1-D or 2-D (got [${as}] and [${bs}]); batched matmul is not supported`);
+    const m = as.length === 2 ? as[0] : 1;
+    const k = as[as.length - 1];
+    const n = bs.length === 2 ? bs[1] : 1;
+    assert(bs[0] === k, () => `${op}: shapes [${as}] and [${bs}] are not aligned (${k} != ${bs[0]})`);
+    const alpha = scalarWords(opts.alpha, 1, x.dtype, op, "alpha");
+    const beta = scalarWords(opts.beta, 0, x.dtype, op, "beta");
+    const accumulate = beta.some((v) => v !== 0);
+    assert(!accumulate || opts.out !== void 0, () => `${op}: beta != 0 requires out, since a new output starts as zeros`);
+    const shape = [...as.length === 2 ? [m] : [], ...bs.length === 2 ? [n] : []];
+    const workgroups = makeWorkgroupCounts(ceilDiv(n, 16), ceilDiv(m, 16), 1);
+    const maxWorkgroups = this.device.limits.maxComputeWorkgroupsPerDimension;
+    assert(workgroups[0] <= maxWorkgroups && workgroups[1] <= maxWorkgroups, () => `${op}: a [${m}, ${n}] result needs ${workgroups[0]}x${workgroups[1]} workgroups, which exceeds device.limits.maxComputeWorkgroupsPerDimension (${maxWorkgroups})`);
+    const owned = [];
+    return this.run(opts, owned, ({ commands }) => {
+      const out = this.output(opts.out, x.dtype, shape, opts, op, owned);
+      if (m === 0 || n === 0) return out;
+      let la = this.matmulOperand(commands, a, as.length === 2 ? 0 : -1, as.length - 1, x.dtype, opts.encoder, op);
+      let lb = this.matmulOperand(commands, b, 0, bs.length === 2 ? 1 : -1, x.dtype, opts.encoder, op);
+      if (m * n * k >= 2 ** 27 && k > 1 && n > 1 && Math.abs(la.cs) !== 1 && Math.abs(lb.cs) !== 1) {
+        la = this.matmulLayout(this.engine.stage(a, commands, opts.encoder, op), as.length === 2 ? 0 : -1, as.length - 1, x.dtype, op);
+        lb = this.matmulLayout(this.engine.stage(b, commands, opts.encoder, op), 0, bs.length === 2 ? 1 : -1, x.dtype, op);
+      }
+      const outRow = as.length === 2 ? 0 : -1;
+      const outCol = bs.length === 2 ? as.length === 2 ? 1 : 0 : -1;
+      const aliased = out.buffer.buffer === rawBuffer(la.binding) || out.buffer.buffer === rawBuffer(lb.binding);
+      const native = aliased ? null : this.matmulLayout(out, outRow, outCol, x.dtype, op);
+      const temp = native ? null : accumulate ? this.engine.stage(out, commands, opts.encoder, op) : this.engine.temp(out.dtype, out.shape, op);
+      const lc = native ?? this.matmulLayout(temp, outRow, outCol, x.dtype, op);
+      const view = this.matmulParamsView;
+      view.setUint32(0, m, true);
+      view.setUint32(4, n, true);
+      view.setUint32(8, k, true);
+      for (let i = 3; i < 8; i++) view.setUint32(4 * i, 0, true);
+      const scalars = [...alpha, ...beta];
+      for (let i = 0; i < scalars.length; i++) {
+        if (x.dtype === "u32") view.setUint32(12 + 4 * i, scalars[i], true);
+        else view.setFloat32(12 + 4 * i, scalars[i], true);
+      }
+      const layout = [la.origin, la.rs, la.cs, lb.origin, lb.rs, lb.cs, lc.origin, lc.rs, lc.cs];
+      for (let i = 0; i < layout.length; i++) view.setInt32(32 + 4 * i, layout[i], true);
+      for (let i = 17; i < 20; i++) view.setUint32(4 * i, 0, true);
+      const params = this.scratch.params(this.matmulParamsData, opts.encoder);
+      const pipeline = this.getMatmulPipeline(x.dtype);
+      const bg = pipeline.createBindGroup(0, { 0: la.binding, 1: lb.binding, 2: lc.binding, 3: params }, `${op}:bg`);
+      commands.push({ pipeline, bindGroups: [bg], workgroups, label: op });
+      if (temp) this.engine.copy(temp, out, commands, opts.encoder, op);
+      return out;
+    });
+  }
+  sum(a, opts = {}) {
+    return this.reduce("sum", a, opts);
+  }
+  min(a, opts = {}) {
+    return this.reduce("min", a, opts);
+  }
+  max(a, opts = {}) {
+    return this.reduce("max", a, opts);
+  }
+  reduce(name, a, opts) {
+    const op = kernelOp(name);
+    if (name !== "sum") assertOrdered(a, op, "a");
+    const x = this.input(a, op, "a", name === "sum" ? ARITHMETIC : REAL);
+    assert(name === "sum" || a.numel > 0, () => `${op}: cannot reduce an empty array because ${name} has no identity`);
+    const owned = [];
+    return this.run(opts, owned, ({ commands }) => {
+      const out = this.output(opts.out, x.dtype, [], opts, op, owned);
+      if (a.numel === 0 && owned.includes(out)) return out;
+      this.reduceInto(commands, wholeArrayReduce(name, a, x.dtype, false, false), a, out, opts.encoder, op);
+      return out;
+    });
+  }
+  argmin(a, opts = {}) {
+    return this.argReduce("argmin", a, opts);
+  }
+  argmax(a, opts = {}) {
+    return this.argReduce("argmax", a, opts);
+  }
+  argReduce(name, a, opts) {
+    const op = kernelOp(name);
+    assertOrdered(a, op, "a");
+    this.input(a, op, "a", F32);
+    assert(a.numel > 0, () => `${op}: cannot reduce an empty array because ${name} has no identity`);
+    const owned = [];
+    return this.run(opts, owned, ({ commands }) => {
+      const out = this.output(opts.out, "u32", [], opts, op, owned);
+      this.reduceInto(commands, wholeArrayReduce(name, a, "u32", true, false), a, out, opts.encoder, op);
+      return out;
+    });
+  }
+  reduceInto(commands, spec, a, out, encoder, op) {
+    const input = out.buffer.buffer === a.buffer.buffer && a.numel > 0 ? this.engine.stage(a, commands, encoder, op) : a;
+    this.engine.reduce(commands, encoder, spec, input, [out], op);
+  }
+  scanExclusive(a, opts = {}) {
+    const op = kernelOp("scanExclusive");
+    const n = this.oneDimensional(this.input(a, op, "a", U32), op, "a");
+    const owned = [];
+    return this.run(opts, owned, ({ commands }) => {
+      const out = this.output(opts.out, "u32", [n], opts, op, owned);
+      if (n === 0) return out;
+      const ab = this.operand(commands, a, opts.encoder, op);
+      const t = this.target(commands, out, [ab], opts.encoder, op);
+      this.encodeScanExclusiveU32Into(commands, ab, n, t.binding, op);
+      this.finish(commands, t, opts.encoder, op);
+      return out;
+    });
+  }
+  clearBins(batch, t, bins, op) {
+    if (((t.temp ?? t.array).buffer.usage & GPUBufferUsage.COPY_DST) !== 0) {
+      this.clear(batch, t.binding, bins * 4);
       return;
     }
-    const params = this.getLuBlockedParamsBuffer();
-    const leadPipe = this.getLuFactorC64LeadPipeline();
-    const upperPipe = this.getLuFactorC64UpperPipeline();
-    const trailingPipe = this.getLuFactorC64TrailingPipeline();
-    const bgLead = leadPipe.createBindGroup(0, { 0: { buffer: params, size: 32 }, 1: this.bindSized(matrices, needBytes), 2: this.bindSized(ipiv, ipivBytes) }, "luFactorC64:lead:bg");
-    const bgUpper = upperPipe.createBindGroup(0, { 0: { buffer: params, size: 32 }, 1: this.bindSized(matrices, needBytes) }, "luFactorC64:upper:bg");
-    const bgTrailing = trailingPipe.createBindGroup(0, { 0: { buffer: params, size: 32 }, 1: this.bindSized(matrices, needBytes) }, "luFactorC64:trailing:bg");
-    const PANEL_B = 16;
-    for (let kk = 0; kk < n; kk += PANEL_B) {
-      const pw = Math.min(PANEL_B, n - kk);
-      const trail = n - (kk + pw);
-      this.queue.writeBuffer(params, 0, new Uint32Array([batchCount >>> 0, n >>> 0, elemsPerMatrix >>> 0, kk >>> 0, pw >>> 0, 0, 0, 0]));
-      const cmds = [{ pipeline: leadPipe, bindGroups: [bgLead], workgroups: { x: batchCount, y: 1, z: 1 }, label: `luFactorC64:lead:kk${kk}` }];
-      if (trail > 0) {
-        const totalTrsm = batchCount * trail;
-        cmds.push({ pipeline: upperPipe, bindGroups: [bgUpper], workgroups: workgroups1D(totalTrsm, 256), label: `luFactorC64:upper:kk${kk}` });
-        const mDim = trail;
-        const nDim = trail;
-        const tileM = 16;
-        const tileN = 8;
-        const mTiles = Math.ceil(mDim / tileM);
-        const nTiles = Math.ceil(nDim / tileN);
-        cmds.push({ pipeline: trailingPipe, bindGroups: [bgTrailing], workgroups: { x: nTiles, y: mTiles, z: batchCount }, label: `luFactorC64:trailing:kk${kk}` });
-      }
-      this.execute(cmds, opts);
-    }
+    const pipeline = this.getHistogramClearPipeline();
+    const bg = pipeline.createBindGroup(0, { 0: this.bindSized(t.binding, bins * 4) }, `${op}:clear:bg`);
+    batch.commands.push({ pipeline, bindGroups: [bg], workgroups: this.workgroups(bins, 256), label: `${op}:clear` });
   }
-  luSolveC64Batched(lu, ipiv, rhs, outX, batchCount, n, opts = {}) {
-    assert(!opts.encoder, "luSolveC64Batched does not support opts.encoder");
-    assert(Number.isInteger(batchCount) && batchCount >= 0, `luSolveC64Batched: batchCount must be an integer >= 0 (got ${batchCount})`);
-    assert(Number.isInteger(n) && n >= 0, `luSolveC64Batched: n must be an integer >= 0 (got ${n})`);
-    assert(lu !== rhs && lu !== outX && lu !== ipiv && rhs !== outX && rhs !== ipiv && outX !== ipiv, "luSolveC64Batched: lu, ipiv, rhs, and outX must be distinct StorageBuffer instances");
-    if (batchCount === 0 || n === 0) return;
-    const elemsPerMatrix = n * n;
-    assert(Number.isFinite(elemsPerMatrix) && elemsPerMatrix <= 4294967295, "luSolveC64Batched: n*n overflow");
-    const luBytes = batchCount * elemsPerMatrix * 8;
-    const rhsBytes = batchCount * n * 8;
-    const ipivBytes = batchCount * n * 4;
-    assert(lu.byteLength >= luBytes, `luSolveC64Batched: lu buffer too small (need ${luBytes} bytes, have ${lu.byteLength})`);
-    assert(ipiv.byteLength >= ipivBytes, `luSolveC64Batched: ipiv buffer too small (need ${ipivBytes} bytes, have ${ipiv.byteLength})`);
-    assert(rhs.byteLength >= rhsBytes, `luSolveC64Batched: rhs buffer too small (need ${rhsBytes} bytes, have ${rhs.byteLength})`);
-    assert(outX.byteLength >= rhsBytes, `luSolveC64Batched: outX buffer too small (need ${rhsBytes} bytes, have ${outX.byteLength})`);
-    const params = this.getLuBatchedParamsBuffer();
-    this.queue.writeBuffer(params, 0, new Uint32Array([batchCount >>> 0, n >>> 0, elemsPerMatrix >>> 0, 0]));
-    const pipeline = n <= 512 ? this.getLuSolveC64Pipeline() : this.getLuSolveC64LargePipeline();
-    const bg = pipeline.createBindGroup(0, { 0: { buffer: params, size: 16 }, 1: this.bindSized(lu, luBytes), 2: this.bindSized(rhs, rhsBytes), 3: this.bindSized(outX, rhsBytes), 4: this.bindSized(ipiv, ipivBytes) }, "luSolveC64Batched:bg");
-    this.execute([{ pipeline, bindGroups: [bg], workgroups: { x: batchCount, y: 1, z: 1 }, label: "luSolveC64Batched" }], opts);
+  histogramTarget(batch, out, reads, owned, clear, encoder, op) {
+    const fresh = owned.includes(out);
+    const t = this.target(batch.commands, out, reads, encoder, op, !clear && !fresh);
+    if (!(fresh && !t.temp) && (clear || fresh)) this.clearBins(batch, t, out.numel, op);
+    return t;
+  }
+  histogram(keys, opts) {
+    const op = kernelOp("histogram");
+    assert(typeof opts === "object" && opts !== null, () => `${op}: options with bins are required`);
+    const bins = opts.bins;
+    assert(Number.isInteger(bins) && bins >= 0 && bins <= 4294967295, () => `${op}: bins must be an integer >= 0 (got ${bins})`);
+    const n = this.oneDimensional(this.input(keys, op, "keys", U32), op, "keys");
+    const clear = opts.clear ?? true;
+    const owned = [];
+    return this.run(opts, owned, (batch) => {
+      const { commands } = batch;
+      const out = this.output(opts.out, "u32", [bins], opts, op, owned);
+      if (bins === 0) return out;
+      const kb = n > 0 ? this.operand(commands, keys, opts.encoder, op) : null;
+      const t = this.histogramTarget(batch, out, kb ? [kb] : [], owned, clear, opts.encoder, op);
+      if (kb) {
+        const local256 = bins <= 256;
+        const pipeline = this.getHistogramPipeline(local256);
+        const bg = pipeline.createBindGroup(0, { 0: this.bindSized(kb, n * 4), 1: this.bindSized(t.binding, bins * 4) }, `${op}:hist:bg`);
+        commands.push({ pipeline, bindGroups: [bg], workgroups: this.workgroups(n, local256 ? 1024 : 256), label: `${op}:accum` });
+      }
+      this.finish(commands, t, opts.encoder, op);
+      return out;
+    });
+  }
+  compact(values, flags, opts = {}) {
+    const op = kernelOp("compact");
+    const v = this.input(values, op, "values", REAL);
+    const n = this.oneDimensional(v, op, "values");
+    assert(this.oneDimensional(this.input(flags, op, "flags", U32), op, "flags") === n, () => `${op}: values and flags must have the same length (got ${n} and ${flags.shape[0]})`);
+    const owned = [];
+    return this.run(opts, owned, (batch) => {
+      const { commands } = batch;
+      const out = this.output(opts.out, v.dtype, [n], opts, op, owned, "out", ":values");
+      const count = this.output(opts.outCount, "u32", [], opts, op, owned, "outCount", ":count");
+      assert(!overlaps(out, count), () => `${op}: out and outCount must not overlap`);
+      if (n === 0) {
+        this.zero(batch, count, owned, opts.encoder, op);
+        return { values: out, count };
+      }
+      const vb = this.operand(commands, values, opts.encoder, op);
+      const fb = this.operand(commands, flags, opts.encoder, op);
+      const prefix = this.scratch.acquire(n * 4, `${op}:prefix`);
+      this.encodeScanExclusiveU32Into(commands, fb, n, prefix, `${op}:scan`);
+      const tv = this.target(commands, out, [vb, fb], opts.encoder, op, !owned.includes(out));
+      const tc = this.target(commands, count, [vb, fb], opts.encoder, op);
+      const pipeline = this.getCompactPipeline(v.dtype);
+      const bg = pipeline.createBindGroup(0, {
+        0: this.bindSized(vb, n * 4),
+        1: this.bindSized(fb, n * 4),
+        2: this.bindSized(prefix, n * 4),
+        3: this.bindSized(tv.binding, n * 4),
+        4: this.bindSized(tc.binding, 4)
+      }, `${op}:bg`);
+      commands.push({ pipeline, bindGroups: [bg], workgroups: this.workgroups(n, 256), label: `${op}:scatter` });
+      this.finish(commands, tv, opts.encoder, op);
+      this.finish(commands, tc, opts.encoder, op);
+      return { values: out, count };
+    });
+  }
+  sort(keys, opts = {}) {
+    const op = kernelOp("sort");
+    const n = this.oneDimensional(this.input(keys, op, "keys", U32), op, "keys");
+    const owned = [];
+    return this.run(opts, owned, ({ commands }) => {
+      const out = this.output(opts.out, "u32", [n], opts, op, owned);
+      if (n === 0 || n === 1 && out === keys) return out;
+      const kb = this.operand(commands, keys, opts.encoder, op);
+      const t = this.target(commands, out, n === 1 ? [kb] : [], opts.encoder, op);
+      if (n === 1) this.encodeCopyU32(commands, kb, 1, t.binding, op);
+      else this.encodeRadixSortInto(commands, kb, n, t.binding, op);
+      this.finish(commands, t, opts.encoder, op);
+      return out;
+    });
+  }
+  sortPairs(keys, values, opts = {}) {
+    const op = kernelOp("sortPairs");
+    const n = this.oneDimensional(this.input(keys, op, "keys", U32), op, "keys");
+    const v = this.input(values, op, "values", REAL);
+    assert(this.oneDimensional(v, op, "values") === n, () => `${op}: keys and values must have the same length (got ${n} and ${values.shape[0]})`);
+    const owned = [];
+    return this.run(opts, owned, ({ commands }) => {
+      const outKeys = this.output(opts.outKeys, "u32", [n], opts, op, owned, "outKeys", ":keys");
+      const outValues = this.output(opts.outValues, v.dtype, [n], opts, op, owned, "outValues", ":values");
+      assert(!overlaps(outKeys, outValues), () => `${op}: outKeys and outValues must not overlap`);
+      if (n === 0) return { keys: outKeys, values: outValues };
+      const kb = this.operand(commands, keys, opts.encoder, op);
+      const vb = this.operand(commands, values, opts.encoder, op);
+      if (n === 1 && !overlaps(outKeys, values) && !overlaps(outValues, keys)) {
+        for (const [src, input, dst] of [[kb, keys, outKeys], [vb, values, outValues]]) {
+          if (dst === input) continue;
+          const t = this.target(commands, dst, [kb, vb], opts.encoder, op);
+          this.encodeCopyU32(commands, src, 1, t.binding, op);
+          this.finish(commands, t, opts.encoder, op);
+        }
+        return { keys: outKeys, values: outValues };
+      }
+      const tk = this.target(commands, outKeys, [], opts.encoder, op);
+      const tv = this.target(commands, outValues, [], opts.encoder, op);
+      this.encodeRadixSortPairsInto(commands, kb, vb, n, tk.binding, tv.binding, op);
+      this.finish(commands, tk, opts.encoder, op);
+      this.finish(commands, tv, opts.encoder, op);
+      return { keys: outKeys, values: outValues };
+    });
+  }
+  squareMatrices(a, op, label) {
+    const shape = a.shape;
+    assert(shape.length >= 2 && shape[shape.length - 1] === shape[shape.length - 2], () => `${op}: ${label} must hold square matrices in its last two axes (got shape [${a.array.shape}])`);
+    const n = shape[shape.length - 1];
+    const batchShape = shape.slice(0, -2);
+    assert(n * n <= 4294967295, () => `${op}: n*n overflow`);
+    return { n, batchShape, batchCount: product(batchShape) };
+  }
+  luFactor(a, opts = {}) {
+    const op = kernelOp("luFactor");
+    const x = this.input(a, op, "a", LU);
+    const { n, batchShape, batchCount } = this.squareMatrices(x, op, "a");
+    const overwrite = opts.overwrite ?? false;
+    assert(typeof overwrite === "boolean", () => `${op}: overwrite must be a boolean`);
+    assert(!overwrite || opts.out === void 0, () => `${op}: out cannot be combined with overwrite: true`);
+    assert(!overwrite || !mayAddressTwice(a.shape, a.stridesBytes, a.bytesPerElement), () => `${op}: overwrite: true requires a to address each element once (not a broadcast or overlapping view)`);
+    const owned = [];
+    return this.run(opts, owned, ({ commands }) => {
+      const lu = overwrite ? a : this.output(opts.out, x.dtype, a.shape, opts, op, owned, "out", ":lu");
+      const ipiv = this.output(opts.ipiv, "u32", [...batchShape, n], opts, op, owned, "ipiv", ":ipiv");
+      assert(!overlaps(lu, ipiv), () => `${op}: ipiv must not overlap the factored matrices`);
+      if (lu.numel === 0) return { lu, ipiv };
+      let matrices;
+      if (overwrite ? this.engine.bindable(a) : this.engine.bindable(lu) && lu.buffer.buffer !== a.buffer.buffer) {
+        if (!overwrite) this.engine.copy(a, lu, commands, opts.encoder, op);
+        matrices = { array: lu, binding: this.engine.direct(lu), temp: null };
+      } else {
+        const temp = this.engine.stage(a, commands, opts.encoder, op);
+        matrices = { array: lu, binding: this.engine.direct(temp), temp };
+      }
+      const pivots = this.target(commands, ipiv, [], opts.encoder, op);
+      this.encodeLuFactor(commands, x.dtype, matrices.binding, pivots.binding, batchCount, n, opts.encoder, op);
+      this.finish(commands, matrices, opts.encoder, op);
+      this.finish(commands, pivots, opts.encoder, op);
+      return { lu, ipiv };
+    });
+  }
+  luSolve(lu, ipiv, b, opts = {}) {
+    const op = kernelOp("luSolve");
+    const l = this.input(lu, op, "lu", LU);
+    const p = this.input(ipiv, op, "ipiv", U32);
+    const r = this.input(b, op, "b", LU);
+    this.sameDType(l, r, op, "lu and b");
+    const { n, batchShape, batchCount } = this.squareMatrices(l, op, "lu");
+    const vectors = [...batchShape, n];
+    assert(sameShape(p.shape, vectors), () => `${op}: ipiv must have shape [${vectors}] (got [${p.shape}])`);
+    assert(sameShape(r.shape, vectors), () => `${op}: b must have shape [${vectors}] to match lu (got [${r.shape}]); batch dimensions are not broadcast`);
+    const owned = [];
+    return this.run(opts, owned, ({ commands }) => {
+      const out = this.output(opts.out, r.dtype, b.shape, opts, op, owned);
+      if (out.numel === 0) return out;
+      const lb = this.operand(commands, lu, opts.encoder, op);
+      const pb = this.operand(commands, ipiv, opts.encoder, op);
+      const bb = this.operand(commands, b, opts.encoder, op);
+      const t = this.target(commands, out, [lb, pb, bb], opts.encoder, op);
+      this.encodeLuSolve(commands, l.dtype, lb, pb, bb, t.binding, batchCount, n, opts.encoder, op);
+      this.finish(commands, t, opts.encoder, op);
+      return out;
+    });
+  }
+  scaleExtract(src, opts = {}) {
+    const op = kernelOp("scaleExtract");
+    this.input(src, op, "src", F32);
+    assert(src.ndim === 1 || src.ndim === 2 && src.shape[1] >= 1 && src.shape[1] <= 4, () => `${op}: src must have shape [count] or [count, components] with 1 to 4 components (got [${src.shape}])`);
+    const count = src.shape[0];
+    const components = src.ndim === 2 ? src.shape[1] : 1;
+    const componentIndex = opts.componentIndex ?? 0;
+    assert(Number.isInteger(componentIndex) && componentIndex >= 0 && componentIndex <= 3, () => `${op}: componentIndex must be an integer from 0 to 3 (got ${componentIndex}); components at or beyond the component count read as 0`);
+    const valueMode = opts.valueMode ?? "component";
+    assert(valueMode === "component" || valueMode === "magnitude", () => `${op}: invalid valueMode ${String(valueMode)}`);
+    const owned = [];
+    return this.run(opts, owned, ({ commands }) => {
+      const values = this.output(opts.outValues, "f32", [count], opts, op, owned, "outValues", ":values");
+      const flags = this.output(opts.outFlags, "u32", [count], opts, op, owned, "outFlags", ":flags");
+      assert(!overlaps(values, flags), () => `${op}: outValues and outFlags must not overlap`);
+      if (count === 0) return { values, flags };
+      const rowStride = count === 1 ? components * 4 : src.stridesBytes[0];
+      const native = rowStride > 0 && (components === 1 || src.stridesBytes[1] === 4);
+      const source = native ? src : this.engine.stage(src, commands, opts.encoder, op);
+      const { resource, delta } = this.engine.binding(source, op);
+      const stride = native ? rowStride / 4 : components;
+      const tv = this.target(commands, values, [resource], opts.encoder, op);
+      const tf = this.target(commands, flags, [resource], opts.encoder, op);
+      const paramsData = this.scaleExtractParamsData;
+      paramsData[0] = count >>> 0;
+      paramsData[1] = components >>> 0;
+      paramsData[2] = componentIndex >>> 0;
+      paramsData[3] = scaleValueModeToId(valueMode) >>> 0;
+      paramsData[4] = stride >>> 0;
+      paramsData[5] = (delta + source.offsetBytes) / 4 >>> 0;
+      paramsData[6] = 0;
+      paramsData[7] = 0;
+      const params = this.scratch.params(paramsData, opts.encoder);
+      const pipeline = this.getScaleExtractF32Pipeline();
+      const bg = pipeline.createBindGroup(0, {
+        0: resource,
+        1: this.bindSized(tv.binding, count * 4),
+        2: this.bindSized(tf.binding, count * 4),
+        3: params
+      }, `${op}:bg`);
+      commands.push({ pipeline, bindGroups: [bg], workgroups: this.workgroups(count, 256), label: op });
+      this.finish(commands, tv, opts.encoder, op);
+      this.finish(commands, tf, opts.encoder, op);
+      return { values, flags };
+    });
+  }
+  scaleHistogram(values, opts) {
+    const op = kernelOp("scaleHistogram");
+    assert(typeof opts === "object" && opts !== null, () => `${op}: options with bins, minValue, and maxValue are required`);
+    const bins = opts.bins;
+    assert(Number.isInteger(bins) && bins >= 0 && bins <= 4294967295, () => `${op}: bins must be an integer >= 0 (got ${bins})`);
+    assert(typeof opts.minValue === "number" && typeof opts.maxValue === "number", () => `${op}: minValue and maxValue must be numbers`);
+    const n = this.oneDimensional(this.input(values, op, "values", F32), op, "values");
+    const clear = opts.clear ?? true;
+    const accumulate = n > 0 && Number.isFinite(opts.minValue) && Number.isFinite(opts.maxValue) && opts.maxValue > opts.minValue;
+    const owned = [];
+    return this.run(opts, owned, (batch) => {
+      const { commands } = batch;
+      const out = this.output(opts.out, "u32", [bins], opts, op, owned);
+      if (bins === 0) return out;
+      const vb = accumulate ? this.operand(commands, values, opts.encoder, op) : null;
+      const t = this.histogramTarget(batch, out, vb ? [vb] : [], owned, clear, opts.encoder, op);
+      if (vb) {
+        const dv = this.scaleHistogramParamsView;
+        dv.setUint32(0, n >>> 0, true);
+        dv.setUint32(4, bins >>> 0, true);
+        dv.setFloat32(8, opts.minValue, true);
+        dv.setFloat32(12, opts.maxValue, true);
+        const params = this.scratch.params(this.scaleHistogramParamsData, opts.encoder);
+        const local256 = bins <= 256;
+        const pipeline = this.getScaleHistogramF32Pipeline(local256);
+        const bg = pipeline.createBindGroup(0, { 0: this.bindSized(vb, n * 4), 1: this.bindSized(t.binding, bins * 4), 2: params }, `${op}:hist:bg`);
+        commands.push({ pipeline, bindGroups: [bg], workgroups: this.workgroups(n, local256 ? 1024 : 256), label: `${op}:accum` });
+      }
+      this.finish(commands, t, opts.encoder, op);
+      return out;
+    });
+  }
+  scaleRemap(x, opts) {
+    const op = kernelOp("scaleRemap");
+    assert(typeof opts === "object" && opts !== null, () => `${op}: options with a transform are required`);
+    this.input(x, op, "x", F32);
+    const transform = normalizeScaleTransform(opts.transform);
+    const owned = [];
+    return this.run(opts, owned, ({ commands }) => {
+      const out = this.output(opts.out, "f32", x.shape, opts, op, owned);
+      const count = out.numel;
+      if (count === 0) return out;
+      const xb = this.operand(commands, x, opts.encoder, op);
+      const t = this.target(commands, out, [xb], opts.encoder, op);
+      const packed = this.scaleTransformPacked;
+      packScaleTransform(transform, packed, 0);
+      const raw = this.scaleRemapParamsData;
+      const dv = this.scaleRemapParamsView;
+      dv.setUint32(0, count >>> 0, true);
+      const f32 = this.scaleRemapParamsF32;
+      f32[4] = packed[4];
+      f32[5] = packed[5];
+      f32[6] = 0;
+      f32[7] = scaleClampModeToId(transform.clampMode);
+      f32[8] = packed[8];
+      f32[9] = packed[9];
+      f32[10] = packed[10];
+      f32[11] = packed[11];
+      f32[12] = scaleModeToId(transform.mode);
+      f32[13] = packed[13];
+      f32[14] = packed[14];
+      f32[15] = packed[15];
+      f32[16] = packed[16];
+      f32[17] = 0;
+      f32[18] = 0;
+      f32[19] = 0;
+      const params = this.scratch.params(raw, opts.encoder);
+      const pipeline = this.getScaleRemapF32Pipeline();
+      const bg = pipeline.createBindGroup(0, {
+        0: this.bindSized(xb, count * 4),
+        1: this.bindSized(t.binding, count * 4),
+        2: params
+      }, `${op}:bg`);
+      commands.push({ pipeline, bindGroups: [bg], workgroups: this.workgroups(count, 256), label: op });
+      this.finish(commands, t, opts.encoder, op);
+      return out;
+    });
   }
 };
 
@@ -24601,32 +27130,24 @@ var getDefaultCanvasFormat = () => {
 var RGBA8BufferCanvasBlitter = class {
   device;
   queue;
-  paramsStride;
   paramsCapacity;
-  paramsBuffer;
+  paramsByKey = /* @__PURE__ */ new Map();
   paramsF32;
-  paramsIndex = 0;
   pipelineByFormat = /* @__PURE__ */ new Map();
   canvasState = /* @__PURE__ */ new WeakMap();
   constructor(device, queue, opts = {}) {
     this.device = device;
     this.queue = queue;
-    const alignment = Math.max(256, device.limits.minUniformBufferOffsetAlignment);
-    this.paramsStride = alignTo(32, alignment);
     this.paramsCapacity = Math.max(1, opts.uniformCapacity ?? 256);
-    this.paramsBuffer = device.createBuffer({
-      label: "WasmGPU:compute:blitRGBA8:params",
-      size: this.paramsStride * this.paramsCapacity,
-      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
-    });
     this.paramsF32 = new Float32Array(8);
   }
   destroy() {
-    this.paramsBuffer.destroy();
+    this.paramsByKey.clear();
     this.pipelineByFormat.clear();
   }
   encode(encoder, canvas, src, outWidth, outHeight, opts = {}) {
     assert(isNonNegativeInt(outWidth) && isNonNegativeInt(outHeight), `outWidth/outHeight must be integers >= 0 (got ${outWidth}x${outHeight})`);
+    if (src instanceof StorageBuffer) validateStorageBufferRange(src, 0, outWidth * outHeight * 4);
     if (outWidth === 0 || outHeight === 0) return;
     const state = this.getOrCreateCanvasState(canvas);
     const format = opts.format ?? state.format ?? getDefaultCanvasFormat();
@@ -24641,19 +27162,14 @@ var RGBA8BufferCanvasBlitter = class {
     }
     const displayW = Math.max(1, canvas.width);
     const displayH = Math.max(1, canvas.height);
-    this.paramsF32[0] = displayW;
-    this.paramsF32[1] = displayH;
-    this.paramsF32[2] = outWidth;
-    this.paramsF32[3] = outHeight;
-    this.paramsF32[4] = opts.flipY ? 1 : 0;
-    this.paramsF32[5] = 0;
-    this.paramsF32[6] = 0;
-    this.paramsF32[7] = 0;
-    const uniformOffset = this.allocParamsChunk();
-    this.queue.writeBuffer(this.paramsBuffer, uniformOffset, this.paramsF32.buffer, this.paramsF32.byteOffset, this.paramsF32.byteLength);
+    const params = this.getParams(displayW, displayH, outWidth, outHeight, opts.flipY ? 1 : 0);
     const pipelineState = this.getPipeline(format);
-    const srcBuffer = resolveGPUBuffer(src);
-    let bindGroup = pipelineState.bindGroups.get(srcBuffer);
+    let bindGroups = params.bindGroups.get(pipelineState.bindGroupLayout);
+    if (!bindGroups) {
+      bindGroups = /* @__PURE__ */ new WeakMap();
+      params.bindGroups.set(pipelineState.bindGroupLayout, bindGroups);
+    }
+    let bindGroup = bindGroups.get(src);
     if (!bindGroup) {
       bindGroup = this.device.createBindGroup({
         label: opts.label ? `${opts.label}:bindGroup` : void 0,
@@ -24661,15 +27177,15 @@ var RGBA8BufferCanvasBlitter = class {
         entries: [
           {
             binding: 0,
-            resource: { buffer: this.paramsBuffer, offset: 0, size: 32 }
+            resource: { buffer: params.buffer, offset: 0, size: 32 }
           },
           {
             binding: 1,
-            resource: { buffer: srcBuffer }
+            resource: normalizeBindingResource(src)
           }
         ]
       });
-      pipelineState.bindGroups.set(srcBuffer, bindGroup);
+      bindGroups.set(src, bindGroup);
     }
     const view = state.context.getCurrentTexture().createView();
     const loadOp = opts.loadOp ?? "load";
@@ -24687,14 +27203,25 @@ var RGBA8BufferCanvasBlitter = class {
       ]
     });
     pass.setPipeline(pipelineState.pipeline);
-    pass.setBindGroup(0, bindGroup, [uniformOffset]);
+    pass.setBindGroup(0, bindGroup);
     pass.draw(3, 1, 0, 0);
     pass.end();
   }
-  allocParamsChunk() {
-    const idx = this.paramsIndex++;
-    if (this.paramsIndex >= this.paramsCapacity) this.paramsIndex = 0;
-    return idx % this.paramsCapacity * this.paramsStride;
+  getParams(displayW, displayH, outWidth, outHeight, flipY) {
+    const key = `${displayW},${displayH},${outWidth},${outHeight},${flipY}`;
+    let entry = this.paramsByKey.get(key);
+    if (entry) {
+      this.paramsByKey.delete(key);
+      this.paramsByKey.set(key, entry);
+      return entry;
+    }
+    this.paramsF32.set([displayW, displayH, outWidth, outHeight, flipY, 0, 0, 0]);
+    const buffer = this.device.createBuffer({ label: "WasmGPU:compute:blitRGBA8:params", size: 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    this.queue.writeBuffer(buffer, 0, this.paramsF32.buffer, this.paramsF32.byteOffset, this.paramsF32.byteLength);
+    entry = { buffer, bindGroups: /* @__PURE__ */ new WeakMap() };
+    this.paramsByKey.set(key, entry);
+    if (this.paramsByKey.size > this.paramsCapacity) this.paramsByKey.delete(this.paramsByKey.keys().next().value);
+    return entry;
   }
   getOrCreateCanvasState(canvas) {
     const cached = this.canvasState.get(canvas);
@@ -24743,7 +27270,6 @@ var RGBA8BufferCanvasBlitter = class {
           visibility: GPUShaderStage.FRAGMENT,
           buffer: {
             type: "uniform",
-            hasDynamicOffset: true,
             minBindingSize: 32
           }
         },
@@ -24775,8 +27301,7 @@ var RGBA8BufferCanvasBlitter = class {
     });
     const state = {
       pipeline,
-      bindGroupLayout,
-      bindGroups: /* @__PURE__ */ new WeakMap()
+      bindGroupLayout
     };
     this.pipelineByFormat.set(format, state);
     return state;
@@ -24814,7 +27339,7 @@ var ReadbackRing = class {
       size,
       usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ
     });
-    return { buffer, capacityBytes: size, tail: Promise.resolve() };
+    return { buffer, capacityBytes: size, pending: 0 };
   }
   ensureNotDestroyed() {
     assert(!this.destroyed, "ReadbackRing is destroyed");
@@ -24824,7 +27349,8 @@ var ReadbackRing = class {
   }
   assertSourceCanReadback(src) {
     if (src instanceof StorageBuffer) {
-      assert(src.canReadback, "ReadbackRing requires the source StorageBuffer to be created with copySrc: true");
+      assertStorageBufferAlive(src);
+      assert(src.canReadback, "ReadbackRing requires GPUBufferUsage.COPY_SRC (copySrc: true)");
       return;
     }
     const usage = resolveSourceUsage(src);
@@ -24842,73 +27368,83 @@ var ReadbackRing = class {
     const size = sizeBytes ?? remaining;
     assert(isNonNegativeInt(size), `sizeBytes must be an integer >= 0 (got ${size})`);
     assert(size <= remaining, `sizeBytes (${size}) exceeds remaining bytes (${remaining})`);
+    if (src instanceof StorageBuffer) validateStorageBufferRange(src, srcOffsetBytes, size, true);
     return size;
   }
-  async copyMappedBytes(src, srcOffsetBytes, size, opts, destination) {
-    if (size === 0) return;
+  acquireSlot(alignedSize) {
+    let grow = -1;
+    for (let k = 0; k < this.slots.length; k++) {
+      const index = (this.cursor + k) % this.slots.length;
+      const slot2 = this.slots[index];
+      if (slot2.pending !== 0 || slot2.buffer.mapState !== "unmapped") continue;
+      if (alignedSize <= slot2.capacityBytes) {
+        this.cursor = (index + 1) % this.slots.length;
+        return index;
+      }
+      if (grow < 0) grow = index;
+    }
+    if (grow < 0) return -1;
+    const slot = this.slots[grow];
+    const grown = this.createSlot(alignedSize, grow);
+    try {
+      slot.buffer.destroy();
+    } catch {
+    }
+    slot.buffer = grown.buffer;
+    slot.capacityBytes = grown.capacityBytes;
+    this.cursor = (grow + 1) % this.slots.length;
+    return grow;
+  }
+  stage(src, srcOffsetBytes, size, consume, opts) {
+    if (size === 0) return Promise.resolve();
     const alignedSize = alignTo(size, 4);
+    const physicalOffset = (src instanceof StorageBuffer ? src.offsetBytes : 0) + srcOffsetBytes;
     const physicalByteLength = Number(resolveGPUBuffer(src).size);
-    assert(srcOffsetBytes + alignedSize <= physicalByteLength, `Aligned copy range (offset ${srcOffsetBytes}, size ${alignedSize}) exceeds physical source bytes (${physicalByteLength})`);
-    const slotIndex = this.cursor;
-    this.cursor = (this.cursor + 1) % this.slots.length;
-    const slot = this.slots[slotIndex];
-    const run = async () => {
-      this.ensureNotDestroyed();
-      if (slot.buffer.mapState === "mapped" || slot.buffer.mapState === "pending") {
-        try {
-          slot.buffer.unmap();
-        } catch {
-        }
-        assert(slot.buffer.mapState !== "mapped" && slot.buffer.mapState !== "pending", "ReadbackRing internal error: staging buffer is still mapped");
-      }
-      if (alignedSize > slot.capacityBytes) {
-        try {
-          slot.buffer.destroy();
-        } catch {
-        }
-        const newSlot = this.createSlot(alignedSize, slotIndex);
-        slot.buffer = newSlot.buffer;
-        slot.capacityBytes = newSlot.capacityBytes;
-      }
-      const srcBuf = resolveGPUBuffer(src);
+    assert(physicalOffset + alignedSize <= physicalByteLength, `Aligned copy range (offset ${physicalOffset}, size ${alignedSize}) exceeds physical source bytes (${physicalByteLength})`);
+    const index = this.acquireSlot(alignedSize);
+    const slot = index >= 0 ? this.slots[index] : null;
+    const staging = slot?.buffer ?? this.device.createBuffer({ label: `${this.labelPrefix}:snapshot`, size: alignedSize, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+    try {
       const encoder = this.device.createCommandEncoder({ label: opts.label ? `${opts.label}:copyToStaging` : `${this.labelPrefix}:copyToStaging` });
-      encoder.copyBufferToBuffer(srcBuf, srcOffsetBytes, slot.buffer, 0, alignedSize);
+      encoder.copyBufferToBuffer(resolveGPUBuffer(src), physicalOffset, staging, 0, alignedSize);
       this.queue.submit([encoder.finish()]);
+    } catch (error) {
+      if (!slot) staging.destroy();
+      throw error;
+    }
+    const run = async () => {
       try {
-        await slot.buffer.mapAsync(GPUMapMode.READ, 0, alignedSize);
-        const mapped = slot.buffer.getMappedRange(0, alignedSize);
-        const out = destination();
-        assert(out.byteLength >= size, `readback destination is too small (${out.byteLength} bytes for ${size} bytes)`);
-        out.set(new Uint8Array(mapped, 0, size), 0);
-        slot.buffer.unmap();
-      } catch (e) {
-        try {
-          slot.buffer.unmap();
-        } catch {
-        }
-        throw e;
+        await staging.mapAsync(GPUMapMode.READ, 0, alignedSize);
+        consume(new Uint8Array(staging.getMappedRange(0, alignedSize), 0, size));
+      } finally {
+        if (staging.mapState === "mapped") staging.unmap();
+        if (!slot) staging.destroy();
       }
     };
-    const job = slot.tail.then(run, run);
-    slot.tail = job.then(() => {
-    }, () => {
+    if (!slot) return run();
+    slot.pending++;
+    return run().finally(() => {
+      slot.pending--;
     });
-    return job;
+  }
+  snapshot(src, srcOffsetBytes, sizeBytes, consume, opts = {}) {
+    const size = this.validateReadRange(src, srcOffsetBytes, sizeBytes);
+    return this.stage(src, srcOffsetBytes, size, consume, opts);
   }
   async read(src, srcOffsetBytes = 0, sizeBytes, opts = {}) {
     const size = this.validateReadRange(src, srcOffsetBytes, sizeBytes);
     const out = new Uint8Array(size);
-    await this.copyMappedBytes(src, srcOffsetBytes, size, opts, () => out);
+    await this.stage(src, srcOffsetBytes, size, (bytes) => out.set(bytes, 0), opts);
     return out.buffer;
   }
   async readIntoWasmMemory(mem, dstPtrBytes, src, srcOffsetBytes = 0, sizeBytes, opts = {}) {
     assert(isNonNegativeInt(dstPtrBytes), `dstPtrBytes must be an integer >= 0 (got ${dstPtrBytes})`);
     const size = this.validateReadRange(src, srcOffsetBytes, sizeBytes);
-    await this.copyMappedBytes(src, srcOffsetBytes, size, opts, () => {
+    await this.stage(src, srcOffsetBytes, size, (bytes) => {
       const buffer = mem.buffer;
       assert(dstPtrBytes + size <= buffer.byteLength, `readback destination exceeds WebAssembly memory (${dstPtrBytes} + ${size} > ${buffer.byteLength})`);
-      return new Uint8Array(buffer, dstPtrBytes, size);
-    });
+      new Uint8Array(buffer, dstPtrBytes, size).set(bytes, 0);
+    }, opts);
   }
   async readAs(ctor, src, srcOffsetBytes = 0, sizeBytes, opts = {}) {
     const bytes = await this.read(src, srcOffsetBytes, sizeBytes, opts);
@@ -24949,7 +27485,6 @@ var ReadbackRing = class {
         slot.buffer.destroy();
       } catch {
       }
-      slot.tail = Promise.resolve();
     }
     this.slots.length = 0;
   }
@@ -24961,18 +27496,24 @@ var Compute = class {
   queue;
   kernels;
   readback;
-  ndarray = Ndarray;
-  CPUndarray = CPUndarray;
-  GPUndarray = GPUndarray;
+  ndarray;
+  scratch;
+  engine;
   _rgba8Blitter = null;
   constructor(device, queue, desc = {}) {
     this.device = device;
     this.queue = queue;
-    this.kernels = new ComputeKernels(device, queue);
+    this.scratch = new ScratchAllocator(device, queue, desc.scratch);
+    this.engine = new NdarrayGPUEngine(device, queue, this.scratch);
+    this.kernels = new ComputeKernels(device, queue, this.scratch, this.engine);
     this.readback = new ReadbackRing(device, queue, desc.readback);
+    this.ndarray = new NdarrayNamespace(device, queue, this.readback, this.scratch, this.engine, desc.ndarray);
   }
   createStorageBuffer(desc) {
     return new StorageBuffer(this.device, this.queue, desc);
+  }
+  wrapStorageBuffer(buffer, options = {}) {
+    return wrapStorageBuffer(this.device, this.queue, buffer, options);
   }
   createUniformBuffer(desc) {
     return new UniformBuffer(this.device, this.queue, desc);
@@ -25005,15 +27546,19 @@ var Compute = class {
     return commandBuffer;
   }
   dispatch1D(pipeline, bindGroups, invocations, workgroupSizeX, label, opts = {}) {
-    const workgroups = workgroups1D(invocations, workgroupSizeX);
+    const workgroups = this.workgroups1D(invocations, workgroupSizeX);
     return this.dispatch({ pipeline, bindGroups, workgroups, label }, opts);
   }
   dispatch2D(pipeline, bindGroups, width, height, workgroupSizeX, workgroupSizeY, label, opts = {}) {
-    const workgroups = workgroups2D(width, height, workgroupSizeX, workgroupSizeY);
+    const workgroups = this.workgroups2D(width, height, workgroupSizeX, workgroupSizeY);
     return this.dispatch({ pipeline, bindGroups, workgroups, label }, opts);
   }
   dispatch3D(pipeline, bindGroups, width, height, depth, workgroupSizeX, workgroupSizeY, workgroupSizeZ, label, opts = {}) {
-    const workgroups = workgroups3D(width, height, depth, workgroupSizeX, workgroupSizeY, workgroupSizeZ);
+    const workgroups = this.workgroups3D(width, height, depth, workgroupSizeX, workgroupSizeY, workgroupSizeZ);
+    return this.dispatch({ pipeline, bindGroups, workgroups, label }, opts);
+  }
+  dispatchFolded(pipeline, bindGroups, size, workgroupSize, label, opts = {}) {
+    const workgroups = this.workgroupsFolded(size, workgroupSize);
     return this.dispatch({ pipeline, bindGroups, workgroups, label }, opts);
   }
   blitRGBA8BufferToCanvas(encoder, canvas, src, outWidth, outHeight, opts = {}) {
@@ -25021,19 +27566,31 @@ var Compute = class {
     this._rgba8Blitter.encode(encoder, canvas, src, outWidth, outHeight, opts);
   }
   workgroups1D(invocations, workgroupSizeX) {
-    return workgroups1D(invocations, workgroupSizeX);
+    return this.assertWorkgroupLimit(workgroups1D(invocations, workgroupSizeX));
   }
   workgroups2D(width, height, workgroupSizeX, workgroupSizeY) {
-    return workgroups2D(width, height, workgroupSizeX, workgroupSizeY);
+    return this.assertWorkgroupLimit(workgroups2D(width, height, workgroupSizeX, workgroupSizeY));
   }
   workgroups3D(width, height, depth, workgroupSizeX, workgroupSizeY, workgroupSizeZ) {
-    return workgroups3D(width, height, depth, workgroupSizeX, workgroupSizeY, workgroupSizeZ);
+    return this.assertWorkgroupLimit(workgroups3D(width, height, depth, workgroupSizeX, workgroupSizeY, workgroupSizeZ));
+  }
+  workgroupsFolded(size, workgroupSize) {
+    return workgroupsFolded(size, workgroupSize, this.device.limits.maxComputeWorkgroupsPerDimension);
+  }
+  assertWorkgroupLimit(workgroups) {
+    const max = this.device.limits.maxComputeWorkgroupsPerDimension;
+    const [x, y, z] = workgroups;
+    assert(x <= max && y <= max && z <= max, `${x}x${y}x${z} workgroups exceed device.limits.maxComputeWorkgroupsPerDimension (${max}); use workgroupsFolded() or dispatchFolded() with a shader that decodes the folded grid`);
+    return workgroups;
   }
   destroy() {
+    this.ndarray.destroy();
     this._rgba8Blitter?.destroy();
     this._rgba8Blitter = null;
     this.readback.destroy();
     this.kernels.destroy();
+    this.engine.destroy();
+    this.scratch.destroy();
   }
 };
 
@@ -28171,7 +30728,7 @@ var instantiateCameraNode = (json, node, nodeT, tx, opts) => {
   return out;
 };
 var instantiateLightNode = (light, nodeT) => {
-  const color = light.color ?? [1, 1, 1];
+  const color2 = light.color ?? [1, 1, 1];
   const intensity = light.intensity ?? 1;
   if (light.type === "directional") {
     const wm = nodeT.worldMatrix;
@@ -28182,7 +30739,7 @@ var instantiateLightNode = (light, nodeT) => {
     const inv = 1 / (Math.hypot(dx, dy, dz) || 1);
     return new DirectionalLight({
       direction: [dx * inv, dy * inv, dz * inv],
-      color: [color[0] ?? 1, color[1] ?? 1, color[2] ?? 1],
+      color: [color2[0] ?? 1, color2[1] ?? 1, color2[2] ?? 1],
       intensity
     });
   }
@@ -28190,7 +30747,7 @@ var instantiateLightNode = (light, nodeT) => {
     const pos = nodeT.worldPosition;
     return new PointLight({
       position: [pos[0] ?? 0, pos[1] ?? 0, pos[2] ?? 0],
-      color: [color[0] ?? 1, color[1] ?? 1, color[2] ?? 1],
+      color: [color2[0] ?? 1, color2[1] ?? 1, color2[2] ?? 1],
       intensity,
       range: light.range ?? 0
     });
@@ -28205,7 +30762,7 @@ var instantiateLightNode = (light, nodeT) => {
     return new SpotLight({
       position: [pos[0] ?? 0, pos[1] ?? 0, pos[2] ?? 0],
       direction: [dx * inv, dy * inv, dz * inv],
-      color: [color[0] ?? 1, color[1] ?? 1, color[2] ?? 1],
+      color: [color2[0] ?? 1, color2[1] ?? 1, color2[2] ?? 1],
       intensity,
       range: light.range ?? 0,
       innerCone: light.spot?.innerConeAngle ?? 0,
@@ -29602,7 +32159,7 @@ var AxisTriadLayer = class {
       this.hideNode(node);
       return;
     }
-    const color = this.colors[node.axis];
+    const color2 = this.colors[node.axis];
     const angle = Math.atan2(dy, dx);
     const lineWidth = this.lineWidthPx;
     const ux = dx / len;
@@ -29612,10 +32169,10 @@ var AxisTriadLayer = class {
     const baseX = x1 - ux * arrowLength;
     const baseY = y1 - uy * arrowLength;
     const shaftLength = Math.hypot(baseX - x0, baseY - y0);
-    node.line.style.background = color;
-    node.arrow.style.background = color;
+    node.line.style.background = color2;
+    node.arrow.style.background = color2;
     node.label.style.font = this.font;
-    node.label.style.color = color;
+    node.label.style.color = color2;
     applyStyle(node.line, this.style.axisLine);
     applyStyle(node.arrow, this.style.arrowhead);
     applyStyle(node.label, this.style.label);
@@ -29785,7 +32342,7 @@ var worldFromUV = (plane, origin, u, v) => {
   if (plane === "xz") return [origin[0] + u, origin[1], origin[2] + v];
   return [origin[0], origin[1] + u, origin[2] + v];
 };
-var drawLine = (node, x0, y0, x1, y1, color, widthPx, style) => {
+var drawLine = (node, x0, y0, x1, y1, color2, widthPx, style) => {
   const dx = x1 - x0;
   const dy = y1 - y0;
   const len = Math.hypot(dx, dy);
@@ -29793,7 +32350,7 @@ var drawLine = (node, x0, y0, x1, y1, color, widthPx, style) => {
     node.style.display = "none";
     return;
   }
-  node.style.background = color;
+  node.style.background = color2;
   applyStyle2(node, style);
   node.style.display = "";
   node.style.position = "absolute";
@@ -30288,7 +32845,6 @@ var clearStyle3 = (node, style) => {
   if (node && style) for (const property of Object.keys(style)) node.style[property] = "";
 };
 var styleEquals3 = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-var sampleCustomStops = (tIn, stopsIn) => sampleColorStops(tIn, stopsIn);
 var serializeTransform = (transform) => {
   return [
     transform.mode,
@@ -30324,60 +32880,41 @@ var subscribeSource = (source, callback) => {
 var resolveSource = (source, strictParity) => {
   if (source instanceof PointCloud) {
     const transform2 = normalizeScaleTransform(source.scaleTransform);
-    if (source.colormap === "custom") {
-      const stops = source.colormapStops.slice();
-      return { transform: transform2, signature: `pointcloud|custom|${serializeTransform(transform2)}|${JSON.stringify(stops)}`, sample: (t) => sampleCustomStops(t, stops) };
-    }
     const colormap2 = source.getColormapForBinding();
     if (strictParity && !colormap2.canSampleCPU) throw new Error("LegendLayer: bound point cloud colormap is GPU-only and cannot be sampled on CPU in strict parity mode.");
-    return { transform: transform2, signature: `pointcloud|cm:${colormap2.id}|f:${colormap2.filter}|w:${colormap2.width}|${serializeTransform(transform2)}`, sample: (t) => colormap2.sampleCPU(t) };
+    return { transform: transform2, signature: `pointcloud|cm:${colormap2.id}|f:${colormap2.filter}|w:${colormap2.width}|${serializeTransform(transform2)}`, sample: (t) => colormap2.sampleCPU(t, "srgb") };
   }
   if (source instanceof GlyphField) {
     const transform2 = normalizeScaleTransform(source.scaleTransform);
-    if (source.colorMode === "scalar" && source.colormap === "custom") {
-      const stops = source.colormapStops.slice();
-      return { transform: transform2, signature: `glyphfield|custom|${serializeTransform(transform2)}|${JSON.stringify(stops)}`, sample: (t) => sampleCustomStops(t, stops) };
-    }
     const colormap2 = source.getColormapForBinding();
     if (strictParity && !colormap2.canSampleCPU) throw new Error("LegendLayer: bound glyph colormap is GPU-only and cannot be sampled on CPU in strict parity mode.");
-    return { transform: transform2, signature: `glyphfield|cm:${colormap2.id}|f:${colormap2.filter}|w:${colormap2.width}|${serializeTransform(transform2)}`, sample: (t) => colormap2.sampleCPU(t) };
+    return { transform: transform2, signature: `glyphfield|cm:${colormap2.id}|f:${colormap2.filter}|w:${colormap2.width}|${serializeTransform(transform2)}`, sample: (t) => colormap2.sampleCPU(t, "srgb") };
   }
   if (source instanceof LatticeSpace) {
     const transform2 = normalizeScaleTransform(source.scaleTransform);
-    if (source.colorMode === "scalar" && source.colormap === "custom") {
-      const stops = source.colormapStops.slice();
-      return { transform: transform2, signature: `latticespace|custom|${serializeTransform(transform2)}|${JSON.stringify(stops)}`, sample: (t) => sampleCustomStops(t, stops) };
-    }
     const colormap2 = source.getColormapForBinding();
     if (strictParity && !colormap2.canSampleCPU) throw new Error("LegendLayer: bound latticespace colormap is GPU-only and cannot be sampled on CPU in strict parity mode.");
-    return { transform: transform2, signature: `latticespace|cm:${colormap2.id}|f:${colormap2.filter}|w:${colormap2.width}|${serializeTransform(transform2)}`, sample: (t) => colormap2.sampleCPU(t) };
+    return { transform: transform2, signature: `latticespace|cm:${colormap2.id}|f:${colormap2.filter}|w:${colormap2.width}|${serializeTransform(transform2)}`, sample: (t) => colormap2.sampleCPU(t, "srgb") };
   }
   if (source instanceof NodeLink || source.nodelink instanceof NodeLink) {
     const obj = source instanceof NodeLink ? source : source.nodelink;
     const component = source instanceof NodeLink ? "node" : source.component ?? "node";
     const transform2 = normalizeScaleTransform(component === "edge" ? obj.edgeScaleTransform : obj.nodeScaleTransform);
-    const colormap2 = component === "edge" ? obj.edgeColormap : obj.nodeColormap;
-    const stops = component === "edge" ? obj.edgeColormapStops : obj.nodeColormapStops;
-    if (typeof colormap2 === "string" && colormap2 === "custom") return { transform: transform2, signature: `nodelink|${component}|custom|${serializeTransform(transform2)}|${JSON.stringify(stops)}`, sample: (t) => sampleCustomStops(t, stops) };
     const resolved = component === "edge" ? obj.getEdgeColormapForBinding() : obj.getNodeColormapForBinding();
     if (strictParity && !resolved.canSampleCPU) throw new Error("LegendLayer: bound nodelink colormap is GPU-only and cannot be sampled on CPU in strict parity mode.");
-    return { transform: transform2, signature: `nodelink|${component}|cm:${resolved.id}|f:${resolved.filter}|w:${resolved.width}|${serializeTransform(transform2)}`, sample: (t) => resolved.sampleCPU(t) };
+    return { transform: transform2, signature: `nodelink|${component}|cm:${resolved.id}|f:${resolved.filter}|w:${resolved.width}|${serializeTransform(transform2)}`, sample: (t) => resolved.sampleCPU(t, "srgb") };
   }
   if (source instanceof DataMaterial) {
     const transform2 = normalizeScaleTransform(source.scaleTransform);
     const colormap2 = source.getColormapForBinding();
     if (strictParity && !colormap2.canSampleCPU) throw new Error("LegendLayer: bound data-material colormap is GPU-only and cannot be sampled on CPU in strict parity mode.");
-    return { transform: transform2, signature: `datamaterial|cm:${colormap2.id}|f:${colormap2.filter}|w:${colormap2.width}|${serializeTransform(transform2)}`, sample: (t) => colormap2.sampleCPU(t) };
+    return { transform: transform2, signature: `datamaterial|cm:${colormap2.id}|f:${colormap2.filter}|w:${colormap2.width}|${serializeTransform(transform2)}`, sample: (t) => colormap2.sampleCPU(t, "srgb") };
   }
   const explicit = source;
   const transform = normalizeScaleTransform(explicit.scaleTransform);
-  if (explicit.colormapStops && explicit.colormapStops.length >= 2) {
-    const stops = explicit.colormapStops.slice();
-    return { transform, signature: `explicit|stops|${serializeTransform(transform)}|${JSON.stringify(stops)}`, sample: (t) => sampleCustomStops(t, stops) };
-  }
   const colormap = typeof explicit.colormap === "string" ? Colormap.builtin(explicit.colormap) : explicit.colormap;
   if (strictParity && !colormap.canSampleCPU) throw new Error("LegendLayer: explicit colormap is GPU-only and cannot be sampled on CPU in strict parity mode.");
-  return { transform, signature: `explicit|cm:${colormap.id}|f:${colormap.filter}|w:${colormap.width}|${serializeTransform(transform)}`, sample: (t) => colormap.sampleCPU(t) };
+  return { transform, signature: `explicit|cm:${colormap.id}|f:${colormap.filter}|w:${colormap.width}|${serializeTransform(transform)}`, sample: (t) => colormap.sampleCPU(t, "srgb") };
 };
 var LegendLayer = class {
   id;
@@ -30832,7 +33369,7 @@ var LegendLayer = class {
 var AnnotationMode = { Idle: "idle", Marker: "marker", Distance: "distance", Angle: "angle" };
 var AnnotationKind = { Marker: "marker", Distance: "distance", Angle: "angle" };
 var AnnotationAngleUnit = { Degrees: "deg", Radians: "rad" };
-var cloneAnnotationColor = (color) => [color[0], color[1], color[2], color[3]];
+var cloneAnnotationColor = (color2) => [color2[0], color2[1], color2[2], color2[3]];
 var cloneAnnotationVec3 = (v) => [v[0] ?? 0, v[1] ?? 0, v[2] ?? 0];
 var clonePickAttributes = (attributes) => {
   if (!attributes) return null;
@@ -30882,11 +33419,11 @@ var annotationAnchorFromHit = (hit) => {
     }
   };
 };
-var colorToCssRgba = (color) => {
-  const r = Math.max(0, Math.min(255, Math.round(color[0] * 255)));
-  const g = Math.max(0, Math.min(255, Math.round(color[1] * 255)));
-  const b = Math.max(0, Math.min(255, Math.round(color[2] * 255)));
-  const a = Math.max(0, Math.min(1, color[3]));
+var colorToCssRgba = (color2) => {
+  const r = Math.max(0, Math.min(255, Math.round(color2[0] * 255)));
+  const g = Math.max(0, Math.min(255, Math.round(color2[1] * 255)));
+  const b = Math.max(0, Math.min(255, Math.round(color2[2] * 255)));
+  const a = Math.max(0, Math.min(1, color2[3]));
   return `rgba(${r}, ${g}, ${b}, ${a})`;
 };
 
@@ -31167,14 +33704,14 @@ var resolveMarkerScale = (input) => {
   const s = Math.max(1e-6, input ?? 0.16);
   return [s, s, s];
 };
-var pushMarkerInstance = (out, id, kind, role, anchor, color) => {
+var pushMarkerInstance = (out, id, kind, role, anchor, color2) => {
   out.push({
     key: `${id}:${role}`,
     annotationId: id,
     annotationKind: kind,
     role,
     anchor: cloneAnnotationAnchor(anchor),
-    color: cloneAnnotationColor(color)
+    color: cloneAnnotationColor(color2)
   });
 };
 var collectAnnotationMarkerInstances = (records) => {
@@ -31997,11 +34534,18 @@ var AnnotationToolkit = class {
 var mapAnnotationProbeReadout = probeReadoutFromHit;
 
 // typescript/python/index.ts
+var ROW_RUN_MIN_BYTES = 1024;
+var ORDERS = /* @__PURE__ */ new Set(["K", "C", "F", "A", "preserve"]);
+var COPIES = /* @__PURE__ */ new Set(["never", "if_needed", "always"]);
+var DTYPES = /* @__PURE__ */ new Set(["i8", "u8", "i16", "u16", "i32", "u32", "f32", "f64", "c64", "c128"]);
+var INTEGER_DTYPES = /* @__PURE__ */ new Set(["i8", "u8", "i16", "u16", "i32", "u32"]);
 var isPyProxyLike = (x) => typeof x === "object" && x !== null && typeof x.getBuffer === "function";
 var isPyBufferLike = (x) => {
   const value = x;
   return typeof value === "object" && value !== null && ArrayBuffer.isView(value.data) && Array.isArray(value.shape) && Array.isArray(value.strides);
 };
+var isComplex = (dtype) => dtype === "c64" || dtype === "c128";
+var sameStrides = (shape, a, b) => shape.every((dim, i) => dim <= 1 || a[i] === b[i]);
 var dtypeOfTypedArray = (view) => {
   if (view instanceof Int8Array) return "i8";
   if (view instanceof Uint8Array && !(view instanceof Uint8ClampedArray)) return "u8";
@@ -32013,73 +34557,84 @@ var dtypeOfTypedArray = (view) => {
   if (view instanceof Float64Array) return "f64";
   return null;
 };
-var validateShape2 = (value) => {
-  assert(Array.isArray(value), "Python buffer shape must be an array");
-  const shape = new Array(value.length);
-  for (let i = 0; i < value.length; i++) {
-    const dim = value[i];
-    assert(Number.isSafeInteger(dim) && dim >= 0, `Python buffer shape[${i}] must be a non-negative safe integer`);
-    assert(dim <= 4294967295, `Python buffer shape[${i}] must fit in u32`);
-    shape[i] = dim;
+var SUPPORTED_DTYPES = "i8, u8, i16, u16, i32, u32, f32, f64, c64, or c128";
+var formatDType = (format, itemsize) => {
+  let code = format;
+  if (code.length > 0 && "@=<>!".includes(code[0])) {
+    assert(code[0] !== ">" && code[0] !== "!", `Unsupported Python buffer format '${format}': big-endian data is not supported, convert it to native byte order before importing`);
+    code = code.slice(1);
   }
-  return shape;
-};
-var numelOf = (shape) => {
-  let numel = 1;
-  for (const dim of shape) {
-    numel *= dim;
-    assert(Number.isSafeInteger(numel), "Python buffer shape product exceeds JavaScript's safe integer range");
-    if (dim === 0) return 0;
+  assert(code !== "?", "Unsupported Python buffer dtype bool, cast to uint8 before importing");
+  const signed = code.length === 1 && "bhilqn".includes(code), unsigned = code.length === 1 && "BHILQNP".includes(code);
+  if (signed || unsigned) {
+    const integers = signed ? { 1: "i8", 2: "i16", 4: "i32" } : { 1: "u8", 2: "u16", 4: "u32" };
+    const dtype2 = itemsize !== void 0 ? integers[itemsize] : void 0;
+    assert(dtype2 !== void 0, `Unsupported Python buffer format '${format}' with itemsize ${String(itemsize)}, expected ${SUPPORTED_DTYPES}`);
+    return dtype2;
   }
-  return numel;
-};
-var contiguousStridesBytes = (shape, bytesPerElement2) => {
-  const strides = new Array(shape.length);
-  let stride = bytesPerElement2;
-  for (let i = shape.length - 1; i >= 0; i--) {
-    assert(Number.isSafeInteger(stride) && stride <= 2147483647, "Python buffer contiguous stride exceeds the supported i32 range");
-    strides[i] = stride;
-    stride *= shape[i];
-  }
-  return strides;
+  const named = { f: "f32", d: "f64", Zf: "c64", Zd: "c128" };
+  const dtype = Object.hasOwn(named, code) ? named[code] : void 0;
+  assert(dtype !== void 0, `Unsupported Python buffer format '${format}', expected ${SUPPORTED_DTYPES}`);
+  return dtype;
 };
 var resolveBuffer2 = (buffer) => {
-  assert(!(buffer.data instanceof DataView), "Python buffer DataView sources are not supported");
-  const dtype = dtypeOfTypedArray(buffer.data);
-  assert(dtype !== null, "Unsupported Python buffer dtype, expected i8, u8, i16, u16, i32, u32, f32, or f64");
-  if (buffer.format !== void 0) assert(buffer.format.slice(-1) !== "?", "Unsupported Python buffer dtype bool, cast to uint8 before importing");
-  const info = dtypeInfo(dtype);
-  const shape = validateShape2(buffer.shape);
+  const data = buffer.data;
+  assert(!(data instanceof DataView), "Python buffer DataView sources are not supported");
+  const typed = dtypeOfTypedArray(data);
+  assert(typed !== null, `Unsupported Python buffer dtype, expected ${SUPPORTED_DTYPES}`);
+  const dtype = buffer.format !== void 0 ? formatDType(buffer.format, buffer.itemsize) : typed;
+  const info = dtypeInfo(dtype), itemsize = info.bytesPerElement;
+  if (buffer.format !== void 0) assert(data instanceof Uint8Array || data instanceof info.ctor, `Python buffer data for format '${buffer.format}' must be a Uint8Array or ${info.ctor.name}`);
+  const unit = data.BYTES_PER_ELEMENT;
+  const shape = validateShape(buffer.shape, "Python buffer ");
   assert(buffer.strides.length === shape.length, "Python buffer strides/shape rank mismatch");
   if (buffer.ndim !== void 0) assert(Number.isSafeInteger(buffer.ndim) && buffer.ndim === shape.length, "Python buffer ndim does not match shape rank");
-  if (buffer.itemsize !== void 0) assert(Number.isSafeInteger(buffer.itemsize) && buffer.itemsize === info.bytesPerElement, "Python buffer itemsize does not match its typed data");
-  assert(buffer.c_contiguous !== false, "Python buffer must be C-contiguous");
-  const numel = numelOf(shape);
-  const byteLength = numel * info.bytesPerElement;
-  assert(Number.isSafeInteger(byteLength), "Python buffer byte length exceeds JavaScript's safe integer range");
-  if (buffer.nbytes !== void 0) assert(Number.isSafeInteger(buffer.nbytes) && buffer.nbytes === byteLength, "Python buffer nbytes does not match shape and dtype");
-  let expectedStride = 1;
-  for (let i = shape.length - 1; i >= 0; i--) {
-    const stride = buffer.strides[i];
-    assert(Number.isSafeInteger(stride), `Python buffer strides[${i}] must be a safe integer`);
-    if (numel !== 0 && shape[i] > 1) assert(stride === expectedStride, "Python buffer must be C-contiguous");
-    expectedStride *= shape[i];
-    assert(Number.isSafeInteger(expectedStride), "Python buffer stride calculation overflowed");
-  }
+  if (buffer.itemsize !== void 0) assert(Number.isSafeInteger(buffer.itemsize) && buffer.itemsize === itemsize, "Python buffer itemsize does not match its typed data");
+  const numel = numelFromShape(shape);
+  assert(Number.isSafeInteger(numel * itemsize), "Python buffer byte length exceeds JavaScript's safe integer range");
   const offset = buffer.offset ?? 0;
   assert(Number.isSafeInteger(offset) && offset >= 0, "Python buffer offset must be a non-negative safe integer");
-  const byteOffset = buffer.data.byteOffset + offset * info.bytesPerElement;
-  const byteEnd = byteOffset + byteLength;
-  assert(Number.isSafeInteger(byteOffset) && Number.isSafeInteger(byteEnd), "Python buffer range arithmetic overflowed");
-  assert(byteOffset >= buffer.data.byteOffset && byteEnd <= buffer.data.byteOffset + buffer.data.byteLength, "Python buffer offset/range is outside its typed data view");
-  assert(byteOffset % info.bytesPerElement === 0, "Python buffer offset is not aligned for its dtype");
-  const ctor = dtypeInfo(dtype).ctor;
-  const data = new ctor(buffer.data.buffer, byteOffset, numel);
-  return { dtype, shape, data, byteLength };
+  let stridesBytes = new Array(shape.length);
+  let lo = 0, hi = 0;
+  for (let i = 0; i < shape.length; i++) {
+    const stride = buffer.strides[i];
+    assert(Number.isSafeInteger(stride), `Python buffer strides[${i}] must be a safe integer`);
+    stridesBytes[i] = stride * unit;
+    const reach = numel === 0 ? 0 : (shape[i] - 1) * stridesBytes[i];
+    if (reach < 0) lo += reach;
+    else hi += reach;
+  }
+  const first = offset * unit, start = first + lo, extentBytes = numel === 0 ? 0 : hi - lo + itemsize;
+  assert(Number.isSafeInteger(first) && Number.isSafeInteger(start + extentBytes), "Python buffer range arithmetic overflowed");
+  if (numel > 0) {
+    assert(start >= 0, `Python buffer layout underflows its data: the lowest element lies ${-start} bytes before the start of the typed data view (negative strides need a larger offset)`);
+    assert(start + extentBytes <= data.byteLength, "Python buffer offset/range is outside its typed data view");
+  }
+  if (buffer.nbytes !== void 0) assert(Number.isSafeInteger(buffer.nbytes) && buffer.nbytes === extentBytes, `Python buffer nbytes (${buffer.nbytes}) does not match the ${extentBytes}-byte span of its extent (shape, strides, and dtype)`);
+  if (buffer.c_contiguous !== void 0) assert(!!buffer.c_contiguous === isContiguousRowMajor(shape, stridesBytes, itemsize), "Python buffer c_contiguous flag disagrees with its strides");
+  if (buffer.f_contiguous !== void 0) assert(!!buffer.f_contiguous === isContiguousColumnMajor(shape, stridesBytes, itemsize), "Python buffer f_contiguous flag disagrees with its strides");
+  if (numel === 0) stridesBytes = defaultRowMajorStridesBytes(shape, itemsize);
+  else for (let i = 0; i < shape.length; i++) {
+    const stride = stridesBytes[i], valid = stride % itemsize === 0 && stride >= -2147483648 && stride <= 2147483647;
+    if (shape[i] === 1) {
+      if (!valid) stridesBytes[i] = 0;
+      continue;
+    }
+    assert(stride % itemsize === 0, `Python buffer strides[${i}] (${stride} bytes) is not a multiple of its ${itemsize}-byte itemsize; compact the array first (for example numpy.ascontiguousarray())`);
+    assert(valid, `Python buffer strides[${i}] (${stride} bytes) does not fit in i32; compact the array first (for example numpy.ascontiguousarray())`);
+    if (stride === 0) stridesBytes[i] = 0;
+  }
+  const layout = classifyLayout(shape, stridesBytes, itemsize);
+  const base = data.byteOffset + (numel === 0 ? 0 : start);
+  const bytes = () => {
+    assert(extentBytes === 0 || data.byteLength !== 0, "Python buffer memory was detached (its WebAssembly memory grew); acquire the buffer again");
+    return new Uint8Array(data.buffer, base, extentBytes);
+  };
+  return { dtype, itemsize, shape, stridesBytes, offsetBytes: layout.offsetBytes, extentBytes, numel, dense: layout.dense, overlapping: layout.overlapping, readonly: !!buffer.readonly, bytes };
 };
 var withResolvedSource = (src, operation) => {
   const acquired = isPyProxyLike(src);
-  const buffer = acquired ? src.getBuffer() : src;
+  const buffer = acquired ? src.getBuffer("u8") : src;
   let operationError;
   try {
     assert(isPyBufferLike(buffer), "Expected a Pyodide proxy with getBuffer() or a PyBufferLike object");
@@ -32097,62 +34652,319 @@ var withResolvedSource = (src, operation) => {
     }
   }
 };
-var sameShape = (a, b) => a.length === b.length && a.every((dim, i) => dim === b[i]);
 var gpuWriteSource = (data) => {
   if ((data.byteOffset & 3) === 0) return data;
   const copy = new Uint8Array(data.byteLength);
-  copy.set(new Uint8Array(data.buffer, data.byteOffset, data.byteLength));
+  copy.set(data);
   return copy;
 };
+var resolveOrder = (order, op) => {
+  const value = order ?? "K";
+  assert(typeof value === "string" && ORDERS.has(value), `PythonInterop.${op}(): order must be "K", "C", "F", "A", or "preserve" (got ${String(value)})`);
+  return value;
+};
+var resolveCopy = (copy, op) => {
+  const value = copy ?? "if_needed";
+  assert(typeof value === "string" && COPIES.has(value), `PythonInterop.${op}(): copy must be "never", "if_needed", or "always" (got ${String(value)})`);
+  return value;
+};
+var assertInteropCast = (src, dst, residency, op) => {
+  assert(!isComplex(src) || isComplex(dst), `PythonInterop.${op}(): casting ${src} to ${dst} would discard imaginary parts; pass x.real or x.imag from Python (or compute.ndarray.real() or compute.ndarray.imag()) instead`);
+  if (residency === "cpu") return;
+  const wide = (dtype) => dtype === "f64" || dtype === "c128";
+  assert(!(wide(src) !== wide(dst) && (INTEGER_DTYPES.has(src) || INTEGER_DTYPES.has(dst))), `PythonInterop.${op}(): ${src} to ${dst} casts are not supported on the GPU; cast in NumPy first or import to the CPU`);
+};
+var rowRuns = (shape, stridesBytes, itemsize, perm) => {
+  const axes = perm.filter((axis) => shape[axis] > 1);
+  let k = axes.length, run = itemsize;
+  while (k > 0 && stridesBytes[axes[k - 1]] === run) {
+    run *= shape[axes[k - 1]];
+    k--;
+  }
+  if (run < ROW_RUN_MIN_BYTES) return null;
+  const outer = axes.slice(0, k);
+  return { outerShape: outer.map((axis) => shape[axis]), outerStrides: outer.map((axis) => stridesBytes[axis]), runBytes: run };
+};
+var copyRuns = (dst, src, offsetBytes, runs) => {
+  const { outerShape, outerStrides, runBytes } = runs;
+  const index = new Array(outerShape.length).fill(0);
+  for (let from = offsetBytes, to = 0; ; to += runBytes) {
+    dst.set(src.subarray(from, from + runBytes), to);
+    let axis = outerShape.length - 1;
+    for (; axis >= 0; axis--) {
+      index[axis]++;
+      from += outerStrides[axis];
+      if (index[axis] < outerShape[axis]) break;
+      from -= outerStrides[axis] * outerShape[axis];
+      index[axis] = 0;
+    }
+    if (axis < 0) return;
+  }
+};
+var readRange = (src, startBytes, sizeBytes) => {
+  const at = src.baseOffsetBytes + startBytes, offset = at - (at & 3);
+  return { offset, size: at - offset + sizeBytes, delta: at - offset };
+};
+var describeLayout = (shape, stridesBytes) => `shape [${shape}] with strides [${stridesBytes}] bytes`;
 var PythonInterop = class {
   compute;
   constructor(compute) {
     this.compute = compute;
   }
-  toCPU(src) {
-    return withResolvedSource(src, ({ dtype, shape, data }) => {
-      const dst = CPUndarray.empty(dtype, { shape });
+  toCPU(src, options = {}) {
+    const op = "toCPU";
+    this.assertRuntime(op);
+    const order = resolveOrder(options.order, op), copy = resolveCopy(options.copy, op), dtype = this.resolveDType(options.dtype, op);
+    return withResolvedSource(src, (res) => {
+      const plan = this.planImport(res, order, copy, dtype, "cpu", op);
+      const out = CPUndarray.empty(plan.dtype, { shape: res.shape, stridesBytes: plan.stridesBytes, offsetBytes: plan.offsetBytes });
       try {
-        dst.data().set(data);
-        return dst;
+        if (plan.direct) {
+          if (plan.byteLength > 0) out.backingBytes().set(res.bytes());
+        } else if (plan.runs) copyRuns(out.backingBytes(), res.bytes(), res.offsetBytes, plan.runs);
+        else this.gather(out, plan.perm, res);
+        return out;
       } catch (error) {
-        dst.destroy();
+        out.destroy();
         throw error;
       }
     });
   }
   toGPU(src, options = {}) {
-    return withResolvedSource(src, ({ dtype, shape, data, byteLength }) => {
-      let buffer = null;
+    const op = "toGPU";
+    this.assertRuntime(op);
+    const order = resolveOrder(options.order, op), copy = resolveCopy(options.copy, op), dtype = this.resolveDType(options.dtype, op);
+    const desc = { label: options.label, copyDst: options.copyDst ?? true, copySrc: options.copySrc ?? true, usage: options.usage };
+    return withResolvedSource(src, (res) => {
+      const plan = this.planImport(res, order, copy, dtype, "gpu", op);
+      const { device, queue } = this.compute;
+      if (plan.direct) {
+        const storage = new StorageBuffer(device, queue, { ...desc, data: res.bytes() });
+        try {
+          return new GPUndarray(plan.dtype, res.shape.slice(), plan.stridesBytes.slice(), plan.offsetBytes, plan.byteLength, storage, 0, true);
+        } catch (error) {
+          storage.destroy();
+          throw error;
+        }
+      }
+      if (plan.runs) {
+        const usage = GPUBufferUsage.STORAGE | (desc.copyDst ? GPUBufferUsage.COPY_DST : 0) | (desc.copySrc ? GPUBufferUsage.COPY_SRC : 0) | (desc.usage ?? 0);
+        const size = alignTo(plan.byteLength, 4);
+        const buffer = device.createBuffer({ label: desc.label, size, usage, mappedAtCreation: true });
+        let storage = null;
+        try {
+          copyRuns(new Uint8Array(buffer.getMappedRange()), res.bytes(), res.offsetBytes, plan.runs);
+          buffer.unmap();
+          storage = this.compute.wrapStorageBuffer(buffer, { ownBuffer: true, byteLength: size, label: desc.label });
+          return new GPUndarray(plan.dtype, res.shape.slice(), plan.stridesBytes.slice(), 0, plan.byteLength, storage, 0, true);
+        } catch (error) {
+          if (storage) storage.destroy();
+          else buffer.destroy();
+          throw error;
+        }
+      }
+      const out = GPUndarray.empty({ device, queue }, plan.dtype, { shape: res.shape, stridesBytes: plan.stridesBytes }, desc);
       try {
-        buffer = new StorageBuffer(this.compute.device, this.compute.queue, {
-          label: options.label,
-          data,
-          copyDst: options.copyDst ?? true,
-          copySrc: options.copySrc ?? true,
-          usage: options.usage
-        });
-        return new GPUndarray(dtype, shape, contiguousStridesBytes(shape, dtypeInfo(dtype).bytesPerElement), 0, byteLength, buffer, 0, true, this.compute.readback);
+        this.gather(out, plan.perm, res);
+        return out;
       } catch (error) {
-        buffer?.destroy();
+        out.destroy();
         throw error;
       }
     });
   }
-  copyInto(dst, src) {
-    withResolvedSource(src, ({ dtype, shape, data, byteLength }) => {
+  copyInto(dst, src, options = {}) {
+    const op = "copyInto";
+    this.assertRuntime(op);
+    const copy = resolveCopy(options.copy, op);
+    assert(options.cast === void 0 || typeof options.cast === "boolean", `PythonInterop.copyInto(): cast must be a boolean (got ${String(options.cast)})`);
+    withResolvedSource(src, (res) => {
       assert(dst instanceof CPUndarray || dst instanceof GPUndarray, "PythonInterop.copyInto() destination must be a CPUndarray or GPUndarray");
-      assert(dst.dtype === dtype, `PythonInterop.copyInto() dtype mismatch: destination is ${dst.dtype}, source is ${dtype}`);
-      assert(sameShape(dst.shape, shape), `PythonInterop.copyInto() shape mismatch: destination is [${dst.shape}], source is [${shape}]`);
-      assert(dst.isContiguousC, "PythonInterop.copyInto() destination must be C-contiguous");
-      assert(dst.byteLength === byteLength, "PythonInterop.copyInto() byte length mismatch");
-      if (dst instanceof CPUndarray) {
-        dst.data().set(data);
+      this.assertLive(dst, op);
+      if (options.cast === true) assertInteropCast(res.dtype, dst.dtype, dst.residency, op);
+      else assert(dst.dtype === res.dtype, `PythonInterop.copyInto() dtype mismatch: destination is ${dst.dtype}, source is ${res.dtype}; pass { cast: true } to convert`);
+      try {
+        broadcastStrides(res.shape, res.stridesBytes, dst.shape, "PythonInterop.copyInto()");
+      } catch {
+        throw new Error(`PythonInterop.copyInto() shape mismatch: cannot broadcast source shape [${res.shape}] to destination shape [${dst.shape}]`);
+      }
+      assert(!mayAddressTwice(dst.shape, dst.stridesBytes, dst.bytesPerElement), "PythonInterop.copyInto(): the destination may address the same memory more than once (broadcast or overlapping strides)");
+      if (dst instanceof GPUndarray) assert(dst.bytesPerElement >= 4 || dst.isContiguousC, "PythonInterop.copyInto(): GPU destinations with 8-bit or 16-bit dtypes must be C-contiguous");
+      if (dst.numel === 0) return;
+      const layout = classifyLayout(dst.shape, dst.stridesBytes, dst.bytesPerElement);
+      const direct = dst.dtype === res.dtype && sameShape(dst.shape, res.shape) && res.dense && layout.dense && sameStrides(dst.shape, dst.stridesBytes, res.stridesBytes);
+      const startBytes = dst.offsetBytes - layout.offsetBytes;
+      let reason = direct ? "" : `the source (${res.dtype}, ${describeLayout(res.shape, res.stridesBytes)}) differs from the destination (${dst.dtype}, ${describeLayout(dst.shape, dst.stridesBytes)})`;
+      if (direct && dst instanceof CPUndarray) {
+        dst.backingBytes().set(res.bytes(), startBytes);
         return;
       }
-      assert((dst.buffer.usage & GPUBufferUsage.COPY_DST) !== 0, "PythonInterop.copyInto() GPU destination requires COPY_DST usage");
-      dst.buffer.write(gpuWriteSource(data), dst.baseOffsetBytes, 0, byteLength);
+      if (direct && dst instanceof GPUndarray) {
+        const at = dst.baseOffsetBytes + startBytes, size = res.extentBytes;
+        const writable = (dst.buffer.usage & GPUBufferUsage.COPY_DST) !== 0;
+        if (writable && (at & 3) === 0 && ((size & 3) === 0 || at + size === dst.buffer.byteLength)) {
+          dst.buffer.write(gpuWriteSource(res.bytes()), at, 0, size);
+          return;
+        }
+        reason = writable ? "the GPU destination range is not 4-byte aligned, so it needs a staged merge" : "the GPU destination lacks COPY_DST usage, so it needs a staged gather";
+      }
+      assert(copy !== "never", `PythonInterop.copyInto(): copy="never" allows only the direct path (same dtype and shape and identical dense layouts), but ${reason}; use copy="if_needed"`);
+      const stage = this.stage(res, dst.residency);
+      try {
+        this.compute.ndarray.copyInto(dst, stage);
+      } finally {
+        stage.destroy();
+      }
     });
+  }
+  copyOut(dst, src, options = {}) {
+    if (src instanceof GPUndarray) {
+      try {
+        return this.copyOutGPU(dst, src, options);
+      } catch (error) {
+        return Promise.reject(error);
+      }
+    }
+    withResolvedSource(dst, (res) => {
+      const plan = this.planExport(res, src, options);
+      try {
+        if (plan.sizeBytes > 0) res.bytes().set(plan.from.backingBytes().subarray(plan.startBytes, plan.startBytes + plan.sizeBytes));
+      } finally {
+        if (plan.temp) plan.from.destroy();
+      }
+    });
+  }
+  copyOutGPU(dst, src, options) {
+    const plan = withResolvedSource(dst, (res) => this.planExport(res, src, options));
+    const from = plan.from;
+    try {
+      if (plan.sizeBytes === 0) return Promise.resolve();
+      const { offset, size, delta } = readRange(from, plan.startBytes, plan.sizeBytes);
+      return this.compute.readback.snapshot(from.buffer, offset, size, (bytes) => withResolvedSource(dst, (res) => {
+        const before = plan.check;
+        assert(!res.readonly && res.dtype === before.dtype && sameShape(res.shape, before.shape) && res.stridesBytes.every((stride, i) => stride === before.stridesBytes[i]) && res.extentBytes === before.extentBytes, "PythonInterop.copyOut(): the destination Python buffer changed while the GPU readback was pending");
+        res.bytes().set(bytes.subarray(delta, delta + plan.sizeBytes));
+      }), { label: "PythonInterop.copyOut" });
+    } finally {
+      if (plan.temp) from.destroy();
+    }
+  }
+  planExport(res, src, options) {
+    const op = "copyOut";
+    this.assertRuntime(op);
+    assert(src instanceof CPUndarray || src instanceof GPUndarray, "PythonInterop.copyOut() source must be a CPUndarray or GPUndarray");
+    this.assertLive(src, op);
+    const copy = resolveCopy(options.copy, op);
+    assert(options.extent === void 0 || typeof options.extent === "boolean", `PythonInterop.copyOut(): extent must be a boolean (got ${String(options.extent)})`);
+    assert(!res.readonly, "PythonInterop.copyOut(): the destination Python buffer is read-only");
+    const gpu = src instanceof GPUndarray;
+    if (options.extent === true) {
+      assert(res.shape.length === 1 && res.itemsize === 1 && res.dense && res.extentBytes === src.byteLength, `PythonInterop.copyOut(): extent mode needs a contiguous 1-D byte buffer of exactly ${src.byteLength} bytes (the source's byteLength), got ${res.dtype} ${describeLayout(res.shape, res.stridesBytes)}`);
+      if (gpu) this.assertReadable(src, 0, src.byteLength, op);
+      return { from: src, temp: false, startBytes: 0, sizeBytes: src.byteLength, check: res };
+    }
+    assert(res.dtype === src.dtype, `PythonInterop.copyOut(): destination dtype ${res.dtype} does not match the source dtype ${src.dtype}; export into a ${src.dtype} buffer and convert in NumPy`);
+    assert(sameShape(res.shape, src.shape), `PythonInterop.copyOut(): destination shape [${res.shape}] does not match the source shape [${src.shape}]`);
+    assert(res.dense, `PythonInterop.copyOut(): the destination must be dense without gaps or overlaps (got ${describeLayout(res.shape, res.stridesBytes)}); export into a dense array and numpy.copyto() it`);
+    const size = src.numel * src.bytesPerElement;
+    if (size === 0) return { from: src, temp: false, startBytes: 0, sizeBytes: 0, check: res };
+    const layout = classifyLayout(src.shape, src.stridesBytes, src.bytesPerElement);
+    const startBytes = src.offsetBytes - layout.offsetBytes;
+    const same = layout.dense && sameStrides(src.shape, src.stridesBytes, res.stridesBytes);
+    const readable = !gpu || this.readable(src, startBytes, size);
+    if (same && readable) return { from: src, temp: false, startBytes, sizeBytes: size, check: res };
+    const reason = same ? "the GPU source cannot be read back directly (it lacks COPY_SRC usage or its 4-byte-aligned range leaves its buffer)" : `the source layout (${describeLayout(src.shape, src.stridesBytes)}) differs from the destination layout (${describeLayout(res.shape, res.stridesBytes)})`;
+    assert(copy !== "never", `PythonInterop.copyOut(): copy="never" but ${reason}; use copy="if_needed" or order="preserve"`);
+    const nd = this.compute.ndarray;
+    const flips = src.shape.map((_, i) => i).filter((i) => src.shape[i] > 1 && res.stridesBytes[i] < 0);
+    const flipped = flips.length ? nd.flip(src, flips) : src;
+    const temp = nd.contiguous(nd.transpose(flipped, sortedStridePermutation(res.shape, res.stridesBytes)));
+    return { from: temp, temp: true, startBytes: 0, sizeBytes: size, check: res };
+  }
+  planImport(res, order, copy, dtype, residency, op) {
+    const target = dtype ?? res.dtype, cast = target !== res.dtype;
+    if (cast) assertInteropCast(res.dtype, target, residency, op);
+    assert(!(order === "preserve" && cast), `PythonInterop.${op}(): order="preserve" keeps the source bytes exactly and cannot be combined with a dtype conversion (${res.dtype} to ${target}); use order="K" or convert after importing`);
+    let plan;
+    if (order === "preserve") plan = { dtype: target, stridesBytes: res.stridesBytes, offsetBytes: res.offsetBytes, byteLength: res.extentBytes, perm: res.shape.map((_, i) => i), direct: true, runs: null };
+    else {
+      const itemsize = dtypeInfo(target).bytesPerElement;
+      const { perm, stridesBytes } = orderedLayout(res.shape, res.stridesBytes, res.itemsize, order, itemsize);
+      const direct = !cast && (res.numel === 0 || sameStrides(res.shape, res.stridesBytes, stridesBytes));
+      const runs = direct || cast || res.overlapping ? null : rowRuns(res.shape, res.stridesBytes, res.itemsize, perm);
+      plan = { dtype: target, stridesBytes, offsetBytes: 0, byteLength: res.numel * itemsize, perm, direct, runs };
+      if (!direct) assert(copy !== "never", `PythonInterop.${op}(): copy="never" but importing ${res.dtype} ${describeLayout(res.shape, res.stridesBytes)} as order="${order}"${cast ? ` ${target}` : ""} needs a materialization (${cast ? "a dtype conversion" : "a layout change"}); use copy="if_needed" or order="preserve"`);
+    }
+    if (residency === "gpu") {
+      const staged = !plan.direct && !plan.runs;
+      this.assertGPULimits(plan.byteLength, "result", staged, op);
+      if (staged) this.assertGPULimits(res.extentBytes, "staging extent", true, op);
+    }
+    return plan;
+  }
+  assertGPULimits(byteLength, what, bound, op) {
+    const limits = this.compute.device.limits, bytes = alignTo(byteLength, 4);
+    assert(bytes <= limits.maxBufferSize, `PythonInterop.${op}(): the ${bytes}-byte ${what} exceeds device.limits.maxBufferSize (${limits.maxBufferSize}); use order="K" or slice the array first`);
+    if (bound) assert(bytes <= limits.maxStorageBufferBindingSize, `PythonInterop.${op}(): the ${bytes}-byte ${what} exceeds device.limits.maxStorageBufferBindingSize (${limits.maxStorageBufferBindingSize}); use order="K" or slice the array first`);
+  }
+  gather(out, perm, res) {
+    const nd = this.compute.ndarray;
+    const stage = this.stage(res, out.residency);
+    try {
+      nd.copyInto(nd.transpose(out, perm), nd.transpose(stage, perm));
+    } finally {
+      stage.destroy();
+    }
+  }
+  stage(res, residency) {
+    const layout = { shape: res.shape, stridesBytes: res.stridesBytes, offsetBytes: res.offsetBytes };
+    if (residency === "cpu") {
+      const stage = CPUndarray.empty(res.dtype, layout);
+      try {
+        if (res.extentBytes > 0) stage.backingBytes().set(res.bytes());
+        return stage;
+      } catch (error) {
+        stage.destroy();
+        throw error;
+      }
+    }
+    const storage = new StorageBuffer(this.compute.device, this.compute.queue, { label: "PythonInterop:staging", data: res.bytes(), copyDst: false });
+    try {
+      return new GPUndarray(res.dtype, res.shape.slice(), res.stridesBytes.slice(), res.offsetBytes, res.extentBytes, storage, 0, true);
+    } catch (error) {
+      storage.destroy();
+      throw error;
+    }
+  }
+  readable(src, startBytes, sizeBytes) {
+    if (!src.buffer.canReadback) return false;
+    const { offset, size } = readRange(src, startBytes, sizeBytes);
+    try {
+      validateStorageBufferRange(src.buffer, offset, size, true);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  assertReadable(src, startBytes, sizeBytes, op) {
+    assert(src.buffer.canReadback, `PythonInterop.${op}(): reading a GPU array back requires COPY_SRC usage (copySrc: true) on its buffer`);
+    assert(this.readable(src, startBytes, sizeBytes), `PythonInterop.${op}(): the 4-byte-aligned readback range of the GPU array leaves its buffer`);
+  }
+  resolveDType(dtype, op) {
+    if (dtype === void 0 || dtype === null) return void 0;
+    assert(typeof dtype === "string" && DTYPES.has(dtype), `PythonInterop.${op}(): dtype must be one of ${SUPPORTED_DTYPES} (got ${String(dtype)})`);
+    return dtype;
+  }
+  assertRuntime(op) {
+    assert(!this.compute.readback.isDestroyed, `PythonInterop.${op}(): compute.ndarray has been destroyed`);
+  }
+  assertLive(a, op) {
+    if (a instanceof CPUndarray) {
+      assert(!a.destroyed, "CPUndarray has been destroyed");
+      return;
+    }
+    this.compute.ndarray.transpose(a);
+    assert(a.buffer.device === this.compute.device, `PythonInterop.${op}(): the GPU array belongs to a different GPUDevice`);
   }
 };
 
@@ -33031,6 +35843,8 @@ var NavigationControls = class {
       this._phi += this._phiDelta * damping;
       this._thetaDelta *= 1 - damping;
       this._phiDelta *= 1 - damping;
+      if (Math.abs(this._thetaDelta) <= EPSILON2) this._thetaDelta = 0;
+      if (Math.abs(this._phiDelta) <= EPSILON2) this._phiDelta = 0;
     } else {
       this._thetaDelta = 0;
       this._phiDelta = 0;
@@ -33136,6 +35950,8 @@ var NavigationControls = class {
     this.target[1] += this._panOffset[1] * damping;
     this.target[2] += this._panOffset[2] * damping;
     this._panOffset = vec3scl(this._panOffset, 1 - damping);
+    const viewHeight = this.camera.type === "orthographic" ? (this._orthoBaseTop - this._orthoBaseBottom) / Math.max(EPSILON2, this._zoom) : 2 * this._radius * Math.tan(this.camera.fov * Math.PI / 180 * 0.5);
+    if (vec3mag(this._panOffset) <= EPSILON2 * viewHeight) this._panOffset = [0, 0, 0];
   }
   panOrbit(deltaX, deltaY) {
     const basis = this.computeOrbitBasis();
@@ -33423,8 +36239,9 @@ var NavigationControls = class {
       if (z < minZ) minZ = z;
       if (z > maxZ) maxZ = z;
     }
-    if (aspect >= 1) halfWidth = Math.max(halfWidth, halfHeight * aspect);
-    else halfHeight = Math.max(halfHeight, halfWidth / Math.max(aspect, EPSILON2));
+    const safeAspect = Math.max(aspect, EPSILON2);
+    if (halfWidth < halfHeight * safeAspect) halfWidth = halfHeight * safeAspect;
+    else halfHeight = halfWidth / safeAspect;
     const halfDepth = Math.max(Math.abs(minZ), Math.abs(maxZ), sourceBounds.sphereRadius);
     const distance = Math.max(halfDepth * 2 + Math.max(halfWidth, halfHeight), sourceBounds.sphereRadius * 2, 0.1);
     const nearFloor = minNear ?? 0.01;
@@ -33596,6 +36413,12 @@ var WasmGPU = class _WasmGPU {
   }
   get math() {
     return { mat4, mat4f, mat4d, quat, quatf, quatd, vec3, vec3f, vec3d };
+  }
+  static get color() {
+    return color;
+  }
+  get color() {
+    return color;
   }
   static createHeapArena(capBytes, align = 16) {
     return driver.createHeapArena(capBytes, align);
@@ -33874,6 +36697,9 @@ var WasmGPU = class _WasmGPU {
     },
     parametricSurface: (descriptor) => {
       return Geometry.parametricSurface(descriptor);
+    },
+    complexSurface: (descriptor) => {
+      return Geometry.complexSurface(descriptor);
     }
   };
   material = {
@@ -33916,35 +36742,6 @@ var WasmGPU = class _WasmGPU {
   createLatticeSpace(descriptor) {
     return new LatticeSpace(descriptor);
   }
-  colormap = {
-    builtin: (name) => {
-      return Colormap.builtin(name);
-    },
-    grayscale: () => {
-      return Colormap.builtin("grayscale");
-    },
-    turbo: () => {
-      return Colormap.builtin("turbo");
-    },
-    viridis: () => {
-      return Colormap.builtin("viridis");
-    },
-    magma: () => {
-      return Colormap.builtin("magma");
-    },
-    plasma: () => {
-      return Colormap.builtin("plasma");
-    },
-    inferno: () => {
-      return Colormap.builtin("inferno");
-    },
-    fromStops: (stops, desc = {}) => {
-      return Colormap.fromStops(stops, desc);
-    },
-    fromPalette: (colors, desc = {}) => {
-      return Colormap.fromPalette(colors, desc);
-    }
-  };
   createLight = {
     ambient: (options) => {
       return new AmbientLight(options);
@@ -34091,6 +36888,7 @@ export {
   WasmGPU as default,
   defaultScaleTransform,
   dirnameUrl,
+  domainColor,
   driver,
   dtypeInfo,
   emptyBounds,
@@ -34100,6 +36898,7 @@ export {
   formatFiniteNumber,
   formatWorldVector,
   frameArena,
+  fromOklab,
   frustumf,
   getBoundsCenter,
   getBoundsCorners,
@@ -34108,6 +36907,7 @@ export {
   initWebAssembly,
   invertScaleTransformCPU,
   isDataUri,
+  linearToSrgb,
   loadGltf,
   makeWorkgroupCounts,
   makeWorkgroupSize,
@@ -34119,6 +36919,8 @@ export {
   normalizeScaleTransform,
   normalizeWorkgroups,
   packScaleTransform,
+  paletteSwatch,
+  parseColor,
   parseGLB,
   quat,
   readAccessor,
@@ -34131,6 +36933,8 @@ export {
   scaleClampModeToId,
   scaleModeToId,
   scaleValueModeToId,
+  srgbToLinear,
+  toOklab,
   transformBounds,
   unionBounds,
   vec3,
@@ -34139,5 +36943,6 @@ export {
   webgpuInterop,
   workgroups1D,
   workgroups2D,
-  workgroups3D
+  workgroups3D,
+  workgroupsFolded
 };

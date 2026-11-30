@@ -1,11 +1,7 @@
 # createNodeLink#decodePickElement
 
-This page documents the `NodeLink.decodePickElement` method.
-
 ## Summary
-`createNodeLink#decodePickElement` maps a picking element index back to either a node or an edge. Element indices map to nodes first, then to edges.
-
-That means `0 .. NodeLink.nodeCount - 1` resolve to nodes, and the next `NodeLink.edgeCount` element indices resolve to edges.
+createNodeLink#decodePickElement converts a flat pick index into a node or edge index. Nodes occupy the first `nodeCount` entries. Edges follow in edge order, so the first edge has flat index `nodeCount` and returns `componentIndex: 0`.
 
 ## Syntax
 ```ts
@@ -17,7 +13,7 @@ const decoded = nodeLink.decodePickElement(elementIndex);
 ## Parameters
 | Name | Type | Required | Description |
 | --- | --- | --- | --- |
-| `elementIndex` | `number` | Yes | Picking element index to decode back into node or edge space. |
+| `elementIndex` | `number` | Yes | Zero-based pick index in the nonnegative signed 32-bit range. |
 
 ## Returns
 `{ component: "node" | "edge"; componentIndex: number } | null` - Decoded component kind and component index, or `null` when the element index is out of range.
@@ -26,5 +22,5 @@ const decoded = nodeLink.decodePickElement(elementIndex);
 - [WasmGPU.createNodeLink](./wasmgpu-createnodelink.md)
 - [createNodeLink#count](./createnodelink-count.md)
 - [createNodeLink#ndShape](./createnodelink-ndshape.md)
-- [createNodeLink#getRecord](./createnodelink-getrecord.md)
+- [createNodeLink#getNodeRecord](./createnodelink-getnoderecord.md)
 - [WasmGPU.pick](../interact/wasmgpu-pick.md)

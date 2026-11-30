@@ -1,7 +1,7 @@
 # createPointCloud#colormap
 
 ## Summary
-createPointCloud#colormap gets or sets the built-in/custom colormap selection or a `Colormap` object. Assignment emits a `"colormap"` visual-change event and affects subsequent scalar-color rendering; `"custom"` uses `colormapStops`.
+createPointCloud#colormap gets or sets the built-in name or borrowed `Colormap` for scalar rendering. It defaults to `"viridis"`. Assignment emits a `"colormap"` visual-change event.
 
 ## Syntax
 ```ts
@@ -11,22 +11,24 @@ pointCloud.colormap = "magma";
 ```
 
 ## Returns
-`PointCloudColormap | Colormap` - Current built-in/custom selection or borrowed `Colormap` instance.
+`PointCloudColormap | Colormap` - Current built-in name or borrowed `Colormap` instance.
 
 ## Type Details
 ### PointCloudColormap
 
 ```ts
-type PointCloudColormap = BuiltinColormapName | "custom";
+type PointCloudColormap = BuiltinColormapName;
 ```
 
 ### BuiltinColormapName
 
 ```ts
-type BuiltinColormapName = "grayscale" | "turbo" | "viridis" | "magma" | "plasma" | "inferno";
+type BuiltinColormapName =
+    | "grayscale" | "turbo" | "viridis" | "magma" | "plasma" | "inferno"
+    | "cividis" | "coolwarm" | "twilight" | "hsv";
 ```
 
 ## See Also
-- [createPointCloud#colormapStops](./createpointcloud-colormapstops.md)
+- [color.map.fromStops](./color-map-fromstops.md)
 - [createPointCloud#getColormapForBinding](./createpointcloud-getcolormapforbinding.md)
 - [createPointCloud#onVisualChange](./createpointcloud-onvisualchange.md)

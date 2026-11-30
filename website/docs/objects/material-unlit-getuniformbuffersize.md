@@ -1,7 +1,8 @@
 # material.unlit#getUniformBufferSize
 
 ## Summary
-material.unlit#getUniformBufferSize returns `64` bytes for the 16-float base color, opacity, alpha cutoff, and texture-transform block.
+
+material.unlit#getUniformBufferSize gives the byte count for uploading the packed unlit material parameters. The 64-byte block holds base color, opacity, alpha cutoff and the base-color UV transform.
 
 ## Syntax
 ```ts

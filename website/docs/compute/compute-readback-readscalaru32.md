@@ -6,6 +6,8 @@ It is a convenience wrapper for counter-like outputs where only one unsigned val
 Use this for histogram totals, compacted-count outputs, and index reductions.
 Source offsets are byte-based and must satisfy readback alignment requirements.
 
+The staging copy is submitted at invocation. Submit pending source writes before reading. The source range is relative to the wrapper when using `StorageBuffer`. See `read` for alignment and usage requirements.
+
 ## Syntax
 ```ts
 WasmGPU.compute.readback.readScalarU32(src: ReadbackSource, srcOffsetBytes?: number, opts?: { label?: string }): Promise<number>
@@ -38,4 +40,4 @@ console.log(value);
 - [compute.readback.readAs](./compute-readback-readas.md)
 - [compute.readback.readU32](./compute-readback-readu32.md)
 - [compute.readback.readScalarF32](./compute-readback-readscalarf32.md)
-- [compute.kernels.compactU32](./compute-kernels-compactu32.md)
+- [compute.ndarray.toCPU](./compute-ndarray-tocpu.md)

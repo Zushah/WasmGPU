@@ -5,14 +5,14 @@ createLight.spot creates a `SpotLight` with position, direction, range, and cone
 
 ## Syntax
 ```ts
-WasmGPU.createLight.spot(options?: SpotLightOptions): SpotLight
+WasmGPU.createLight.spot(options?: { position?: [number, number, number]; direction?: [number, number, number]; color?: Color; intensity?: number; range?: number; innerCone?: number; outerCone?: number }): SpotLight
 const light = wgpu.createLight.spot(options);
 ```
 
 ## Parameters
 | Name | Type | Required | Description |
 | --- | --- | --- | --- |
-| `options` | `SpotLightOptions` | No | Optional position, direction, color, intensity, range, and cone-angle configuration. |
+| `options` | Object | No | Optional position, direction, color, intensity, range, and cone-angle configuration. |
 
 ## Returns
 `SpotLight` - Spot light object ready for `scene.addLight(light)`.

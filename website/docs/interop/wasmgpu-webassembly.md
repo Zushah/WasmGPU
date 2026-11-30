@@ -8,7 +8,7 @@ Its factory methods return `WasmModule` wrappers for those foreign memory source
 
 ## Syntax
 ```ts
-WasmGPU.webassembly: WebAssemblyInterop
+WasmGPU.webassembly: typeof webassemblyInterop
 const webassembly = wgpu.webassembly;
 ```
 
@@ -16,11 +16,11 @@ const webassembly = wgpu.webassembly;
 This accessor does not take parameters.
 
 ## Returns
-`WebAssemblyInterop` - Factory helpers for `WasmModule`.
+`typeof webassemblyInterop` - Factory helpers for `WasmModule`.
 
 ## Type Details
 ```ts
-type WebAssemblyInterop = {
+{
     fromInstance(instance: WebAssembly.Instance | { exports: Record<string, unknown> }, options?: WasmModuleOptions): WasmModule;
     fromExports(exportsObject: Record<string, unknown>, options?: WasmModuleOptions): WasmModule;
     fromMemory(memory: WebAssembly.Memory, options?: Omit<WasmModuleOptions, "memory">): WasmModule;
@@ -29,7 +29,7 @@ type WebAssemblyInterop = {
 type WasmModuleOptions = {
     name?: string;
     memory?: WebAssembly.Memory | string | null | undefined;
-};
+}
 ```
 
 #### Factory Methods
@@ -46,10 +46,23 @@ type WasmModule = {
     getFunction(name: string): (...args: unknown[]) => unknown;
     getGlobal(name: string): WebAssembly.Global;
     memory(nameOrMemory?: string | WebAssembly.Memory | null): WebAssembly.Memory;
-    view(descriptor: WasmViewDescriptor): WasmMemoryView;
+    view<T extends NumberTypedArray = NumberTypedArray>(descriptor: WasmViewDescriptor): WasmMemoryView<T>;
     readBytes(descriptor: WasmBytesDescriptor): Uint8Array;
     readUtf8(ptr: WasmValueDescriptor, length: WasmValueDescriptor, options?: WasmUtf8Descriptor): string;
     dataView(descriptor: WasmDataViewDescriptor): DataView;
+};
+```
+
+#### WasmViewDescriptor
+
+```ts
+type WasmViewDescriptor = {
+    memory?: WasmMemorySource;
+    ptr: WasmValueDescriptor;
+    length: WasmValueDescriptor;
+    dtype: RealDType;
+    byteOffset?: number;
+    name?: string;
 };
 ```
 
@@ -83,7 +96,7 @@ type WasmMemoryView<T extends ArrayBufferView = ArrayBufferView> = {
     readonly ptr: number;
     readonly length: number;
     readonly byteLength: number;
-    readonly dtype: string;
+    readonly dtype: RealDType;
     readonly name?: string;
     refresh(): WasmMemoryView<T>;
     array(): T;
@@ -103,7 +116,7 @@ type WasmMemoryView<T extends ArrayBufferView = ArrayBufferView> = {
 ## Notes
 - `view(...)`, `readBytes(...)`, `readUtf8(...)`, and `dataView(...)` bounds-check the requested range.
 - Unlike `WasmMemoryView`, the raw views returned directly by `readBytes(...)` and `dataView(...)` do not self-refresh after memory growth; call the method again to obtain a view over the new buffer.
-- Typed views are alignment-checked against the requested dtype.
+- Typed views use `RealDType` (`i8`, `u8`, `i16`, `u16`, `i32`, `u32`, `f32` or `f64`) and check dtype alignment. To inspect interleaved complex memory, view the real and imaginary components as twice as many `f32` or `f64` entries, or use a byte view.
 - `readUtf8(ptr, length, options?)` is useful when a foreign module exposes UTF-8 strings through pointer/length exports.
 - External WebAssembly interop is separate from [WasmGPU.python](./wasmgpu-python.md). Python helpers move ndarray-like data into WasmGPU-managed memory; `WasmGPU.webassembly` reads directly from a foreign module's memory.
 
@@ -124,7 +137,7 @@ console.log(copy);
 - [geometry#setWasmAttributes](../objects/geometry-setwasmattributes.md)
 - [createPointCloud#setData](../objects/createpointcloud-setdata.md)
 - [createGlyphField#setWasmPositions](../objects/createglyphfield-setwasmpositions.md)
-- [createNodeLink#setNodeData](../objects/createnodelink-setnodedata.md)
+- [createNodeLink#setNodePositions](../objects/createnodelink-setnodepositions.md)
 - [createSplatField#setWasmPackedData](../objects/createsplatfield-setwasmpackeddata.md)
 - [createLatticeSpace#setData](../objects/createlatticespace-setdata.md)
 - [webassembly.fromInstance](./webassembly-frominstance.md)

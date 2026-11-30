@@ -3,7 +3,7 @@
 ## Summary
 createPointCloud#setPointsBuffer replaces CPU and WebAssembly point sources with a packed external GPU buffer, sets `pointCount`, and clears computed—but not explicit—bounds. The buffer is borrowed by default; pass `{ ownBuffer: true }` to transfer destruction responsibility to the point cloud, which then destroys it on replacement or object destruction.
 
-`pointCount` must be a positive safe integer. The buffer must contain at least that many packed `[x, y, z, scalar]` `vec4<f32>` records and have `GPUBufferUsage.STORAGE`; these are caller preconditions.
+`pointCount` must be a positive safe integer. Supply a live buffer from the rendering device with `GPUBufferUsage.STORAGE` and capacity for at least that many packed `[x, y, z, scalar]` records, at 16 bytes per record.
 
 ## Syntax
 ```ts

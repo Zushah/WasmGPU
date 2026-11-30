@@ -1,7 +1,8 @@
 # animation.createClip#disposed
 
 ## Summary
-animation.createClip#disposed reports whether `dispose()` has released the clip's owned Wasm allocations and invalidated sampling and pointer access.
+
+animation.createClip#disposed tells you whether the clip can still sample and expose its Wasm pointers. Pause players that borrow the clip before disposing it, or stop calling their update methods.
 
 ## Syntax
 ```ts

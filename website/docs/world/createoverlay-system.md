@@ -5,23 +5,24 @@ createOverlay.system creates an `OverlaySystem` tied to the engine canvas. It re
 
 ## Syntax
 ```ts
-WasmGPU.createOverlay.system(options?: OverlaySystemOptions): OverlaySystem
+WasmGPU.createOverlay.system(options?: Omit<OverlaySystemDescriptor, "canvas">): OverlaySystem
 const overlay = wgpu.createOverlay.system(options);
 ```
 
 ## Parameters
 | Name | Type | Required | Description |
 | --- | --- | --- | --- |
-| `options` | `OverlaySystemOptions` | No | Overlay behavior/layout overrides; WasmGPU injects `canvas` automatically. |
+| `options` | `Omit<OverlaySystemDescriptor, "canvas">` | No | Overlay behavior/layout overrides; WasmGPU injects `canvas` automatically. |
 
 ## Returns
 `OverlaySystem` - Overlay manager that owns layers and update scheduling.
 
 ## Type Details
-### OverlaySystemOptions
+### OverlaySystemDescriptor
 
 ```ts
-type OverlaySystemOptions = {
+type OverlaySystemDescriptor = {
+    canvas: HTMLCanvasElement;
     parent?: HTMLElement;
     className?: string;
     zIndex?: number;
@@ -33,15 +34,15 @@ type OverlaySystemOptions = {
 };
 ```
 
-#### OverlaySystemOptions Fields
+#### OverlaySystemDescriptor Fields
 | Name | Type | Required | Description |
 | --- | --- | --- | --- |
 | `parent` | `HTMLElement` | No | Parent element where the overlay root is inserted. |
 | `className` | `string` | No | CSS class for the overlay root node. |
 | `zIndex` | `number` | No | CSS stacking order for the overlay root. |
-| `camera` | `Camera \| null` | No | Initial camera reference for projection updates. |
-| `scene` | `Scene \| null` | No | Initial scene context for layers needing scene bounds/data. |
-| `controls` | `NavigationControls \| null` | No | Controls object used for camera/interaction invalidation signals. |
+| `camera` | <code>Camera &#124; null</code> | No | Initial camera reference for projection updates. |
+| `scene` | <code>Scene &#124; null</code> | No | Initial scene context for layers needing scene bounds/data. |
+| `controls` | <code>NavigationControls &#124; null</code> | No | Controls object used for camera/interaction invalidation signals. |
 | `interactionThrottleMs` | `number` | No | Minimum update interval during active interaction; default `24`. |
 | `autoUpdate` | `boolean` | No | Enables automatic animation-frame updates; default `true`. |
 
@@ -59,6 +60,7 @@ overlay.update({ force: true });
 ```
 
 ## See Also
+- [createOverlay.system#getLayer](./createoverlay-system-getlayer.md)
 - [createOverlay.system#isLayerEnabled](./createoverlay-system-islayerenabled.md)
 - [createOverlay.system#setLayerEnabled](./createoverlay-system-setlayerenabled.md)
 - [createOverlay.axisTriad](./createoverlay-axistriad.md)

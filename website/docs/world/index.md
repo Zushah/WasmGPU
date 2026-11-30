@@ -1,12 +1,12 @@
 # World
 
-The world subsystem contains scene-level APIs: cameras, lights, overlays, and scene traversal utilities for Mesh, PointCloud, GlyphField, NodeLink, SplatField, and LatticeSpace objects.
+The world subsystem of WasmGPU organizes renderable objects in scenes and defines how to view them. Use cameras to frame a scene, lights to illuminate it, and overlays to add spatial references and data legends.
 
 ## In This Section
 
 - Perspective and orthographic camera workflows
 - Ambient, directional, point, and spot light APIs
-- Overlay systems (grid, legend, axis triad)
+- Overlay systems with grids, axis triads, and legends that follow a scene object's scale and colormap
 - Scene query, bounds, and traversal helpers
 - Visibility-oriented scene inspection
 
@@ -29,5 +29,6 @@ The world subsystem contains scene-level APIs: cameras, lights, overlays, and sc
 - [createLight.directional](./createlight-directional.md)
 - [createLight.spot](./createlight-spot.md)
 - [createOverlay.system](./createoverlay-system.md)
+- [createOverlay.legend](./createoverlay-legend.md)
 
 Use the sidebar to browse all world-related APIs.

@@ -12,7 +12,7 @@ LatticeSpace.dropCPUData(): void
 
 ## Notes
 
-Record inspection and partial CPU updates become unavailable until data is retained again.
+Upload pending CPU arrays before dropping them if rendering still needs their contents. [getCellRecord](./createlatticespace-getcellrecord.md) still returns each cell’s coordinates and center. Inspecting its stored values or patching a CPU array requires retaining that array again.
 
 ## See Also
 

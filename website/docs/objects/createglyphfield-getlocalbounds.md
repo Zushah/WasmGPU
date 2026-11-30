@@ -1,7 +1,7 @@
 # createGlyphField#getLocalBounds
 
 ## Summary
-createGlyphField#getLocalBounds returns explicit or computed object-space bounds. It computes lazily when retained positions and scales exist; otherwise it returns empty bounds marked partial when instances exist but CPU spatial data is unavailable. Treat the box fields as authoritative: the returned sphere is derived from that box rather than preserving an independently supplied sphere override.
+createGlyphField#getLocalBounds returns explicit or computed object-space bounds. If no bounds are available, it computes them from retained positions and scales when possible. The result is empty when a bound cannot be determined, with `partial: true` if the field contains instances. Treat the box fields as authoritative: the returned sphere is derived from that box rather than preserving an independently supplied sphere override.
 
 ## Syntax
 ```ts
@@ -65,7 +65,6 @@ console.log(result);
 ## See Also
 - [createGlyphField#applyScaleStats](./createglyphfield-applyscalestats.md)
 - [createGlyphField#colormap](./createglyphfield-colormap.md)
-- [createGlyphField#colormapStops](./createglyphfield-colormapstops.md)
 - [createGlyphField#colorMode](./createglyphfield-colormode.md)
 - [createGlyphField#computeBoundsFromCPUData](./createglyphfield-computeboundsfromcpudata.md)
 - [createGlyphField#destroy](./createglyphfield-destroy.md)

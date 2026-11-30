@@ -12,7 +12,7 @@ LatticeSpace.refreshFromWasm(options?: LatticeSpaceWasmRefreshOptions): void
 
 ## Notes
 
-Each attached view is revalidated against the lattice's fixed dimensions: cell data must contain exactly `cellCount * componentCount` `f32` values, and a mask must contain exactly `cellCount` `u32` values. `keepCPUData` controls whether refreshed active data remains available to CPU record access.
+Each attached view is revalidated against the lattice's fixed dimensions: cell data must contain exactly `cellCount * componentCount` `f32` values, and a mask must contain exactly `cellCount` `u32` values. The method refreshes data first, then the mask. Pass `keepCPUData: true` to copy records for CPU inspection. Omitting it preserves the lattice-wide retention setting, initially `false`.
 
 Refresh marks the attached channels for transfer. It does not copy data to WebGPU; call `upload(device, queue)` when the GPU data must be current. With neither WebAssembly source attached, the method has no effect.
 

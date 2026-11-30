@@ -23,7 +23,7 @@ Layer IDs come from each layer's public `id` property. This method does not dist
 
 ## Example
 ```js
-const overlay = wgpu.createOverlay.system({ canvas });
+const overlay = wgpu.createOverlay.system();
 const grid = wgpu.createOverlay.grid({ id: "main-grid" });
 overlay.addLayer(grid);
 

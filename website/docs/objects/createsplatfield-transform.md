@@ -2,19 +2,21 @@
 
 ## Summary
 
-`createSplatField#transform` is the field's mutable local-to-world transform. Scene bounds and rendering use its world matrix.
+createSplatField#transform is the field's owned local-to-world transform. Move or parent it to place the entire field without rewriting its packed centers. Rendering and world bounds follow the world matrix.
 
 ## Syntax
 
 ```ts
-SplatField.transform: Transform
+readonly SplatField.transform: Transform
+field.transform.setPosition(2, 0, 0);
 ```
 
 ## Returns
 
-`Transform` - The transform owned by this field.
+`Transform` - The live transform. The field disposes it when destroyed.
 
 ## See Also
 
 - [createSplatField#getWorldBounds](./createsplatfield-getworldbounds.md)
 - [createSplatField#destroy](./createsplatfield-destroy.md)
+- [createTransform#setParent](../render/createtransform-setparent.md)

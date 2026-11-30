@@ -5,38 +5,19 @@ material.standard#getShaderCode returns the canonical standard-material WGSL for
 
 ## Syntax
 ```ts
-StandardMaterial.getShaderCode(opts: StandardMaterialShaderOptions = {}): string
+StandardMaterial.getShaderCode(opts?: { instanced?: boolean; skinned?: boolean; skinned8?: boolean; shadows?: boolean; shadowGroup?: number }): string
 const result = material.getShaderCode(opts);
 ```
 
 ## Parameters
 | Name | Type | Required | Description |
 | --- | --- | --- | --- |
-| `opts` | `StandardMaterialShaderOptions` | No | Geometry variant plus optional directional-shadow receiver bindings. |
+| `opts` | Object | No | Geometry variant plus optional directional-shadow receiver bindings. |
 
 ## Returns
-`string` - String result produced by this operation.
+`string` - WGSL for the selected material and geometry variant.
 
 ## Type Details
-### StandardMaterialShaderOptions
-
-```ts
-type StandardMaterialShaderOptions = {
-
-    instanced?: boolean;
-
-    skinned?: boolean;
-
-    skinned8?: boolean;
-
-    shadows?: boolean;
-
-    shadowGroup?: number;
-
-};
-```
-
-#### GetShaderCodeopts Fields
 | Name | Type | Required | Description |
 | --- | --- | --- | --- |
 | `instanced` | `boolean` | No | Selects the instanced vertex-input variant. |

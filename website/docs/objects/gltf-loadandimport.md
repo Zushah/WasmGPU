@@ -18,7 +18,7 @@ const result = await wgpu.gltf.loadAndImport(source, options);
 ## Parameters
 | Name | Type | Required | Description |
 | --- | --- | --- | --- |
-| `source` | `string \| ArrayBuffer` | Yes | glTF JSON or GLB binary source. URL strings can reference `.gltf` or `.glb` files. |
+| `source` | <code>string &#124; ArrayBuffer</code> | Yes | glTF JSON or GLB binary source. URL strings can reference `.gltf` or `.glb` files. |
 | `options` | `{ load?: LoadGltfOptions; import?: ImportGltfOptions; }` | No | Optional loading and import controls. `options.load` is passed to `load()`, and `options.import` is passed to `import()`. |
 
 ## Returns

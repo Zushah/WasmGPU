@@ -5,14 +5,14 @@ createLight.ambient creates an `AmbientLight` that adds uniform scene-wide basel
 
 ## Syntax
 ```ts
-WasmGPU.createLight.ambient(options?: AmbientLightOptions): AmbientLight
+WasmGPU.createLight.ambient(options?: { color?: Color; intensity?: number }): AmbientLight
 const ambient = wgpu.createLight.ambient(options);
 ```
 
 ## Parameters
 | Name | Type | Required | Description |
 | --- | --- | --- | --- |
-| `options` | `AmbientLightOptions` | No | Optional color and intensity for the ambient term. |
+| `options` | Object | No | Optional color and intensity for the ambient term. |
 
 ## Returns
 `AmbientLight` - Ambient light object for `scene.addLight(...)`.

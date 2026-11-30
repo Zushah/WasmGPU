@@ -35,8 +35,8 @@ type UnlitMaterialDescriptor = MaterialDescriptor & {
 | --- | --- | --- | --- |
 | `color` | `Color` | No | Base RGB color. |
 | `opacity` | `number` | No | Base alpha. When you leave `blendMode` unset, values below `1` default the material to transparent blending. |
-| `baseColorTexture` | `Texture2D \| null` | No | Base-color texture. |
-| `baseColorTextureTransform` | `TextureTransformDescriptor \| null` | No | UV transform for `baseColorTexture`. |
+| `baseColorTexture` | <code>Texture2D &#124; null</code> | No | Base-color texture. |
+| `baseColorTextureTransform` | <code>TextureTransformDescriptor &#124; null</code> | No | UV transform for `baseColorTexture`. |
 | `alphaCutoff` | `number` | No | Alpha-test cutoff for masked unlit materials. |
 
 ### MaterialDescriptor
@@ -90,6 +90,7 @@ const result = wgpu.material.unlit({
 ```
 
 ## See Also
+- [material.unlit#baseColorTextureTransform](./material-unlit-basecolortexturetransform.md)
 - [material.standard](./material-standard.md)
 - [material.data](./material-data.md)
 - [material.custom](./material-custom.md)

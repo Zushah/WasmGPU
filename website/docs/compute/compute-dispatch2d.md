@@ -6,6 +6,8 @@ It calculates workgroup counts with `workgroups2D` and then executes `dispatch`.
 Use this for image processing, tiled grids, and matrix-style kernels.
 Options allow auto-submit control and explicit limit validation.
 
+The instance helper always checks the calculated counts against the device's per-axis limit. Use `dispatchFolded` for an oversized grid if the shader decodes folded workgroup IDs.
+
 ## Syntax
 ```ts
 WasmGPU.compute.dispatch2D(pipeline: GPUComputePipeline | ComputePipeline, bindGroups: ReadonlyArray<GPUBindGroup | null | undefined>, width: number, height: number, workgroupSizeX: number, workgroupSizeY: number, label?: string, opts?: ComputeDispatchOptions): GPUCommandBuffer
@@ -15,14 +17,14 @@ const commandBuffer = wgpu.compute.dispatch2D(pipeline, bindGroups, width, heigh
 ## Parameters
 | Name | Type | Required | Description |
 | --- | --- | --- | --- |
-| `pipeline` | `GPUComputePipeline \| ComputePipeline` | Yes | Compute pipeline used for dispatch. |
-| `bindGroups` | `ReadonlyArray<GPUBindGroup \| null \| undefined>` | Yes | Bind groups in pipeline layout order. |
+| `pipeline` | <code>GPUComputePipeline &#124; ComputePipeline</code> | Yes | Compute pipeline used for dispatch. |
+| `bindGroups` | <code>ReadonlyArray&lt;GPUBindGroup &#124; null &#124; undefined&gt;</code> | Yes | Bind groups in pipeline layout order. |
 | `width` | `number` | Yes | Logical width of the workload domain. |
 | `height` | `number` | Yes | Logical height of the workload domain. |
 | `workgroupSizeX` | `number` | Yes | Kernel workgroup X dimension. |
 | `workgroupSizeY` | `number` | Yes | Kernel workgroup Y dimension. |
 | `label` | `string` | No | Optional debug label. |
-| `opts` | `ComputeDispatchOptions` | No | Dispatch behavior flags (`submit`, `validateLimits`). |
+| `opts` | `ComputeDispatchOptions` | No | `submit` defaults to `true`. `validateLimits` defaults to `false` and controls the additional dispatch-time check. |
 
 ## Returns
 `GPUCommandBuffer` - Encoded command buffer for the dispatch.

@@ -5,20 +5,20 @@ createCamera.perspective creates a `PerspectiveCamera` for standard 3D rendering
 
 ## Syntax
 ```ts
-WasmGPU.createCamera.perspective(options?: PerspectiveCameraOptions): PerspectiveCamera
+WasmGPU.createCamera.perspective(options?: PerspectiveCameraDescriptor): PerspectiveCamera
 const camera = wgpu.createCamera.perspective(options);
 ```
 
 ## Parameters
 | Name | Type | Required | Description |
 | --- | --- | --- | --- |
-| `options` | `PerspectiveCameraOptions` | No | Optional projection parameters; missing fields use defaults. |
+| `options` | `PerspectiveCameraDescriptor` | No | Optional projection parameters; missing fields use defaults. |
 
 ## Returns
 `PerspectiveCamera` - Perspective camera instance with `Camera` base methods/properties.
 
 ## Type Details
-### PerspectiveCameraOptions
+### PerspectiveCameraDescriptor
 
 ```ts
 type PerspectiveCameraDescriptor = {
@@ -30,7 +30,7 @@ type PerspectiveCameraDescriptor = {
 };
 ```
 
-#### PerspectiveCameraOptions Fields
+#### PerspectiveCameraDescriptor Fields
 | Name | Type | Required | Description |
 | --- | --- | --- | --- |
 | `fov` | `number` | No | Vertical field of view in degrees; default `60`. |

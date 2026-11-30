@@ -5,23 +5,23 @@ createCamera.orthographic creates an `OrthographicCamera` with no perspective fo
 
 ## Syntax
 ```ts
-WasmGPU.createCamera.orthographic(options?: OrthographicCameraOptions): OrthographicCamera
+WasmGPU.createCamera.orthographic(options?: OrthographicCameraDescriptor): OrthographicCamera
 const camera = wgpu.createCamera.orthographic(options);
 ```
 
 ## Parameters
 | Name | Type | Required | Description |
 | --- | --- | --- | --- |
-| `options` | `OrthographicCameraOptions` | No | Optional frustum and clip values; missing fields use defaults. |
+| `options` | `OrthographicCameraDescriptor` | No | Optional frustum and clip values; missing fields use defaults. |
 
 ## Returns
 `OrthographicCamera` - Orthographic camera instance with `Camera` base behavior.
 
 ## Type Details
-### OrthographicCameraOptions
+### OrthographicCameraDescriptor
 
 ```ts
-type OrthographicCameraOptions = {
+type OrthographicCameraDescriptor = {
     left?: number;
     right?: number;
     top?: number;
@@ -31,7 +31,7 @@ type OrthographicCameraOptions = {
 };
 ```
 
-#### OrthographicCameraOptions Fields
+#### OrthographicCameraDescriptor Fields
 | Name | Type | Required | Description |
 | --- | --- | --- | --- |
 | `left` | `number` | No | Left frustum boundary; default `-10`. |

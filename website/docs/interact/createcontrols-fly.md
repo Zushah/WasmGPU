@@ -56,6 +56,14 @@ The default `keyMap` uses W/Up and S/Down for forward/backward, A/Left and D/Rig
 ## Example
 
 ```js
+const canvas = document.querySelector("canvas");
+const wgpu = await WasmGPU.create(canvas);
+const scene = wgpu.createScene();
+const camera = wgpu.createCamera.perspective();
+camera.transform.setPosition(0, 0, 4);
+camera.lookAt(0, 0, 0);
+scene.add(wgpu.createMesh(wgpu.geometry.box(1, 1, 1), wgpu.material.unlit()));
+
 const controls = wgpu.createControls.fly(camera, canvas, {
     moveSpeed: 8,
     pointerLock: "on-click",

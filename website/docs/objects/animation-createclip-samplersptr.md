@@ -9,7 +9,8 @@ AnimationClip.samplersPtr: WasmPtr
 ```
 
 ## Returns
-`WasmPtr` - Pointer to the packed sampler table. Access after `dispose()` throws.
+
+`WasmPtr` - Byte pointer to `samplerCount` records of five `u32` lanes. A row stores the key-time byte pointer, key count, value byte pointer, floats per value and interpolation code (`0` for step, `1` for linear, `2` for cubic spline). Times and values are `f32`. A cubic key stores three values of that width in order: incoming tangent, value and outgoing tangent.
 
 ## See Also
 - [animation.createClip#channelsPtr](./animation-createclip-channelsptr.md)

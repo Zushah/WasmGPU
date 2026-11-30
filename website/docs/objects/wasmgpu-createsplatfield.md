@@ -70,9 +70,12 @@ External GPU buffers require `centerOpacityBuffer`, `rotationBuffer`, `scaleBuff
 
 WebAssembly construction likewise requires center/opacity, rotation, and scale sources; source memory remains borrowed. See the dedicated WebAssembly page for refresh and capacity rules. Explicit box bounds require both `boundsMin` and `boundsMax`; sphere bounds use `boundsCenter` and `boundsRadius`.
 
+After writing the attached GPU buffers, call `markDataDirty()` before rendering. Set `splatCount` to draw a shorter or longer prefix within the supplied capacities. Manage explicit bounds when changing GPU positions or scales. Large fields can exceed the device's GPU sort buffer or storage binding limits. Request supported limits through the render device descriptor when creating the runtime.
+
 ## Example
 
 ```js
+const scene = wgpu.createScene();
 const splats = wgpu.createSplatField({
     positions: new Float32Array([0, 0, 0, 1, 0, 0]),
     rotations: new Float32Array([0, 0, 0, 1, 0, 0, 0, 1]),
@@ -95,6 +98,8 @@ scene.add(splats);
 - WebAssembly sources: [setWasmCenterOpacity](./createsplatfield-setwasmcenteropacity.md), [setWasmRotation](./createsplatfield-setwasmrotation.md), [setWasmScale](./createsplatfield-setwasmscale.md), [setWasmColor](./createsplatfield-setwasmcolor.md), [setWasmSphericalHarmonics](./createsplatfield-setwasmsphericalharmonics.md), [setWasmPackedData](./createsplatfield-setwasmpackeddata.md), [refreshFromWasm](./createsplatfield-refreshfromwasm.md), [clearWasmSources](./createsplatfield-clearwasmsources.md)
 
 ## See Also
+
+- [createSplatField#markDataDirty](./createsplatfield-markdatadirty.md)
 
 - [createSplatField#splatCount](./createsplatfield-splatcount.md)
 - [createSplatField#getSplatRecord](./createsplatfield-getsplatrecord.md)

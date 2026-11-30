@@ -12,7 +12,7 @@ LatticeSpace.clearWasmSources(): void
 
 ## Notes
 
-Already uploaded GPU buffers remain available. No later producer changes are observed until sources are attached again.
+To preserve the latest producer writes on the GPU, [refresh the views](./createlatticespace-refreshfromwasm.md) and [upload](./createlatticespace-upload.md) before detaching them.
 
 ## See Also
 

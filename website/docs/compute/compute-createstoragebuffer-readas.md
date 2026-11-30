@@ -4,7 +4,7 @@
 compute.createStorageBuffer#readAs reads buffer data and interprets it as a typed array.
 It is a typed convenience wrapper over `read`.
 Use this when the buffer stores homogeneous scalar elements (for example `Float32Array` or `Uint32Array`).
-The returned array owns its own CPU memory and is safe after GPU commands complete.
+The returned array owns its CPU memory. The byte count must be divisible by the constructor's `BYTES_PER_ELEMENT`. The same wrapper-relative range and alignment checks apply as for `read`.
 
 ## Syntax
 ```ts

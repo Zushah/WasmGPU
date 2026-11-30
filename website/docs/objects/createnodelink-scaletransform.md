@@ -1,11 +1,9 @@
 # createNodeLink#scaleTransform
 
-This page documents the paired `NodeLink.nodeScaleTransform` and `NodeLink.edgeScaleTransform` properties.
-
 ## Summary
-Node and edge scale transforms are independent on a nodelink. They read different scalar sources and can use different domains, clamping, value extraction, and nonlinear mapping.
+`nodeScaleTransform` and `edgeScaleTransform` return independent copies of the graph's normalized scalar mappings. Use [the matching setter](./createnodelink-setscaletransform.md) to change either mapping.
 
-Use `NodeLink.nodeScaleTransform` for node scalar-driven visuals and `NodeLink.edgeScaleTransform` for edge scalar-driven visuals.
+Scalar rendering reads one float per node or edge and applies its mapping. Extraction settings such as stride and component index are passed to the [statistics descriptors](./createnodelink-getnodescalesourcedescriptor.md).
 
 ## Syntax
 ```ts
@@ -16,9 +14,6 @@ const nodeScale = nodeLink.nodeScaleTransform;
 const edgeScale = nodeLink.edgeScaleTransform;
 ```
 
-## Parameters
-This API does not take parameters.
-
 ## Returns
 `ScaleTransform` - Cloned node or edge scale-transform state currently active on this nodelink.
 
@@ -26,5 +21,5 @@ This API does not take parameters.
 - [WasmGPU.createNodeLink](./wasmgpu-createnodelink.md)
 - [createNodeLink#setScaleTransform](./createnodelink-setscaletransform.md)
 - [createNodeLink#applyScaleStats](./createnodelink-applyscalestats.md)
-- [createNodeLink#getScaleSourceDescriptor](./createnodelink-getscalesourcedescriptor.md)
-- [createNodeLink#colorMode](./createnodelink-colormode.md)
+- [createNodeLink#getNodeScaleSourceDescriptor](./createnodelink-getnodescalesourcedescriptor.md)
+- [createNodeLink#nodeColorMode](./createnodelink-nodecolormode.md)

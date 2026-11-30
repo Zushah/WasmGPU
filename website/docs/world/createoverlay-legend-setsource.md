@@ -24,7 +24,6 @@ layer.setSource(source);
 type OverlayLegendExplicitSource = {
     scaleTransform: ScaleTransformDescriptor | ScaleTransform;
     colormap: Colormap | BuiltinColormapName;
-    colormapStops?: ReadonlyArray<Color4>;
 };
 ```
 
@@ -44,7 +43,9 @@ type OverlayLegendSource = PointCloud | GlyphField | NodeLink | LatticeSpace | O
 ```
 
 Passing a `NodeLink` directly binds to node scalars. Use `{ nodelink, component: "edge" }` when the legend should track edge scale and edge colormap state.
-Passing a `LatticeSpace` binds to its scale transform and colormap.
+Passing a `LatticeSpace` binds to its scale transform and colormap. For an explicit source, pass a built-in name or a CPU-sampleable `Colormap` and the scale transform to display. Build a caller-defined gradient with `color.map.fromStops`.
+
+Passing the same source object again does nothing. Pass a fresh explicit descriptor when changing its scale or colormap.
 
 ## Example
 ```js
@@ -61,6 +62,7 @@ legend.setSource({
 ```
 
 ## See Also
+- [color.map.fromStops](../objects/color-map-fromstops.md)
 - [createOverlay.legend](./createoverlay-legend.md)
 - [createOverlay.legend#update](./createoverlay-legend-update.md)
 - [WasmGPU.createNodeLink](../objects/wasmgpu-createnodelink.md)

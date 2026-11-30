@@ -13,6 +13,9 @@ CPUndarray.basePtrBytes: WasmPtr
 ## Returns
 `WasmPtr` - Unsigned byte offset into WebAssembly memory.
 
+## Notes
+For a view this pointer may be rebased. Add `offsetBytes` for the first logical element. Keep the root live and reacquire any typed-array view after memory growth.
+
 ## See Also
 - [compute.CPUndarray#shapePtr](./compute-cpundarray-shapeptr.md)
 - [compute.CPUndarray#stridesPtr](./compute-cpundarray-stridesptr.md)

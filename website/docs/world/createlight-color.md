@@ -27,7 +27,9 @@ const canvas = document.querySelector("canvas");
 const wgpu = await WasmGPU.create(canvas);
 
 const light = wgpu.createLight.directional();
-light.color = [1.0, 0.95, 0.85];
+/** @type {[number, number, number]} */
+const warmWhite = [1.0, 0.95, 0.85];
+light.color = warmWhite;
 console.log(light.color);
 ```
 

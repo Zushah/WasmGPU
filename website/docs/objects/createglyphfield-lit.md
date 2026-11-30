@@ -1,7 +1,8 @@
 # createGlyphField#lit
 
 ## Summary
-createGlyphField#lit gets or sets whether glyphs use scene lighting. Assignment coerces to boolean and dirties uniforms.
+
+createGlyphField#lit controls whether scene lights shade the glyphs. It defaults to `false` so glyph colors remain visible without scene lights. Changing it marks the uniforms dirty.
 
 ## Syntax
 ```ts
@@ -11,7 +12,7 @@ glyphField.lit = true;
 ```
 
 ## Returns
-Whether scene lighting is enabled for the glyph field.
+`boolean` - Whether scene lighting is enabled for the glyph field.
 
 ## See Also
 - [createGlyphField#dirtyUniforms](./createglyphfield-dirtyuniforms.md)

@@ -2,7 +2,7 @@
 
 ## Summary
 
-`createLatticeSpace#mapCellIndexToLinear()` encodes a valid two- or three-dimensional cell index using X-fastest storage order.
+createLatticeSpace#mapCellIndexToLinear converts a full-grid cell coordinate to the flat X-fastest index used by data and mask buffers. Multiply it by `componentCount` for the first value in a packed cell record.
 
 ## Syntax
 
@@ -16,7 +16,7 @@ LatticeSpace.mapCellIndexToLinear(index: ReadonlyArray<number>): number
 
 ## Notes
 
-The method throws when rank or components fall outside `dimensions`.
+The coordinate must have the same rank as `dimensions`. Each component must be an integer in `[0, dimensions[axis])`, or the method throws.
 
 ## See Also
 

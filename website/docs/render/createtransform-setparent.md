@@ -15,7 +15,7 @@ const result = child.setParent(parent);
 ## Parameters
 | Name | Type | Required | Description |
 | --- | --- | --- | --- |
-| `parent` | `Transform \| null` | Yes | New parent transform, or `null` to make the node a root transform. |
+| `parent` | <code>Transform &#124; null</code> | Yes | New parent transform, or `null` to make the node a root transform. |
 
 ## Returns
 `this` - Returns the child transform after reparenting.

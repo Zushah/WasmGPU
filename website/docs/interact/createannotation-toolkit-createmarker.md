@@ -14,7 +14,7 @@ const record = toolkit.createMarker(anchor, opts);
 | Name | Type | Required | Description |
 | --- | --- | --- | --- |
 | `anchor` | `AnnotationAnchor` | Yes | Marker anchor position and optional pick payload provenance. |
-| `opts` | `{ label?: string \| null; color?: [number, number, number, number]; visible?: boolean }` | No | Optional display metadata for label, color, and visibility. |
+| `opts` | <code>{ label?: string &#124; null; color?: [number, number, number, number]; visible?: boolean }</code> | No | Optional display metadata for label, color, and visibility. |
 
 ## Returns
 `AnnotationRecord` - Newly created marker record.

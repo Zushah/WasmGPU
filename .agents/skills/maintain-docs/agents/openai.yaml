@@ -1,4 +1,4 @@
 interface:
   display_name: "Maintain Docs"
-  short_description: "Maintain WasmGPU website documentation"
+  short_description: "Maintain WasmGPU docs and overview videos"
   default_prompt: "Use $maintain-docs in release mode to audit the documentation delta and stop at the approval checkpoint."

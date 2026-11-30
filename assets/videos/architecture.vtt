@@ -105,95 +105,98 @@ WebAssembly memory, with separate arrays for positions,
 00:02:20.943 --> 00:02:23.817
 rotations, scales, matrices, and parents.
 
-00:02:24.233 --> 00:02:28.747
-The frame arena is an eight mebibyte bump allocator. Each reset
+00:02:24.233 --> 00:02:28.458
+The frame arena holds temporary data. A reset reclaims its
 
-00:02:28.847 --> 00:02:33.434
-rewinds it and advances its epoch, so stale slices are rejected.
+00:02:28.558 --> 00:02:33.008
+space and advances the epoch, so older slices become invalid.
 
-00:02:33.866 --> 00:02:37.697
+00:02:33.433 --> 00:02:37.264
 Heap arenas bump-allocate inside one heap block, and
 
-00:02:37.797 --> 00:02:40.721
+00:02:37.364 --> 00:02:40.288
 their slices expire on reset or destroy.
 
-00:02:41.133 --> 00:02:46.169
-Scientific primitives borrow caller-supplied GPU buffers unless
+00:02:40.700 --> 00:02:45.338
+Scientific primitives borrow caller-supplied GPU buffers by
 
-00:02:46.269 --> 00:02:49.431
-created with ownBuffers set to true, and
+00:02:45.438 --> 00:02:49.434
+default. You can transfer ownership explicitly, and
 
-00:02:49.531 --> 00:02:52.937
+00:02:49.534 --> 00:02:52.888
 a GPUndarray destroys only buffers it owns.
 
-00:02:53.366 --> 00:03:00.467
+00:02:53.300 --> 00:03:00.400
 Precision follows the domain: f64 works in CPU and WebAssembly memory
 
-00:03:00.567 --> 00:03:05.789
+00:03:00.500 --> 00:03:05.722
 and in GPU storage, but WGSL has no f64 arithmetic.
 
-00:03:07.700 --> 00:03:11.502
-The compute subsystem wraps buffers, pipelines, dispatch,
+00:03:07.633 --> 00:03:11.322
+Compute connects buffers and pipelines to the shared
 
-00:03:11.602 --> 00:03:15.130
-kernels, ndarrays, scratch pools, and readback rings.
+00:03:11.422 --> 00:03:15.184
+device. Ndarray views borrow storage, and GPU kernels
 
-00:03:15.533 --> 00:03:20.763
+00:03:15.284 --> 00:03:17.880
+read and write arrays on that device.
+
+00:03:18.300 --> 00:03:23.529
 The scaling service chains those kernels: it extracts finite values, compacts
 
-00:03:20.863 --> 00:03:25.054
+00:03:23.629 --> 00:03:27.821
 them, finds the range, and builds a histogram for percentiles.
 
-00:03:26.966 --> 00:03:32.692
+00:03:29.733 --> 00:03:35.458
 glTF loading reads JSON or binary GLB sources, decodes accessors in
 
-00:03:32.792 --> 00:03:38.344
+00:03:35.558 --> 00:03:41.110
 TypeScript and Rust, and imports the result into scene resources.
 
-00:03:38.766 --> 00:03:43.844
+00:03:41.533 --> 00:03:46.611
 Import is failure-atomic: every acquisition is registered in a transaction,
 
-00:03:43.944 --> 00:03:47.434
+00:03:46.711 --> 00:03:50.201
 and an error rolls everything back in reverse order.
 
-00:03:47.866 --> 00:03:52.279
-Interop copies Pyodide buffers into canonical ndarrays,
+00:03:50.633 --> 00:03:54.550
+Interop copies values between NumPy and engine arrays
 
-00:03:52.379 --> 00:03:56.546
-validates views over foreign WebAssembly memory, and
+00:03:54.650 --> 00:03:58.719
+in both directions, validates borrowed views of foreign
 
-00:03:56.646 --> 00:04:00.566
-describes WebGPU layouts without scheduling work.
+00:03:58.819 --> 00:04:03.418
+WebAssembly memory, and prepares resource bindings for WebGPU.
 
-00:04:02.466 --> 00:04:05.632
+00:04:05.333 --> 00:04:08.498
 WGSL lives in five directories, and is
 
-00:04:05.732 --> 00:04:08.468
+00:04:08.598 --> 00:04:11.334
 minified into the bundle as text.
 
-00:04:08.900 --> 00:04:12.876
+00:04:11.766 --> 00:04:15.743
 A few invariants hold everywhere: frame-arena slices are
 
-00:04:12.976 --> 00:04:16.444
+00:04:15.843 --> 00:04:19.310
 valid only for their epoch, and transforms update
 
-00:04:16.544 --> 00:04:19.210
+00:04:19.410 --> 00:04:22.077
 before draw lists read world matrices.
 
-00:04:19.633 --> 00:04:23.484
+00:04:22.500 --> 00:04:26.351
 Picking and warmup never use occlusion filtering, and shader
 
-00:04:23.584 --> 00:04:27.106
+00:04:26.451 --> 00:04:29.973
 uniform layouts must match the TypeScript packing code.
 
-00:04:29.033 --> 00:04:32.544
+00:04:31.900 --> 00:04:35.411
 To recap: five subgraphs, a four-stage render path,
 
-00:04:32.644 --> 00:04:37.360
+00:04:35.511 --> 00:04:40.226
 explicit memory ownership, kernel-based scaling, and atomic imports.
 
-00:04:38.766 --> 00:04:41.130
+00:04:41.633 --> 00:04:43.997
 Each subsystem is covered in depth by
 
-00:04:41.230 --> 00:04:43.594
+00:04:44.097 --> 00:04:46.461
 its own section of the documentation.

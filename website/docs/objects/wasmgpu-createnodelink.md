@@ -57,8 +57,6 @@ type NodeLinkDescriptor = {
     edgeScaleTransform?: ScaleTransformDescriptor;
     nodeColormap?: NodeLinkColormap | Colormap;
     edgeColormap?: NodeLinkColormap | Colormap;
-    nodeColormapStops?: Color4[];
-    edgeColormapStops?: Color4[];
     nodeSolidColor?: Color4;
     edgeSolidColor?: Color4;
     nodeSize?: number;
@@ -90,15 +88,15 @@ External node and edge GPU buffers are borrowed by default. `ownBuffers: true` t
 | Name | Type | Required | Description |
 | --- | --- | --- | --- |
 | `nodePositions` | `Float32Array` | No | CPU-array path for node positions. Data is grouped per node with `nodePositionsStride` 3 or 4. |
-| `nodePositionsStride` | `3 \| 4` | No | Tuple width for `nodePositions`. Use `3` for packed XYZ or `4` if your source already includes padding. |
+| `nodePositionsStride` | <code>3 &#124; 4</code> | No | Tuple width for `nodePositions`. Use `3` for packed XYZ or `4` if your source already includes padding. |
 | `nodeScalars` | `Float32Array` | No | One scalar per node for `nodeColorMode: "scalar"` and node legends. |
 | `nodeColors` | `Float32Array` | No | Packed per-node RGBA float tuples for `nodeColorMode: "rgba"`. |
 | `nodeRadii` | `Float32Array` | No | Packed per-node radii or axis scales. CPU arrays accept stride 3 or 4 through `nodeRadiiStride`. |
-| `nodeRadiiStride` | `3 \| 4` | No | Tuple width for `nodeRadii`. |
-| `nodePositionsBuffer` | `GPUBuffer \| { buffer: GPUBuffer }` | No | External GPU buffer for node positions. When this path is used, `nodeCount` is required. Author the buffer as packed vec4 float tuples per node. |
-| `nodeScalarsBuffer` | `GPUBuffer \| { buffer: GPUBuffer }` | No | External GPU buffer with one float scalar per node. |
-| `nodeColorsBuffer` | `GPUBuffer \| { buffer: GPUBuffer }` | No | External GPU buffer with packed RGBA float tuples per node. |
-| `nodeRadiiBuffer` | `GPUBuffer \| { buffer: GPUBuffer }` | No | External GPU buffer for node radii or axis scales, authored as packed vec4 float tuples per node. |
+| `nodeRadiiStride` | <code>3 &#124; 4</code> | No | Tuple width for `nodeRadii`. |
+| `nodePositionsBuffer` | <code>GPUBuffer &#124; { buffer: GPUBuffer }</code> | No | External GPU buffer for node positions. When this path is used, `nodeCount` is required. Author the buffer as packed vec4 float tuples per node. |
+| `nodeScalarsBuffer` | <code>GPUBuffer &#124; { buffer: GPUBuffer }</code> | No | External GPU buffer with one float scalar per node. |
+| `nodeColorsBuffer` | <code>GPUBuffer &#124; { buffer: GPUBuffer }</code> | No | External GPU buffer with packed RGBA float tuples per node. |
+| `nodeRadiiBuffer` | <code>GPUBuffer &#124; { buffer: GPUBuffer }</code> | No | External GPU buffer for node radii or axis scales, authored as packed vec4 float tuples per node. |
 | `nodeCount` | `number` | No | Node count for external-buffer workflows. It is required when `nodePositionsBuffer` is supplied. |
 | `wasmNodePositions`, `wasmNodeScalars`, `wasmNodeColors`, `wasmNodeRadii` | `WasmMemoryView<Float32Array>` | No | Borrowed node channels refreshed explicitly after producer writes. |
 | `wasmNodeCapacity` | `number` | No | Initial grow-only GPU capacity hint for Wasm-backed node channels. |
@@ -106,12 +104,12 @@ External node and edge GPU buffers are borrowed by default. `ownBuffers: true` t
 #### Edge Data Fields
 | Name | Type | Required | Description |
 | --- | --- | --- | --- |
-| `edges` | `Uint16Array \| Uint32Array` | No | CPU-array path for connectivity. Each edge is a pair of node indices `[src, dst]`. |
+| `edges` | <code>Uint16Array &#124; Uint32Array</code> | No | CPU-array path for connectivity. Each edge is a pair of node indices `[src, dst]`. |
 | `edgeScalars` | `Float32Array` | No | One scalar per edge for `edgeColorMode: "scalar"` and edge legends. |
 | `edgeColors` | `Float32Array` | No | Packed per-edge RGBA float tuples for `edgeColorMode: "rgba"`. |
-| `edgesBuffer` | `GPUBuffer \| { buffer: GPUBuffer }` | No | External GPU buffer for connectivity. Author it as packed `u32` source/destination pairs. When this path is used, `edgeCount` is required. |
-| `edgeScalarsBuffer` | `GPUBuffer \| { buffer: GPUBuffer }` | No | External GPU buffer with one float scalar per edge. |
-| `edgeColorsBuffer` | `GPUBuffer \| { buffer: GPUBuffer }` | No | External GPU buffer with packed RGBA float tuples per edge. |
+| `edgesBuffer` | <code>GPUBuffer &#124; { buffer: GPUBuffer }</code> | No | External GPU buffer for connectivity. Author it as packed `u32` source/destination pairs. When this path is used, `edgeCount` is required. |
+| `edgeScalarsBuffer` | <code>GPUBuffer &#124; { buffer: GPUBuffer }</code> | No | External GPU buffer with one float scalar per edge. |
+| `edgeColorsBuffer` | <code>GPUBuffer &#124; { buffer: GPUBuffer }</code> | No | External GPU buffer with packed RGBA float tuples per edge. |
 | `edgeCount` | `number` | No | Edge count for external-buffer workflows. This counts edge pairs, not raw buffer elements. |
 | `wasmEdges` | `WasmMemoryView<Uint32Array>` | No | Borrowed packed source/destination index pairs. |
 | `wasmEdgeScalars`, `wasmEdgeColors` | `WasmMemoryView<Float32Array>` | No | Borrowed edge scalar or RGBA channels. |
@@ -124,8 +122,7 @@ External node and edge GPU buffers are borrowed by default. `ownBuffers: true` t
 | `edgeGeometryMode` | `NodeLinkEdgeGeometryMode` | No | Edge rendering mode: `lines` or `cylinders`. |
 | `nodeColorMode`, `edgeColorMode` | `NodeLinkColorMode` | No | Per-component color source. Use `"rgba"` for direct colors, `"scalar"` for scale/colormap mapping, or `"solid"` for one uniform color. |
 | `nodeScaleTransform`, `edgeScaleTransform` | `ScaleTransformDescriptor` | No | Independent scalar mapping descriptors for nodes and edges. |
-| `nodeColormap`, `edgeColormap` | `NodeLinkColormap \| Colormap` | No | Independent node and edge colormaps for scalar color mode. |
-| `nodeColormapStops`, `edgeColormapStops` | `Color4[]` | No | Explicit stop lists for custom node and edge colormaps. |
+| `nodeColormap`, `edgeColormap` | <code>NodeLinkColormap &#124; Colormap</code> | No | Independent node and edge colormaps for scalar color mode. |
 | `nodeSolidColor`, `edgeSolidColor` | `Color4` | No | Uniform colors used by `"solid"` color mode. |
 | `nodeSize` | `number` | No | Global node size multiplier. |
 | `minPointSize`, `maxPointSize`, `pointSizeAttenuation` | Numbers | No | Point-mode size controls for screen-facing node rendering. |
@@ -163,7 +160,7 @@ type NodeLinkColorMode = "rgba" | "scalar" | "solid";
 ### NodeLinkColormap
 
 ```ts
-type NodeLinkColormap = BuiltinColormapName | "custom";
+type NodeLinkColormap = BuiltinColormapName;
 ```
 
 ### Color4
@@ -246,16 +243,19 @@ const graph = wgpu.createNodeLink({
 ```
 
 ## See Also
-- [createNodeLink#setNodeData](./createnodelink-setnodedata.md)
-- [createNodeLink#setEdgeData](./createnodelink-setedgedata.md)
+- [createNodeLink#transform](./createnodelink-transform.md)
+- [createNodeLink#nodePositionsBuffer](./createnodelink-nodepositionsbuffer.md)
+- [WasmGPU.color](./wasmgpu-color.md)
+- [createNodeLink#setNodePositions](./createnodelink-setnodepositions.md)
+- [createNodeLink#setEdges](./createnodelink-setedges.md)
 - [createNodeLink#refreshFromWasm](./createnodelink-refreshfromwasm.md)
 - [createNodeLink#count](./createnodelink-count.md)
-- [createNodeLink#geometryMode](./createnodelink-geometrymode.md)
-- [createNodeLink#colorMode](./createnodelink-colormode.md)
+- [createNodeLink#nodeGeometryMode](./createnodelink-nodegeometrymode.md)
+- [createNodeLink#nodeColorMode](./createnodelink-nodecolormode.md)
 - [createNodeLink#scaleTransform](./createnodelink-scaletransform.md)
-- [createNodeLink#setNodeData](./createnodelink-setnodedata.md)
-- [createNodeLink#setEdgeData](./createnodelink-setedgedata.md)
-- [createNodeLink#getRecord](./createnodelink-getrecord.md)
+- [createNodeLink#setNodePositions](./createnodelink-setnodepositions.md)
+- [createNodeLink#setEdges](./createnodelink-setedges.md)
+- [createNodeLink#getNodeRecord](./createnodelink-getnoderecord.md)
 - [createNodeLink#upload](./createnodelink-upload.md)
 - [createNodeLink#getBounds](./createnodelink-getbounds.md)
 - [createScene#add](../world/createscene-add.md)
@@ -266,5 +266,5 @@ const graph = wgpu.createNodeLink({
 - [WasmGPU.pickLasso](../interact/wasmgpu-picklasso.md)
 - [WasmGPU.createPointCloud](./wasmgpu-createpointcloud.md)
 - [WasmGPU.createGlyphField](./wasmgpu-createglyphfield.md)
-- [colormap.fromStops](./colormap-fromstops.md)
+- [color.map.fromStops](./color-map-fromstops.md)
 - [createOverlay.legend](../world/createoverlay-legend.md)

@@ -14,6 +14,9 @@ const scale = wgpu.scale;
 - [scale.invalidate](./scale-invalidate.md) removes cached results for a source.
 - [scale.clearCache](./scale-clearcache.md) clears all cached scaling results.
 
+## Notes
+Scale statistics accept a live storage wrapper as the source buffer. Offsets and strides are measured in `f32` elements relative to its logical range. Use a source revision or invalidate that wrapper when the values change.
+
 ## See Also
 - [WasmGPU.compute](../compute/wasmgpu-compute.md)
 - [material.data#scaleTransform](../objects/material-data-scaletransform.md)

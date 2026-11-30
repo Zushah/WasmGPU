@@ -7,7 +7,7 @@ Use it for scratch pointers whose lifetime should end with the current frame or 
 
 ## Syntax
 ```ts
-WasmGPU.frameArena: FrameArena
+WasmGPU.frameArena: typeof frameArena
 const frameArena = wgpu.frameArena;
 ```
 
@@ -15,11 +15,11 @@ const frameArena = wgpu.frameArena;
 This accessor does not take parameters.
 
 ## Returns
-`FrameArena` - Frame allocator interface with init, alloc, reset, and stats methods.
+`typeof frameArena` - Frame allocator interface with init, alloc, reset, and stats methods.
 
 ## Type Details
 ```ts
-type FrameArena = {
+{
     init(capBytes?: number): number;
     reset(): void;
     alloc(bytes: number, align?: number): number;
@@ -28,7 +28,7 @@ type FrameArena = {
     epoch(): number;
     usedBytes(): number;
     capBytes(): number;
-};
+}
 ```
 
 ## Notes
@@ -50,6 +50,7 @@ wgpu.frameArena.reset();
 ```
 
 ## See Also
+- [frameArena.allocF64](./framearena-allocf64.md)
 - [WasmGPU.driver](./wasmgpu-driver.md)
 - [frameArena.init](./framearena-init.md)
 - [frameArena.alloc](./framearena-alloc.md)

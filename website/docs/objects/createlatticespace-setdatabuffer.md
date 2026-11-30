@@ -2,8 +2,7 @@
 
 ## Summary
 
-`createLatticeSpace#setDataBuffer()` replaces cell data with an external GPU storage buffer.
-The buffer is borrowed unless `{ ownBuffer: true }` is supplied, and it must have storage usage and capacity for every packed cell record. The call clears CPU and WebAssembly data sources.
+createLatticeSpace#setDataBuffer replaces the packed cell data source with a GPU buffer. Setting the buffer clears that channel's CPU and WebAssembly sources.
 
 ## Syntax
 
@@ -13,7 +12,7 @@ LatticeSpace.setDataBuffer(buffer: GPUBuffer, options?: { ownBuffer?: boolean })
 
 ## Notes
 
-The buffer must hold at least `cellCount * componentCount * 4` bytes and must have been created with `GPUBufferUsage.STORAGE`. The setter checks the size but not the usage flags. It is borrowed unless `ownBuffer: true`; CPU and WebAssembly data references are cleared.
+Supply a live buffer from the rendering device with `GPUBufferUsage.STORAGE` and at least `cellCount * componentCount * 4` bytes. The setter checks capacity. Buffers are borrowed by default. Pass `{ ownBuffer: true }` to transfer destruction responsibility to the lattice. After writing the installed buffer in place, call [markDataDirty](./createlatticespace-markdatadirty.md).
 
 ## See Also
 

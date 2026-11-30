@@ -16,7 +16,7 @@ const record = toolkit.createAngle(a, b, c, opts);
 | `a` | `AnnotationAnchor` | Yes | First ray endpoint anchor. |
 | `b` | `AnnotationAnchor` | Yes | Angle vertex anchor. |
 | `c` | `AnnotationAnchor` | Yes | Second ray endpoint anchor. |
-| `opts` | `{ label?: string \| null; color?: [number, number, number, number]; visible?: boolean }` | No | Optional label/color/visibility settings. |
+| `opts` | <code>{ label?: string &#124; null; color?: [number, number, number, number]; visible?: boolean }</code> | No | Optional label/color/visibility settings. |
 
 ## Returns
 `AnnotationRecord` - Newly created angle annotation record.
@@ -37,7 +37,7 @@ const angle = toolkit.createAngle(
     { position: [0, 1, 0], pick: null },
     { label: "Corner", color: [1.0, 0.5, 0.2, 1], visible: true }
 );
-console.log(angle.kind, angle.angleRadians);
+if (angle.kind === "angle") console.log(angle.angleRadians);
 ```
 
 ## See Also

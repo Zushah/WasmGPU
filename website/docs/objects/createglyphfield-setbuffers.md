@@ -3,7 +3,7 @@
 ## Summary
 createGlyphField#setBuffers replaces all CPU, raw-pointer, and WebAssembly-view instance sources with packed external GPU buffers, sets a positive `instanceCount`, and clears computed bounds. The supplied buffers are borrowed by default; pass `{ ownBuffers: true }` to transfer destruction responsibility to the glyph field.
 
-Each non-null buffer must support storage binding and contain at least `instanceCount` packed `vec4<f32>` records; capacity and usage are caller preconditions. Positions, rotations, and scales are required. Attributes may be `null` when no per-instance attribute values are needed.
+Use live buffers from the rendering device with `GPUBufferUsage.STORAGE` and at least `instanceCount * 16` bytes per channel. Each record is a packed `vec4<f32>`. Positions, rotations, and scales are required. Attributes may be `null` when no per-instance attribute values are needed.
 
 ## Syntax
 ```ts
@@ -17,7 +17,7 @@ glyphField.setBuffers(positions, rotations, scales, attributes, instanceCount, o
 | `positions` | `GPUBuffer` | Yes | Packed per-instance positions. |
 | `rotations` | `GPUBuffer` | Yes | Packed per-instance quaternion rotations. |
 | `scales` | `GPUBuffer` | Yes | Packed per-instance scales. |
-| `attributes` | `GPUBuffer \| null` | Yes | Packed per-instance attribute values. |
+| `attributes` | <code>GPUBuffer &#124; null</code> | Yes | Packed per-instance attribute values. |
 | `instanceCount` | `number` | Yes | Number of instances represented by supplied data inputs. |
 | `opts` | `{ ownBuffers?: boolean }` | No | Set `ownBuffers: true` to transfer destruction responsibility for every non-null supplied buffer. |
 

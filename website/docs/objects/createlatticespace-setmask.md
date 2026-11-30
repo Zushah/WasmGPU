@@ -14,7 +14,7 @@ LatticeSpace.refreshWasmMask(options?: LatticeSpaceWasmRefreshOptions): void
 
 ## Notes
 
-Mask length must equal `cellCount`; zero makes a cell inactive. Passing `null` to `setWasmMask()` removes that source. CPU arrays, WebAssembly views, and external mask buffers are mutually exclusive. Unless CPU retention is enabled, `upload()` drops the copied CPU snapshot after transferring it.
+Mask length must equal `cellCount`; zero makes a cell inactive. Passing `null` to `setWasmMask()` detaches the view and leaves any uploaded mask in place. Use [setMaskBuffer(null)](./createlatticespace-setmaskbuffer.md) to clear the mask. CPU arrays, WebAssembly views, and external mask buffers are mutually exclusive. Unless CPU retention is enabled, `upload()` drops the copied CPU snapshot after transferring it.
 
 ## See Also
 

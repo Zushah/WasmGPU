@@ -21,6 +21,9 @@ Passing an enabled light sets only that light's dirty flag. Passing an unknown o
 
 ## Example
 ```js
+const canvas = document.querySelector("canvas");
+const wgpu = await WasmGPU.create(canvas);
+const sun = wgpu.createLight.directional();
 const shadows = wgpu.effects.shadows;
 shadows.enable(sun, { updateMode: "manual" });
 

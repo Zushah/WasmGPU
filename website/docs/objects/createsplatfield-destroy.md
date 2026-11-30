@@ -2,7 +2,9 @@
 
 ## Summary
 
-`createSplatField#destroy()` disposes the transform, retained CPU/WebAssembly references, uniforms, and GPU buffers owned by the field. Borrowed GPU buffers and producer-owned WebAssembly allocations survive, and the call does not remove the field from its scene.
+`createSplatField#destroy()` disposes the transform, retained CPU/WebAssembly references, uniforms, and GPU buffers owned by the field. Borrowed GPU buffers and producer-owned WebAssembly allocations survive.
+
+To destroy an attached object individually, call [scene.remove(object)](../world/createscene-remove.md) first. [Destroying the scene](../world/createscene-destroy.md) destroys the objects it still contains.
 
 ## Syntax
 

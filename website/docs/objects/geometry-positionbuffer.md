@@ -13,6 +13,7 @@ const value = geometry.positionBuffer;
 The geometry-owned packed-position buffer.
 
 ## See Also
+- [geometry#tangentBuffer](./geometry-tangentbuffer.md)
 - [geometry#destroy](./geometry-destroy.md)
 - [geometry#normalBuffer](./geometry-normalbuffer.md)
 - [geometry#upload](./geometry-upload.md)

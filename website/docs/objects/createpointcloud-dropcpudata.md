@@ -1,16 +1,13 @@
 # createPointCloud#dropCPUData
 
 ## Summary
-createPointCloud#dropCPUData discards retained CPU point and color snapshots without changing point count, GPU buffers, WebAssembly source bindings, or bounds already computed. Afterward `getPointRecord()` returns `null` until a retained snapshot is supplied or refreshed again.
+createPointCloud#dropCPUData discards retained CPU point and color snapshots without changing point count, GPU buffers, WebAssembly source bindings, or bounds already computed. Upload pending CPU data before dropping it if rendering still needs those records. Afterward `getPointRecord()` returns `null` until a retained snapshot is supplied or refreshed again.
 
 ## Syntax
 ```ts
 PointCloud.dropCPUData(): void
 pointCloud.dropCPUData();
 ```
-
-## Parameters
-None.
 
 ## Returns
 `void`

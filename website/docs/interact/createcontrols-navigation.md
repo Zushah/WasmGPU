@@ -108,6 +108,7 @@ wgpu.run((dt) => {
 ```
 
 ## See Also
+- [createControls.navigation#enabled](./createcontrols-navigation-enabled.md)
 - [createControls.orbit](./createcontrols-orbit.md)
 - [createControls.trackball](./createcontrols-trackball.md)
 - [createControls.fly](./createcontrols-fly.md)

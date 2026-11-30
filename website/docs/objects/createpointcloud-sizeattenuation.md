@@ -1,7 +1,7 @@
 # createPointCloud#sizeAttenuation
 
 ## Summary
-createPointCloud#sizeAttenuation gets or sets the finite, nonnegative distance-scaling numerator for point size. A value of zero disables attenuation; positive values render `basePointSize * sizeAttenuation / distance` before min/max clamping. Assignment marks uniforms dirty.
+createPointCloud#sizeAttenuation gets or sets the distance-scaling factor for point size. Values at or below zero give a fixed base diameter. Positive values scale the base diameter by `sizeAttenuation / distance` before size clamping. Changing it marks uniforms dirty.
 
 ## Syntax
 ```ts

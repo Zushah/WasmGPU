@@ -1,7 +1,8 @@
 # material.standard#occlusionStrength
 
 ## Summary
-material.standard#occlusionStrength gets or sets the occlusion-texture contribution in `[0, 1]`. Supply a finite value; assignment marks uniforms dirty and the default is `1`.
+
+material.standard#occlusionStrength controls how much the sampled occlusion texture attenuates the ambient contribution. The default `1` applies the full effect. Use `0` to suppress the effect while keeping the texture assigned.
 
 ## Syntax
 ```ts
@@ -11,7 +12,7 @@ const value = material.occlusionStrength;
 ```
 
 ## Returns
-`number` - Current ambient-occlusion contribution.
+`number` - The stored strength multiplier. Assigning it marks uniforms dirty.
 
 ## See Also
 - [material.standard#getUniformData](./material-standard-getuniformdata.md)

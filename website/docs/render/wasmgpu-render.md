@@ -24,7 +24,7 @@ wgpu.render(scene, camera);
 1. `render()` checks the canvas size and device-pixel-ratio-backed render targets, then resizes depth, picking, transmission, and SMAA resources when needed.
 2. It updates the camera aspect ratio, runs transform propagation, writes camera and lighting uniforms, and builds draw lists for meshes, point clouds, glyph fields, nodelinks, splatfields, and latticespaces.
 3. It applies frustum culling when enabled. If occlusion culling is enabled and a valid previous-frame hierarchy is available, it can further filter eligible opaque meshes, point clouds, glyph fields, nodelinks, and latticespaces for the current render only. Splatfields are excluded from occlusion culling.
-4. It renders opaque content first. Transmissive `StandardMaterial` objects sample the rendered scene color. Before transparent drawing, each visible splatfield is sorted by camera depth, as are the visible cells of each transparent 3D latticespace.
+4. It renders opaque content first. Transmissive `StandardMaterial` objects sample the rendered scene color. Before transparent drawing, the renderer uses camera-depth order for visible splats and for visible cells of transparent 3D lattices. It can reuse the ordering when inputs are unchanged. After writing into caller-supplied GPU data buffers, mark the field or lattice dirty before rendering.
 5. If `antialias` was enabled during `WasmGPU.create(...)`, SMAA runs after the main render passes.
 
 Render-time occlusion filtering is separate from picking and warmup. It is not used to answer picks or to prewarm resources.
@@ -40,6 +40,8 @@ wgpu.render(scene, camera);
 ```
 
 ## See Also
+- [createSplatField#markDataDirty](../objects/createsplatfield-markdatadirty.md)
+- [createLatticeSpace#markDataDirty](../objects/createlatticespace-markdatadirty.md)
 - [WasmGPU.create](./wasmgpu-create.md)
 - [WasmGPU.warmup](./wasmgpu-warmup.md)
 - [WasmGPU.run](./wasmgpu-run.md)

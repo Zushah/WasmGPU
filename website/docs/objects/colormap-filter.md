@@ -1,7 +1,7 @@
 # colormap#filter
 
 ## Summary
-colormap#filter reports whether lookups use linear interpolation or nearest-sample selection. The same mode is used by `sampleCPU()` and by samplers created for GPU-backed resources.
+colormap#filter reports whether lookups use linear interpolation or nearest-sample selection. The same mode is used by `sampleCPU()` and by samplers created from CPU tables. For a borrowed GPU view, this property describes the supplied sampler and the actual sampler determines filtering.
 
 ## Syntax
 ```ts

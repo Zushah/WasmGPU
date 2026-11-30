@@ -1,9 +1,7 @@
 # createNodeLink#applyScaleStats
 
-This page documents the paired `NodeLink.applyNodeScaleStats` and `NodeLink.applyEdgeScaleStats` methods.
-
 ## Summary
-These methods apply statistics to the node or edge scale transform separately. They update the relevant domain values, optionally apply percentile-derived clamp values, then normalize the transform, mark uniforms dirty, bump the matching scale revision, and emit a `scale` visual-change event.
+These methods apply statistics to the node or edge scale transform separately. Each finite minimum or maximum replaces the corresponding domain bound. The clamp bounds are updated when both percentile values are present. The method normalizes the transform, marks uniforms dirty, increments its scale revision, and emits a `scale` visual-change event.
 
 ## Syntax
 ```ts
@@ -26,5 +24,5 @@ nodeLink.applyEdgeScaleStats(stats);
 - [WasmGPU.createNodeLink](./wasmgpu-createnodelink.md)
 - [createNodeLink#scaleTransform](./createnodelink-scaletransform.md)
 - [createNodeLink#setScaleTransform](./createnodelink-setscaletransform.md)
-- [createNodeLink#getScaleSourceDescriptor](./createnodelink-getscalesourcedescriptor.md)
+- [createNodeLink#getNodeScaleSourceDescriptor](./createnodelink-getnodescalesourcedescriptor.md)
 - [createNodeLink#onVisualChange](./createnodelink-onvisualchange.md)

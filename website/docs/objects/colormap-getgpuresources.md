@@ -18,6 +18,20 @@ const result = colormap.getGPUResources(device, queue);
 ## Returns
 `ColormapGPUResources` - Texture (or `null` for an external view), view, sampler, width, and filter.
 
+## Type Details
+```ts
+type ColormapGPUResources = {
+    texture: GPUTexture | null;
+    view: GPUTextureView;
+    sampler: GPUSampler;
+    width: number;
+    filter: ColormapFilter;
+};
+```
+
+A CPU-derived map uploads an `rgba8unorm-srgb` texture whose RGB samples decode to linear space. Reuse the returned resources and leave the cached texture live. For a map over a caller texture, retain the original resource and destroy it when it is no longer in use.
+
 ## See Also
+- [color.map.fromGPUTextureView](./color-map-fromgputextureview.md)
 - [colormap#filter](./colormap-filter.md)
 - [colormap#width](./colormap-width.md)

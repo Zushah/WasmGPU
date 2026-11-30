@@ -52,7 +52,6 @@ type GlyphFieldDescriptor = {
     depthTest?: boolean;
     colorMode?: GlyphColorMode;
     colormap?: GlyphColormap | Colormap;
-    colormapStops?: Color4[];
     scaleTransform: ScaleTransformDescriptor;
     opacity?: number;
     lit?: boolean;
@@ -83,11 +82,11 @@ External GPU buffers are borrowed by default. `ownBuffers: true` transfers respo
 | `rotationsPtr` | `WasmPtr` | No | Legacy pointer to packed quaternion records. |
 | `scalesPtr` | `WasmPtr` | No | Legacy pointer to packed scale vec4 records. |
 | `attributesPtr` | `WasmPtr` | No | Optional legacy pointer to attribute vec4 records; zero means absent. |
-| `positionsBuffer` | `GPUBuffer \| { buffer: GPUBuffer }` | No | External storage buffer. Pure buffer mode requires position, rotation, and scale buffers plus a positive count. |
+| `positionsBuffer` | <code>GPUBuffer &#124; { buffer: GPUBuffer }</code> | No | External storage buffer. Pure buffer mode requires position, rotation, and scale buffers plus a positive count. |
 | `ownBuffers` | `boolean` | No | Transfers destruction responsibility for supplied GPU instance buffers. Wasm views remain borrowed. |
 | `boundsMin`, `boundsMax`, `boundsCenter`, `boundsRadius` | Bounds fields | No | Explicit local bounds for GPU-only data. A min/max pair defines the effective box; otherwise center/radius defines a sphere-derived box. |
 | `colorMode` | `GlyphColorMode` | No | `"rgba"` reads attributes as color, `"scalar"` maps an attribute component through the scale/colormap, and `"solid"` uses `solidColor`. Default `"rgba"`. |
-| `colormap`, `colormapStops` | `GlyphColormap \| Colormap`, `Color4[]` | No | Built-in/object colormap or two-to-eight normalized custom stops for scalar mode. |
+| `colormap` | <code>GlyphColormap &#124; Colormap</code> | No | Built-in name or borrowed colormap for scalar mode. Defaults to `"viridis"`. |
 | `scaleTransform` | `ScaleTransformDescriptor` | Yes | Required attribute extraction and scalar mapping descriptor; layout defaults to four components, component zero, stride four, offset zero. |
 | `opacity`, `lit`, `solidColor` | Visual fields | No | Global alpha (default `1`), lighting toggle (default `false`), and solid-mode RGBA (default white). |
 | `blendMode`, `cullMode`, `depthWrite`, `depthTest` | Render-state fields | No | Pipeline/depth configuration; defaults are opaque, back-face culling, depth writes on, and depth testing on. |
@@ -117,7 +116,7 @@ type GlyphColorMode = "rgba" | "scalar" | "solid";
 ### GlyphColormap
 
 ```ts
-type GlyphColormap = BuiltinColormapName | "custom";
+type GlyphColormap = BuiltinColormapName;
 ```
 
 ### Color4
@@ -169,7 +168,9 @@ type ScaleTransformDescriptor = {
 ### BuiltinColormapName
 
 ```ts
-type BuiltinColormapName = "grayscale" | "turbo" | "viridis" | "magma" | "plasma" | "inferno";
+type BuiltinColormapName =
+    | "grayscale" | "turbo" | "viridis" | "magma" | "plasma" | "inferno"
+    | "cividis" | "coolwarm" | "twilight" | "hsv";
 ```
 
 ### ScaleMode
@@ -185,6 +186,9 @@ type ScaleClampMode = "none" | "range" | "percentile";
 ```
 
 ## See Also
+- [createGlyphField#transform](./createglyphfield-transform.md)
+- [createGlyphField#positionsBuffer](./createglyphfield-positionsbuffer.md)
+- [WasmGPU.color](./wasmgpu-color.md)
 - [createGlyphField#setCPUData](./createglyphfield-setcpudata.md)
 - [createGlyphField#setWasmPositions](./createglyphfield-setwasmpositions.md)
 - [createGlyphField#refreshFromWasm](./createglyphfield-refreshfromwasm.md)

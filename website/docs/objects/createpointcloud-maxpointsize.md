@@ -1,7 +1,7 @@
 # createPointCloud#maxPointSize
 
 ## Summary
-createPointCloud#maxPointSize gets or sets the finite maximum rendered point diameter in pixels. It must be nonnegative and at least `minPointSize`. Assignment marks uniforms dirty.
+createPointCloud#maxPointSize gets or sets the maximum point diameter in pixels. Changing it marks uniforms dirty. The render payload raises it to at least the effective minimum diameter.
 
 ## Syntax
 ```ts

@@ -1,21 +1,22 @@
 # colormap#sampleCPU
 
 ## Summary
-colormap#sampleCPU samples the retained linear RGBA8 lookup table using the colormap's `nearest` or `linear` filter. The sampling helpers clamp the coordinate to the lookup-table endpoints. The method throws when `canSampleCPU` is `false`.
+colormap#sampleCPU decodes the stored sRGB texels and samples using the colormap's filter. It throws when `canSampleCPU` is `false`.
 
 ## Syntax
 ```ts
-Colormap.sampleCPU(t: number): Color4
+Colormap.sampleCPU(t: number, colorSpace?: ColormapColorSpace): Color4
 const result = colormap.sampleCPU(t);
 ```
 
 ## Parameters
 | Name | Type | Required | Description |
 | --- | --- | --- | --- |
-| `t` | `number` | Yes | Normalized sample coordinate, usually in `[0, 1]`. |
+| `t` | `number` | Yes | Normalized sample coordinate, clamped to `[0, 1]`. NaN is treated as zero. |
+| `colorSpace` | `ColormapColorSpace` | No | Defaults to `"linear"`. Use `"srgb"` for display values such as CSS. |
 
 ## Returns
-`Color4` - Linear RGBA channels normalized to `[0, 1]`.
+`Color4` - Normalized RGBA in the requested color space. Alpha stays linear.
 
 ## Type Details
 ### Color4
@@ -29,16 +30,18 @@ type Color4 = [number, number, number, number];
 const canvas = document.querySelector("canvas");
 const wgpu = await WasmGPU.create(canvas);
 
-const colormap = wgpu.colormap.viridis();
+const colormap = wgpu.color.map.viridis();
 const t = 0.5;
 const result = colormap.sampleCPU(t);
 console.log(result);
 ```
 
+## Notes
+With nearest filtering the index is `min(width - 1, floor(t * width))`. Linear filtering interpolates adjacent decoded RGB values and linear alpha around texel centers. The first and last centers lie at `0.5 / width` and `1 - 0.5 / width`. Both filters clamp to the edge texels.
+
 ## See Also
 - [colormap#canSampleCPU](./colormap-cansamplecpu.md)
 - [colormap#filter](./colormap-filter.md)
 - [colormap#getGPUResources](./colormap-getgpuresources.md)
-- [colormap#getRGBA8LinearLUT](./colormap-getrgba8linearlut.md)
-- [colormap#toUniformStops](./colormap-touniformstops.md)
+- [colormap#getLUT](./colormap-getlut.md)
 - [colormap#width](./colormap-width.md)

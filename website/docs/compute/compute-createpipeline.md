@@ -62,6 +62,7 @@ console.log(pipeline);
 ```
 
 ## See Also
+- [compute.createPipeline#pipeline](./compute-createpipeline-pipeline.md)
 - [compute.dispatch](./compute-dispatch.md)
 - [compute.dispatch1D](./compute-dispatch1d.md)
 - [compute.encodeDispatch](./compute-encodedispatch.md)

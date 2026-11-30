@@ -19,6 +19,9 @@ const result = wgpu.createMesh(geometry, material);
 `Mesh` - Unparented mesh with a new transform and one owned reference to each supplied resource.
 
 ## See Also
+- [createMesh#transform](./createmesh-transform.md)
+- [createMesh#material](./createmesh-material.md)
+- [createMesh#setMaterial](./createmesh-setmaterial.md)
 - [createMesh#clone](./createmesh-clone.md)
 - [createMesh#destroy](./createmesh-destroy.md)
 - [geometry.custom](./geometry-custom.md)

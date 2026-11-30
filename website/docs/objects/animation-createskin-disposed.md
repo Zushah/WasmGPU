@@ -1,7 +1,8 @@
 # animation.createSkin#disposed
 
 ## Summary
-animation.createSkin#disposed reports whether `dispose()` has released the skin's owned Wasm joint tables.
+
+animation.createSkin#disposed reports whether the skin's Wasm joint tables have been released. After disposal, operations that need those tables throw. Dispose each skin instance separately to release its GPU resources.
 
 ## Syntax
 ```ts

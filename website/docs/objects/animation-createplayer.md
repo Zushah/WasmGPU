@@ -13,11 +13,12 @@ const result = wgpu.animation.createPlayer(clip, options);
 | Name | Type | Required | Description |
 | --- | --- | --- | --- |
 | `clip` | `AnimationClip` | Yes | AnimationClip used by playback/update operations. |
-| `options` | `Partial<Pick<AnimationPlayer, "speed" \| "loop" \| "playing">>` | No | Initial speed, looping, and playing flags. |
+| `options` | <code>Partial&lt;Pick&lt;AnimationPlayer, &quot;speed&quot; &#124; &quot;loop&quot; &#124; &quot;playing&quot;&gt;&gt;</code> | No | Initial speed, looping, and playing flags. |
 
 ## Returns
 `AnimationPlayer` - Playback controller positioned at `clip.startTime` with the requested initial flags.
 
 ## See Also
+- [animation.createPlayer#time](./animation-createplayer-time.md)
 - [animation.createClip](./animation-createclip.md)
 - [animation.createPlayer#update](./animation-createplayer-update.md)

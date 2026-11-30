@@ -3,7 +3,7 @@
 ## Summary
 scale.requestStats computes finite-value statistics for a GPU-backed numeric source.
 The result includes min/max and optional percentile estimates derived from a histogram pass.
-Repeated requests may reuse a prior result until that source is invalidated. Increment `source.revision` whenever the buffer contents change without changing buffer identity.
+Requests with the same source, layout, revision and percentile settings reuse the same promise. After writing to the source, change `source.revision` or call [scale.invalidate](./scale-invalidate.md) to request fresh statistics.
 
 ## Syntax
 ```ts
@@ -52,6 +52,12 @@ type ScaleStatsResult = {
 };
 ```
 
+A live `StorageBuffer` is accepted through its `{ buffer, byteLength }` shape and keeps its own logical range and cache identity when passed directly. A plain structural wrapper around the raw handle uses the raw buffer's identity and starts at its byte zero.
+
+The source must use `STORAGE` on the same device. `stride` and `offset` count `f32` elements from the logical start of the source. The requested records must fit that range. Submit writes before requesting statistics.
+
+Specify `percentiles` to request estimates. Bounds are clamped to `[0, 100]` and the resulting high bound must exceed the low bound. The bin count is rounded down and uses at least two bins.
+
 ## Example
 ```js
 const canvas = document.querySelector("canvas");
@@ -75,9 +81,11 @@ const stats = await wgpu.scale.requestStats({
 });
 
 console.log(stats.min, stats.max, stats.percentileMin, stats.percentileMax);
+storage.destroy();
 ```
 
 ## See Also
+- [compute.wrapStorageBuffer](../compute/compute-wrapstoragebuffer.md)
 - [scale.createTransform](./scale-createtransform.md)
 - [scale.invalidate](./scale-invalidate.md)
 - [scale.clearCache](./scale-clearcache.md)

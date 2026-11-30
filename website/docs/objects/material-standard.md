@@ -54,16 +54,16 @@ type StandardMaterialDescriptor = MaterialDescriptor & {
 | `roughness` | `number` | No | Roughness factor for the core PBR workflow. |
 | `emissive` | `Color` | No | Emissive RGB contribution before `emissiveIntensity` or `emissiveStrength` are applied. |
 | `emissiveIntensity` | `number` | No | Scalar multiplier for `emissive`. |
-| `baseColorTexture` | `Texture2D \| null` | No | Albedo/base-color texture. |
-| `metallicRoughnessTexture` | `Texture2D \| null` | No | Packed metallic-roughness texture. |
-| `normalTexture` | `Texture2D \| null` | No | Normal map texture. |
-| `occlusionTexture` | `Texture2D \| null` | No | Ambient-occlusion texture. |
-| `emissiveTexture` | `Texture2D \| null` | No | Emissive texture. |
-| `baseColorTextureTransform` | `TextureTransformDescriptor \| null` | No | UV transform for `baseColorTexture`. |
-| `metallicRoughnessTextureTransform` | `TextureTransformDescriptor \| null` | No | UV transform for `metallicRoughnessTexture`. |
-| `normalTextureTransform` | `TextureTransformDescriptor \| null` | No | UV transform for `normalTexture`. |
-| `occlusionTextureTransform` | `TextureTransformDescriptor \| null` | No | UV transform for `occlusionTexture`. |
-| `emissiveTextureTransform` | `TextureTransformDescriptor \| null` | No | UV transform for `emissiveTexture`. |
+| `baseColorTexture` | <code>Texture2D &#124; null</code> | No | Albedo/base-color texture. |
+| `metallicRoughnessTexture` | <code>Texture2D &#124; null</code> | No | Packed metallic-roughness texture. |
+| `normalTexture` | <code>Texture2D &#124; null</code> | No | Normal map texture. |
+| `occlusionTexture` | <code>Texture2D &#124; null</code> | No | Ambient-occlusion texture. |
+| `emissiveTexture` | <code>Texture2D &#124; null</code> | No | Emissive texture. |
+| `baseColorTextureTransform` | <code>TextureTransformDescriptor &#124; null</code> | No | UV transform for `baseColorTexture`. |
+| `metallicRoughnessTextureTransform` | <code>TextureTransformDescriptor &#124; null</code> | No | UV transform for `metallicRoughnessTexture`. |
+| `normalTextureTransform` | <code>TextureTransformDescriptor &#124; null</code> | No | UV transform for `normalTexture`. |
+| `occlusionTextureTransform` | <code>TextureTransformDescriptor &#124; null</code> | No | UV transform for `occlusionTexture`. |
+| `emissiveTextureTransform` | <code>TextureTransformDescriptor &#124; null</code> | No | UV transform for `emissiveTexture`. |
 | `normalScale` | `number` | No | Normal-map strength. It only affects authored normal-map textures. |
 | `occlusionStrength` | `number` | No | Occlusion-map strength. |
 | `alphaCutoff` | `number` | No | Alpha-test cutoff for masked materials. |
@@ -107,7 +107,7 @@ type TextureTransformDescriptor = {
 | `offset` | `[number, number]` | No | UV translation. |
 | `rotation` | `number` | No | UV rotation in radians. |
 | `scale` | `[number, number]` | No | UV scale. |
-| `texCoord` | `0 \| 1` | No | Selects `TEXCOORD_0` or `TEXCOORD_1`. WasmGPU supports both when the source geometry provides them. |
+| `texCoord` | <code>0 &#124; 1</code> | No | Selects `TEXCOORD_0` or `TEXCOORD_1`. WasmGPU supports both when the source geometry provides them. |
 
 Texture transforms are user-facing UV remaps. You do not need to manage shader math yourself. For imported glTF assets, the importer maps `KHR_texture_transform` into these descriptor fields. When you set `texCoord: 1`, the mesh must provide a second UV set.
 
@@ -262,6 +262,8 @@ const result = wgpu.material.standard({
 ```
 
 ## See Also
+- [material.standard#setExtensions](./material-standard-setextensions.md)
+- [material.standard#baseColorTextureTransform](./material-standard-basecolortexturetransform.md)
 - [material.standard#getLayoutPlan](./material-standard-getlayoutplan.md)
 - [material#label](./material-label.md)
 - [material.unlit](./material-unlit.md)

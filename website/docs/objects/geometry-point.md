@@ -13,7 +13,7 @@ const result = wgpu.geometry.point(size, plane, doubleSided);
 | Name | Type | Required | Description |
 | --- | --- | --- | --- |
 | `size` | `number` | No | Width and height of the square; default `1`. |
-| `plane` | `"xy" \| "xz" \| "yz"` | No | Coordinate plane containing the square; default `"xy"`. |
+| `plane` | <code>&quot;xy&quot; &#124; &quot;xz&quot; &#124; &quot;yz&quot;</code> | No | Coordinate plane containing the square; default `"xy"`. |
 | `doubleSided` | `boolean` | No | Duplicates vertices and reversed-winding indices when `true`; default `false`. |
 
 ## Returns

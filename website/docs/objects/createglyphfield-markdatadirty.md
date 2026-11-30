@@ -1,7 +1,7 @@
 # createGlyphField#markDataDirty
 
 ## Summary
-createGlyphField#markDataDirty schedules re-upload of CPU or raw-pointer channels after the caller changes their contents. It has no upload effect for borrowed external GPU-buffer channels, whose writes are already visible to WebGPU.
+createGlyphField#markDataDirty schedules re-upload of CPU or raw-pointer channels after the caller changes their contents. It also advances the scale-source revision, including after an in-place GPU buffer write. Use [refreshFromWasm](./createglyphfield-refreshfromwasm.md) after changes to borrowed WebAssembly views.
 
 ## Syntax
 ```ts

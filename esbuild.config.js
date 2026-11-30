@@ -8,8 +8,8 @@ import esbuild from "esbuild";
 import fs from "node:fs";
 
 const releaseBanner = `/*!
- * WasmGPU v0.10.0
- * Released on Monday, August 31, 2026
+ * WasmGPU v0.11.0
+ * Released on Monday, November 30, 2026
  * WebGPU × WebAssembly rendering and computing engine for scientific workloads in the browser
  * Copyright (c) Zushah and contributors
  * SPDX-License-Identifier: MPL-2.0
@@ -52,6 +52,7 @@ try {
     },
     format: "esm",
     minify: false,
+    banner: { js: releaseBanner.trimEnd() },
     outfile: "./release/WasmGPU.js"
   });
   await esbuild.build({

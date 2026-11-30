@@ -2,13 +2,17 @@
 
 ## Summary
 
-`createSplatField#boundsRadius` stores the non-negative radius of the field's local bounding sphere.
+createSplatField#boundsRadius is the stored local-space sphere radius. Supply a nonnegative radius with an explicit center in the descriptor when a GPU-only field should contribute a sphere to scene bounds.
 
 ## Syntax
 
 ```ts
 SplatField.boundsRadius: number
 ```
+
+## Notes
+
+The field starts with a radius of zero. The complete result from [getWorldBounds](./createsplatfield-getworldbounds.md) accounts for the field's transform.
 
 ## See Also
 

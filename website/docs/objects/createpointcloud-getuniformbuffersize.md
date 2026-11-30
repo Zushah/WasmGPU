@@ -1,7 +1,8 @@
 # createPointCloud#getUniformBufferSize
 
 ## Summary
-createPointCloud#getUniformBufferSize returns the fixed byte size required for this cloud's uniform buffer: `240` bytes (`60` `f32` values).
+
+createPointCloud#getUniformBufferSize gives the byte count to allocate when uploading [getUniformData](./createpointcloud-getuniformdata.md) in a custom pass.
 
 ## Syntax
 ```ts
@@ -10,7 +11,7 @@ const result = pointCloud.getUniformBufferSize();
 ```
 
 ## Returns
-`240`
+`number` - `112` bytes for 28 `f32` values.
 
 ## See Also
 - [createPointCloud#getUniformData](./createpointcloud-getuniformdata.md)

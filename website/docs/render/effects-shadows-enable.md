@@ -36,6 +36,9 @@ The default update mode is `"always"`, which regenerates the map on every render
 
 ## Example
 ```js
+const canvas = document.querySelector("canvas");
+const wgpu = await WasmGPU.create(canvas);
+const sun = wgpu.createLight.directional();
 wgpu.effects.shadows.enable(sun, {
     bias: 0.0003,
     normalBias: 0.015,

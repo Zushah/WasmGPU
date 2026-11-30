@@ -28,9 +28,12 @@ const perspective = wgpu.createCamera.perspective({ fov: 55, aspect: canvas.clie
 const orthographic = wgpu.createCamera.orthographic({ left: -5, right: 5, top: 5, bottom: -5, near: 0.01, far: 2000 });
 const controls = wgpu.createControls.navigation(perspective, canvas, { mode: "orbit", target: [0, 0, 0] });
 
-document.getElementById("projection").addEventListener("click", () => {
+const button = document.createElement("button");
+button.textContent = "Switch projection";
+canvas.after(button);
+button.addEventListener("click", () => {
     const next = controls.camera.type === "perspective" ? orthographic : perspective;
-    controls.setCamera(next).syncFromCamera();
+    controls.setCamera(next);
 });
 ```
 

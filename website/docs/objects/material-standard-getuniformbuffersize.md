@@ -1,7 +1,8 @@
 # material.standard#getUniformBufferSize
 
 ## Summary
-material.standard#getUniformBufferSize returns `816`, the byte size of the material's 204-float data block.
+
+material.standard#getUniformBufferSize gives the allocation size for the material's packed parameters in a custom pass. The 816-byte result matches the 204 floats returned by [getUniformData](./material-standard-getuniformdata.md), including space for texture transforms and extension settings.
 
 ## Syntax
 ```ts

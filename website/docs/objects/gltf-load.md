@@ -12,7 +12,7 @@ const result = await wgpu.gltf.load(source, options);
 ## Parameters
 | Name | Type | Required | Description |
 | --- | --- | --- | --- |
-| `source` | `string \| ArrayBuffer` | Yes | glTF JSON or GLB binary source. URL strings can reference either format; the fetched bytes, not the filename extension, determine whether the source is a GLB. |
+| `source` | <code>string &#124; ArrayBuffer</code> | Yes | glTF JSON or GLB binary source. URL strings can reference either format; the fetched bytes, not the filename extension, determine whether the source is a GLB. |
 | `options` | `LoadGltfOptions` | No | Optional loading controls for URI resolution, fetching, image preloading, and warnings. |
 
 ## Returns
@@ -34,7 +34,7 @@ type LoadGltfOptions = {
 | Name | Type | Required | Description |
 | --- | --- | --- | --- |
 | `resourceBaseUrl` | `string` | No | Base URL for external buffers and images. The loader normalizes an explicit value as a directory. For URL sources without an override, it uses the final response URL, so relative references resolve beside the redirected document. |
-| `fetch` | `(input: RequestInfo \| URL, init?: RequestInit) => Promise<Response>` | No | Custom fetch implementation for URL loading. |
+| `fetch` | <code>(input: RequestInfo &#124; URL, init?: RequestInit) =&gt; Promise&lt;Response&gt;</code> | No | Custom fetch implementation for URL loading. |
 | `loadImages` | `boolean` | No | When true, image payloads are also resolved into `doc.images`. Leave it false if you only want JSON and buffers up front. |
 | `onWarning` | `(message: string) => void` | No | Callback for recoverable load warnings. |
 

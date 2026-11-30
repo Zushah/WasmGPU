@@ -1,11 +1,7 @@
 # createNodeLink#markUniformsClean
 
-This page documents the `NodeLink.markUniformsClean` method.
-
 ## Summary
-`createNodeLink#markUniformsClean` clears the nodelink's uniform dirty flag. Custom integrations can call it after consuming `getUniformData()`.
-
-Most application code only needs to read `NodeLink.dirtyUniforms`.
+createNodeLink#markUniformsClean clears the uniform dirty flag. The renderer clears it after writing [getUniformData](./createnodelink-getuniformdata.md) to the GPU. In a custom pass, clear it after writing the current snapshot so pending changes reach the GPU.
 
 ## Syntax
 ```ts
@@ -13,9 +9,6 @@ NodeLink.markUniformsClean(): void
 
 nodeLink.markUniformsClean();
 ```
-
-## Parameters
-This API does not take parameters.
 
 ## Returns
 `void` - No return value. The call clears the uniform dirty flag on this nodelink.

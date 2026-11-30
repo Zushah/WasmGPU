@@ -105,7 +105,6 @@ console.log(value);
 ## See Also
 - [createGlyphField#applyScaleStats](./createglyphfield-applyscalestats.md)
 - [createGlyphField#colormap](./createglyphfield-colormap.md)
-- [createGlyphField#colormapStops](./createglyphfield-colormapstops.md)
 - [createGlyphField#colorMode](./createglyphfield-colormode.md)
 - [createGlyphField#computeBoundsFromCPUData](./createglyphfield-computeboundsfromcpudata.md)
 - [createGlyphField#destroy](./createglyphfield-destroy.md)

@@ -1,7 +1,7 @@
 # createPointCloud#minPointSize
 
 ## Summary
-createPointCloud#minPointSize gets or sets the finite, nonnegative minimum rendered point diameter in pixels. Assignment marks uniforms dirty.
+createPointCloud#minPointSize gets or sets the minimum point diameter in pixels. Changing it marks uniforms dirty. The render payload clamps negative values to zero.
 
 ## Syntax
 ```ts

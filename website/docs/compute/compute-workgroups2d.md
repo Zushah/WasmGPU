@@ -6,6 +6,8 @@ It computes X and Y counts by ceiling division with the kernel workgroup sizes.
 If width or height is zero, it returns `[0, 1, 1]`.
 Use this when building manual dispatch commands for image and grid workloads.
 
+The instance method rejects counts above `device.limits.maxComputeWorkgroupsPerDimension`. The standalone `workgroups2D` package export performs the same arithmetic without a device-limit check. For a shader that decodes a flattened grid, use `workgroupsFolded` when the ordinary grid would exceed the limit.
+
 ## Syntax
 ```ts
 WasmGPU.compute.workgroups2D(width: number, height: number, workgroupSizeX: number, workgroupSizeY: number): WorkgroupCounts
