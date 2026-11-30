@@ -14,7 +14,7 @@ const result = wgpu.animation.createSkin(name, joints, inverseBindMatrices);
 | --- | --- | --- | --- |
 | `name` | `string` | Yes | Human-readable identifier used for labels, debugging, or lookup keys. |
 | `joints` | `Transform[]` | Yes | Joint transforms in skin order. |
-| `inverseBindMatrices` | `Float32Array \| null` | Yes | Optional packed inverse bind matrices (`jointCount * 16`) or `null`. |
+| `inverseBindMatrices` | <code>Float32Array &#124; null</code> | Yes | Optional packed inverse bind matrices (`jointCount * 16`) or `null`. |
 
 When `inverseBindMatrices` is `null` or does not contain exactly `jointCount * 16` values, the skin initializes identity inverse-bind matrices.
 
@@ -22,5 +22,6 @@ When `inverseBindMatrices` is `null` or does not contain exactly `jointCount * 1
 `Skin` - Skin owning copied joint indices and inverse-bind matrices in Wasm memory.
 
 ## See Also
+- [animation.createSkin#joints](./animation-createskin-joints.md)
 - [animation.createClip](./animation-createclip.md)
 - [animation.createSkin#dispose](./animation-createskin-dispose.md)

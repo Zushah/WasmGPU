@@ -28,6 +28,8 @@ const device = wgpu.gpu.device;
 const queue = wgpu.gpu.queue;
 pointCloud.upload(device, queue);
 console.log(pointCloud.pointsBuffer !== null); // true
+pointCloud.destroy();
+wgpu.destroy();
 ```
 
 ## See Also

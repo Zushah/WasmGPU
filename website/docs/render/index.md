@@ -1,6 +1,6 @@
 # Render
 
-The render subsystem covers core engine lifecycle, runtime configuration, warmup, transforms, culling, and frame-level rendering utilities.
+The render subsystem of WasmGPU creates and configures the engine, drives the frame loop, and draws scenes. Use transforms to position objects, warmup to prepare rendering resources, and frame statistics to inspect rendering and culling.
 
 ## In This Section
 
@@ -8,7 +8,7 @@ The render subsystem covers core engine lifecycle, runtime configuration, warmup
 - Prebuilding render resources before the first visible frame
 - Driving and stopping render loops
 - Directional shadow configuration through `WasmGPU.effects.shadows`
-- Camera/render submission flow, object-specific sorting, culling, and post-processing
+- Frame submission, depth ordering, culling, and post-processing
 - Performance and culling statistics
 - Transform graph operations
 
@@ -23,6 +23,7 @@ The render subsystem covers core engine lifecycle, runtime configuration, warmup
 
 - [WasmGPU.create](./wasmgpu-create.md)
 - [WasmGPU.warmup](./wasmgpu-warmup.md)
+- [createSplatField#markDataDirty](../objects/createsplatfield-markdatadirty.md)
 - [WasmGPU.render](./wasmgpu-render.md)
 - [WasmGPU.run](./wasmgpu-run.md)
 - [WasmGPU.cullingStats](./wasmgpu-cullingstats.md)

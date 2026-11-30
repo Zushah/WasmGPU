@@ -81,68 +81,71 @@ Pointers and lengths can come from exported functions or globals,
 00:01:55.796 --> 00:02:00.330
 and refresh re-resolves them after the module reallocates or grows.
 
-00:02:00.733 --> 00:02:04.797
-Geometry and the scientific objects accept these views as
+00:02:00.733 --> 00:02:05.020
+Geometry and scientific objects borrow these views. After
 
-00:02:04.897 --> 00:02:08.743
-borrowed sources, copy them into their own GPU buffers
+00:02:05.120 --> 00:02:08.561
+the data changes, refresh the object. The next
 
-00:02:08.843 --> 00:02:11.812
-on refresh, and never free foreign memory.
+00:02:08.661 --> 00:02:12.025
+upload copies the bytes into its GPU buffers.
 
-00:02:13.733 --> 00:02:18.857
+00:02:13.933 --> 00:02:19.057
 In Pyodide, the Python interop copies a Python buffer into
 
-00:02:18.957 --> 00:02:24.172
+00:02:19.157 --> 00:02:24.372
 a new CPUndarray, or uploads it straight into a GPUndarray.
 
-00:02:24.600 --> 00:02:28.250
-Inputs must be C-contiguous, in one of eight dtypes,
+00:02:24.800 --> 00:02:28.353
+Strided NumPy views can be copied in either direction.
 
-00:02:28.350 --> 00:02:32.073
-and copyInto requires an exact dtype and shape match.
+00:02:28.453 --> 00:02:32.006
+Choose a packed order for the destination, or preserve
 
-00:02:32.500 --> 00:02:36.624
+00:02:32.106 --> 00:02:34.577
+the source layout and its byte extent.
+
+00:02:35.000 --> 00:02:39.124
 A buffer the interop acquires is released exactly once, even
 
-00:02:36.724 --> 00:02:40.848
+00:02:39.224 --> 00:02:43.348
 on failure, while a buffer you pass directly stays borrowed.
 
-00:02:41.266 --> 00:02:45.145
-On the Python side, a helper class normalizes NumPy
+00:02:43.766 --> 00:02:48.880
+Here the Python helper imports a reversed view, then exports a NumPy copy
 
-00:02:45.245 --> 00:02:49.358
-arrays with never, if-needed, or always copy policies.
+00:02:48.980 --> 00:02:53.522
+of the GPU array. The export takes its snapshot when you call it.
 
-00:02:51.266 --> 00:02:55.451
+00:02:55.433 --> 00:02:59.618
 WasmGPU.webgpu builds bind group layout entries for
 
-00:02:55.551 --> 00:02:59.904
+00:02:59.718 --> 00:03:04.071
 storage, uniform, sampler, and texture bindings, with
 
-00:03:00.004 --> 00:03:03.433
+00:03:04.171 --> 00:03:07.600
 compute visibility by default for buffers.
 
-00:03:03.833 --> 00:03:08.640
+00:03:08.000 --> 00:03:12.806
 Its resource helpers normalize storage buffers, raw GPU buffers,
 
-00:03:08.740 --> 00:03:13.546
+00:03:12.906 --> 00:03:17.713
 buffer ranges, samplers, and texture views into binding entries.
 
-00:03:13.966 --> 00:03:17.815
+00:03:18.133 --> 00:03:21.982
 It only describes resources: compute pipelines and custom
 
-00:03:17.915 --> 00:03:20.586
+00:03:22.082 --> 00:03:24.753
 materials still create and run the work.
 
-00:03:22.500 --> 00:03:27.099
+00:03:26.666 --> 00:03:31.266
 To recap: driver memory views, the frame arena, heap arenas,
 
-00:03:27.199 --> 00:03:32.661
+00:03:31.366 --> 00:03:36.828
 foreign module views, Python transfers, and declarative WebGPU layouts.
 
-00:03:34.066 --> 00:03:35.823
+00:03:38.233 --> 00:03:39.989
 The full reference is in the
 
-00:03:35.923 --> 00:03:38.873
+00:03:40.089 --> 00:03:43.040
 Interoperability section of the documentation.

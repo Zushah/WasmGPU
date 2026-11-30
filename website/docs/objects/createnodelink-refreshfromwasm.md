@@ -12,10 +12,12 @@ NodeLink.refreshFromWasm(options?: NodeLinkWasmRefreshOptions): void
 
 ## Notes
 
-The options are flat: `nodeCount`, `edgeCount`, `keepCPUData`, and `recomputeBounds`. Refresh marks data for transfer; `upload()` performs the copy. WebAssembly edges are packed `u32` pairs. Every endpoint must be a valid node index; validate producer data before refreshing.
+Pass `nodeCount` or `edgeCount` to select a prefix on that side. If omitted, the first attached view on each side determines its count from its record length. Nodes check positions, scalars, colors, then radii. Edges check endpoint pairs, scalars, then colors. Later channels on the same side must cover that count.
+
+`keepCPUData` defaults to the current setting, initially `false`. Pass `recomputeBounds: true` to recompute bounds from borrowed node positions while preserving explicit bounds. Every edge endpoint in a borrowed `u32` pair must name an existing node. [Upload](./createnodelink-upload.md) transfers the refreshed records to the GPU.
 
 ## See Also
 
-- [createNodeLink#setNodeData](./createnodelink-setnodedata.md)
-- [createNodeLink#setEdgeData](./createnodelink-setedgedata.md)
+- [createNodeLink#setNodePositions](./createnodelink-setnodepositions.md)
+- [createNodeLink#setEdges](./createnodelink-setedges.md)
 - [createNodeLink#clearWasmSources](./createnodelink-clearwasmsources.md)

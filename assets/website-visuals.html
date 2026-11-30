@@ -21,12 +21,9 @@
             #viewport { position: relative; width: 100vw; height: 100vh; display: flex; align-items: center; justify-content: center; }
             canvas { display: block; width: 100%; height: 100%; background: transparent; }
             #overlay-container { position: absolute; inset: 0; pointer-events: none; display: flex; align-items: center; justify-content: center; }
-            .version-badge { font-size: clamp(6.5rem, 14vw, 10rem); font-weight: 800; letter-spacing: -0.03em; user-select: none; transform: translateY(-9rem); }
+            .version-badge { font-size: 180px; font-weight: 800; letter-spacing: -0.03em; user-select: none; transform: translateY(-9rem); }
             body[data-theme="dark"] .version-badge { color: #ffffff; text-shadow: none; }
             body[data-theme="light"] .version-badge { color: #000000; text-shadow: none; }
-            #controls { position: fixed; top: 0.25rem; right: 0.25rem; display: flex; flex-direction: column; gap: 0.4rem; background: rgba(32, 32, 32, 0.85); padding: 0.5rem 1rem; border-radius: 999px; border: 1px solid rgba(132, 114, 243, 0.3); z-index: 100; }
-            body.hide-ui #controls { display: none !important; }
-            select { width: 8.5rem; max-width: 8.5rem; background: #000000; color: #ffffff; border: 1px solid rgba(132, 114, 243, 0.5); border-radius: 999px; padding: 0.35rem 0.85rem; font-family: inherit; font-size: 0.85rem; font-weight: 600; cursor: pointer; overflow: hidden; white-space: nowrap; }
         </style>
     </head>
     <body data-theme="dark">
@@ -34,32 +31,12 @@
             <canvas id="gpu-canvas"></canvas>
             <div id="overlay-container"></div>
         </div>
-        <div id="controls">
-            <select id="scene-select">
-                <option value="latest-release">Latest Release</option>
-                <option value="rich-rendering">Rich Rendering</option>
-                <option value="scientific-computing">Scientific Computing</option>
-                <option value="data-oriented-runtime">Data-Oriented Runtime</option>
-                <option value="flexible-interoperability">Flexible Interoperability</option>
-                <option value="wave">Wave</option>
-            </select>
-            <select id="theme-select">
-                <option value="darkmode">Dark Mode</option>
-                <option value="lightmode">Light Mode</option>
-            </select>
-        </div>
         <script type="module">
             import { WasmGPU } from "../release/WasmGPU.min.js";
 
             const params = new URLSearchParams(window.location.search);
             const initialScene = params.get("scene") || "latest-release";
             const initialTheme = params.get("theme") === "lightmode" ? "lightmode" : "darkmode";
-            const isCapture = params.has("capture");
-            if (isCapture) document.body.classList.add("hide-ui");
-            const sceneSelect = document.getElementById("scene-select");
-            const themeSelect = document.getElementById("theme-select");
-            sceneSelect.value = initialScene;
-            themeSelect.value = initialTheme;
 
             const C = {
                 brand1: [0 / 255, 90 / 255, 156 / 255, 1.0],
@@ -129,7 +106,7 @@
                 overlayContainer.innerHTML = "";
                 const badge = document.createElement("div");
                 badge.className = "version-badge";
-                badge.textContent = " 0 . 1 0 . 0 ";
+                badge.textContent = " 0 . 1 1 . 0 ";
                 overlayContainer.appendChild(badge);
                 const bgColor = lightmode ? [1.0, 1.0, 1.0] : [0.0, 0.0, 0.0];
                 const scene = wgpu.createScene(bgColor);
@@ -309,7 +286,7 @@
                     basePointSize: 22.0, sizeAttenuation: 1.1,
                     minPointSize: 10.0, maxPointSize: 48.0,
                     softness: 0.34, opacity: 0.90,
-                    colormap: "custom", colormapStops: lightmode ? colormapStopsLight : colormapStopsDark,
+                    colormap: wgpu.color.map.fromStops(lightmode ? colormapStopsLight : colormapStopsDark),
                     scaleTransform: { componentCount: 4, componentIndex: 3, stride: 4, offset: 0, mode: "linear", domainMin: 0, domainMax: 1 }
                 });
                 scene.add(nebulaCore);
@@ -319,7 +296,7 @@
                     basePointSize: 70.0, sizeAttenuation: 1.15,
                     minPointSize: 22.0, maxPointSize: 124.0,
                     softness: 0.94, opacity: 0.26,
-                    colormap: "custom", colormapStops: lightmode ? colormapStopsLight : colormapStopsDark,
+                    colormap: wgpu.color.map.fromStops(lightmode ? colormapStopsLight : colormapStopsDark),
                     scaleTransform: { componentCount: 4, componentIndex: 3, stride: 4, offset: 0, mode: "linear", domainMin: 0, domainMax: 1 }
                 });
                 scene.add(nebulaHalo);
@@ -656,6 +633,7 @@
                 "flexible-interoperability": flexibleInteroperability,
                 "wave": pointcloudWaveBackground
             };
+            const sceneOrder = Object.keys(scenes);
             const renderCurrent = () => {
                 if (!wgpu) return;
                 const lightmode = currentTheme === "lightmode";
@@ -670,11 +648,18 @@
                 window.__WASMGPU_CAMERA__ = activeCamera;
                 window.__WASMGPU_SCENE_READY__ = true;
             };
+            const toggleTheme = () => { currentTheme = currentTheme === "lightmode" ? "darkmode" : "lightmode"; renderCurrent(); };
+            const cycleScene = () => { currentScene = sceneOrder[(sceneOrder.indexOf(currentScene) + 1) % sceneOrder.length]; renderCurrent(); };
+            const onKeyDown = (e) => {
+                if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
+                const key = e.key.toLowerCase();
+                if (key === "m") { e.preventDefault(); toggleTheme(); }
+                else if (key === "n") { e.preventDefault(); cycleScene(); }
+            };
             const init = async () => {
                 await initEngine();
                 renderCurrent();
-                sceneSelect.addEventListener("change", (e) => { currentScene = e.target.value; renderCurrent(); });
-                themeSelect.addEventListener("change", (e) => { currentTheme = e.target.value; renderCurrent(); });
+                window.addEventListener("keydown", onKeyDown);
             };
 
             init();

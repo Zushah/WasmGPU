@@ -15,20 +15,15 @@ This property does not take parameters.
 ## Returns
 `boolean` - Whether automatic RAF-driven updates are enabled.
 
-## Type Details
-```ts
-// Read-only boolean property.
-```
-
 ## Example
 ```js
 const canvas = document.querySelector("canvas");
 const wgpu = await WasmGPU.create(canvas);
 
-const overlay = wgpu.createOverlay.system({ autoUpdate: false });
+const camera = wgpu.createCamera.perspective();
+const overlay = wgpu.createOverlay.system({ camera, autoUpdate: false });
 overlay.addLayer(wgpu.createOverlay.axisTriad());
-overlay.update({ force: true });
-console.log(overlay.autoUpdate);
+console.log(overlay.update({ force: true })); // true
 ```
 
 ## See Also

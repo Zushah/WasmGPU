@@ -2,7 +2,7 @@
 
 ## Summary
 
-`createLatticeSpace#cellScale` controls each rendered cell's size as a fraction of the axis spacing.
+createLatticeSpace#cellScale sets cell size as a fraction of the center-to-center spacing on each axis. Use values below one to expose gaps while leaving cell centers and their indices in place.
 
 ## Syntax
 
@@ -13,7 +13,7 @@ latticeSpace.cellScale = 0.9;
 
 ## Notes
 
-Assign a scalar or three components. Each normalized component must be greater than zero and no greater than one; values below one expose gaps.
+The default is one. Assign a scalar to set all three components, or supply an axis-specific tuple. Each component must be finite and in `(0, 1]`. The getter returns a copy of the normalized tuple. The third component has no effect on the size of a 2D quad.
 
 ## See Also
 

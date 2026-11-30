@@ -174,7 +174,7 @@ const ensureWabtWasm2Wat = async () => {
     const existing = findWasm2WatBin(wabtRoot);
     if (existing) return existing;
     mkdirSync(wabtRoot, { recursive: true });
-    const baseUrl = `https://www.github.com/WebAssembly/wabt/releases/download/${WABT_VERSION}`;
+    const baseUrl = `https://github.com/WebAssembly/wabt/releases/download/${WABT_VERSION}`;
     const candidates = wabtAssetCandidates();
     if (candidates.length === 0) throw new Error(`No WABT asset candidates for platform ${process.platform}/${process.arch}`);
     let picked = null;
@@ -248,7 +248,7 @@ const ensureBinaryenWasmOpt = async () => {
     const existing = findWasmOptBin(binaryenRoot);
     if (existing) return existing;
     mkdirSync(binaryenRoot, { recursive: true });
-    const baseUrl = `https://www.github.com/WebAssembly/binaryen/releases/download/${BINARYEN_VERSION}`;
+    const baseUrl = `https://github.com/WebAssembly/binaryen/releases/download/${BINARYEN_VERSION}`;
     const candidates = binaryenAssetCandidates();
     if (candidates.length === 0) throw new Error(`No Binaryen asset candidates for platform ${process.platform}/${process.arch}`);
     let picked = null;

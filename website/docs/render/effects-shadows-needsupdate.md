@@ -1,7 +1,8 @@
 # effects.shadows.needsUpdate
 
 ## Summary
-effects.shadows.needsUpdate reports whether an enabled directional light's shadow map is marked dirty.
+
+effects.shadows.needsUpdate reports whether a directional light has a pending shadow-map refresh. Use it with manual updates to tell whether a request is still pending after a frame.
 
 ## Syntax
 ```ts
@@ -21,6 +22,9 @@ Unknown or disabled lights return `false`. New and reconfigured lights start dir
 
 ## Example
 ```js
+const canvas = document.querySelector("canvas");
+const wgpu = await WasmGPU.create(canvas);
+const sun = wgpu.createLight.directional();
 const shadows = wgpu.effects.shadows;
 shadows.enable(sun, { updateMode: "manual" });
 console.log(shadows.needsUpdate(sun)); // true

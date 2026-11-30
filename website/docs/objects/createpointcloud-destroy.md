@@ -3,6 +3,8 @@
 ## Summary
 `createPointCloud#destroy` releases its transform, uniform buffer, retained records, Wasm-source references, and point/color buffers it owns. Caller-supplied buffers are destroyed only when ownership was transferred with descriptor `ownBuffers: true` or setter option `ownBuffer: true`; borrowed buffers are detached.
 
+To destroy an attached object individually, call [scene.remove(object)](../world/createscene-remove.md) first. [Destroying the scene](../world/createscene-destroy.md) destroys the objects it still contains.
+
 ## Syntax
 ```ts
 PointCloud.destroy(): void

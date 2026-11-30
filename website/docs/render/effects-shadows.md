@@ -22,6 +22,9 @@ Enabling a light stores configuration but does not add it to a scene. A configur
 
 ## Example
 ```js
+const canvas = document.querySelector("canvas");
+const wgpu = await WasmGPU.create(canvas);
+const scene = wgpu.createScene();
 const sun = wgpu.createLight.directional({ direction: [-1, -2, -1] });
 scene.addLight(sun);
 wgpu.effects.shadows.enable(sun);

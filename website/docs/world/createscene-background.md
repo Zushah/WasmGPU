@@ -29,7 +29,9 @@ const canvas = document.querySelector("canvas");
 const wgpu = await WasmGPU.create(canvas);
 
 const scene = wgpu.createScene();
-scene.background = [0.02, 0.04, 0.08];
+/** @type {[number, number, number]} */
+const background = [0.02, 0.04, 0.08];
+scene.background = background;
 console.log(scene.background);
 ```
 

@@ -18,6 +18,7 @@ const material = wgpu.material.standard({ color: [0.8, 0.8, 0.8] });
 - [material#destroy](./material-destroy.md) documents common material lifetime behavior.
 
 ## See Also
+- [material#retain](./material-retain.md)
 - [WasmGPU.createMesh](./wasmgpu-createmesh.md)
 - [WasmGPU.texture](./wasmgpu-texture.md)
-- [WasmGPU.colormap](./wasmgpu-colormap.md)
+- [WasmGPU.color](./wasmgpu-color.md)

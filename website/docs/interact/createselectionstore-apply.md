@@ -14,7 +14,7 @@ selection.apply(mode, hit);
 | Name | Type | Required | Description |
 | --- | --- | --- | --- |
 | `mode` | `SelectionMode` | Yes | Operation to run: replace, additive, toggle, or subtractive selection. |
-| `hit` | `PickHit \| PickHit[] \| null \| undefined` | Yes | Hit payload to apply under the requested mode. |
+| `hit` | <code>PickHit &#124; PickHit[] &#124; null &#124; undefined</code> | Yes | Hit payload to apply under the requested mode. |
 
 ## Returns
 `this` - Returns the same store instance.

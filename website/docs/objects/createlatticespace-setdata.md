@@ -2,7 +2,7 @@
 
 ## Summary
 
-This page documents the three methods that supply packed cell values from CPU or WebAssembly memory. `setData()` copies a JavaScript array, `setWasmData()` borrows a WebAssembly view and refreshes it immediately, and `refreshWasmData()` re-reads the attached view after producer changes.
+`setData()` copies a JavaScript array, `setWasmData()` borrows a WebAssembly view and refreshes it immediately, and `refreshWasmData()` re-reads the attached view after producer changes.
 
 ## Syntax
 

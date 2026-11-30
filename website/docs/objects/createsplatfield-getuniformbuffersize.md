@@ -2,7 +2,7 @@
 
 ## Summary
 
-`createSplatField#getUniformBufferSize()` returns the byte size required for this object's renderer uniform block.
+createSplatField#getUniformBufferSize gives the allocation size of the field's packed uniform data. Use it when provisioning storage for a custom render pass.
 
 ## Syntax
 
@@ -12,7 +12,7 @@ SplatField.getUniformBufferSize(): number
 
 ## Returns
 
-`number` - `16` bytes.
+`number` - `16` bytes, matching the byte length of [getUniformData](./createsplatfield-getuniformdata.md). The four `f32` fields cover opacity and color-source interpretation.
 
 ## See Also
 

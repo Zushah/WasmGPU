@@ -2,13 +2,13 @@
 
 ## Summary
 
-`createLatticeSpace#getScaleSourceDescriptor()` describes the current GPU cell-data buffer for scale-statistics computation.
-It returns `null` when no data buffer exists, the lattice is empty, or solid-color mode makes scalar statistics unnecessary.
+createLatticeSpace#getScaleSourceDescriptor describes GPU storage and scalar extraction for statistics across the full grid. Call [upload](./createlatticespace-upload.md) first if cell data is pending on the CPU or in WebAssembly. The descriptor uses the current data revision unless you provide an override.
 
 ## Syntax
 
 ```ts
 LatticeSpace.getScaleSourceDescriptor(revision?: number): ScaleSourceDescriptor | null
+const source = lattice.getScaleSourceDescriptor();
 ```
 
 ## Returns
@@ -19,3 +19,4 @@ LatticeSpace.getScaleSourceDescriptor(revision?: number): ScaleSourceDescriptor 
 
 - [createLatticeSpace#applyScaleStats](./createlatticespace-applyscalestats.md)
 - [createLatticeSpace#setData](./createlatticespace-setdata.md)
+- [createLatticeSpace#markDataDirty](./createlatticespace-markdatadirty.md)

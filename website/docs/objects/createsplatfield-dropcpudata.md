@@ -12,7 +12,7 @@ SplatField.dropCPUData(): void
 
 ## Notes
 
-Record inspection, attribute-rich picking, and later CPU bounds recomputation become unavailable until data is retained again.
+Upload pending CPU data first if rendering still needs it. After dropping the arrays, the CPU record getters return `null`. Previously computed bounds remain available.
 
 ## See Also
 

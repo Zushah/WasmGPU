@@ -6,6 +6,8 @@ Offsets and counts are expressed in elements rather than bytes.
 This is convenient for counters, indices, histograms, and prefix-scan outputs.
 Use it when your compute output is naturally unsigned integer data.
 
+The staging copy is submitted at invocation. Submit pending source writes before reading. The source range is relative to the wrapper when using `StorageBuffer`. See `read` for alignment and usage requirements.
+
 ## Syntax
 ```ts
 WasmGPU.compute.readback.readU32(src: ReadbackSource, elemOffset?: number, elemCount?: number, opts?: { label?: string }): Promise<Uint32Array>

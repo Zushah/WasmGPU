@@ -2,7 +2,7 @@
 
 ## Summary
 
-`createLatticeSpace#cellCount` is the immutable product of all dimensions.
+createLatticeSpace#cellCount is the total number of cells in the allocated grid, computed by multiplying the dimensions at construction. Use it to size a full data array or mask even when drawing a smaller index range.
 
 ## Syntax
 
@@ -12,7 +12,7 @@ readonly LatticeSpace.cellCount: number
 
 ## Notes
 
-The count is validated as a positive safe integer that fits an unsigned 32-bit index.
+The count is validated as a positive safe integer that fits an unsigned 32-bit index. Cell data needs `cellCount * componentCount` floats and a mask needs `cellCount` unsigned integers.
 
 ## See Also
 

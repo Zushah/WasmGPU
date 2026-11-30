@@ -75,6 +75,7 @@ wgpu.run((dt) => {
 ```
 
 ## See Also
+- [createAnnotation.toolkit#store](./createannotation-toolkit-store.md)
 - [createAnnotation.toolkit#attach](./createannotation-toolkit-attach.md)
 - [createAnnotation.toolkit#setMode](./createannotation-toolkit-setmode.md)
 - [createAnnotation.toolkit#pickAtAndCommit](./createannotation-toolkit-pickatandcommit.md)

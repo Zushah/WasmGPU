@@ -3,8 +3,9 @@
 ## Summary
 compute.readback.read copies a byte range from a readable GPU source into CPU memory.
 Supported sources are a raw `GPUBuffer` or WasmGPU `StorageBuffer`.
-This method uses staging buffers from the ring, allowing repeated async reads without creating a staging buffer each call.
-Offsets must be 4-byte aligned and range checks are validated.
+For a non-empty read, the ring submits a staging copy at invocation, even when all slots are busy. Submit commands that write the source before calling `read`. Later queue writes cannot change the snapshot.
+
+The source needs `COPY_SRC` usage. Offsets are four-byte aligned and relative to the logical start of a wrapped buffer. Both the requested range and the four-byte-rounded copy must fit. An allocated wrapper can use its physical padding for the rounded copy.
 
 ## Syntax
 ```ts
@@ -40,6 +41,7 @@ console.log(bytes.byteLength);
 ```
 
 ## See Also
+- [compute.readback.snapshot](./compute-readback-snapshot.md)
 - [compute.readback.readAs](./compute-readback-readas.md)
 - [compute.readback.readF32](./compute-readback-readf32.md)
 - [compute.readback.readU32](./compute-readback-readu32.md)

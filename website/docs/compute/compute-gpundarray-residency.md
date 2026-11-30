@@ -2,7 +2,7 @@
 
 ## Summary
 compute.GPUndarray#residency reports where GPUndarray data is stored.
-For GPUndarray this always returns `"gpu-storagebuffer"`.
+For GPUndarray this always returns `"gpu"`.
 Use this in generic ndarray utilities that accept either CPU or GPU arrays.
 This value is read-only.
 
@@ -16,20 +16,21 @@ const where = g.residency;
 This API does not take parameters.
 
 ## Returns
-`NdarrayResidency` - Always `"gpu-storagebuffer"` for GPUndarray.
+`NdarrayResidency` - Always `"gpu"` for GPUndarray.
 
 ## Example
 ```js
 const canvas = document.querySelector("canvas");
 const wgpu = await WasmGPU.create(canvas);
 
-const g = wgpu.compute.GPUndarray.empty(wgpu.gpu, "f32", { shape: [16] }, { copySrc: true });
+const g = wgpu.compute.ndarray.empty("f32", { shape: [16] }, { residency: "gpu" });
 console.log(g.residency);
+g.destroy();
 ```
 
 ## See Also
 - [compute.ndarray#residency](./compute-ndarray-residency.md)
 - [compute.CPUndarray#residency](./compute-cpundarray-residency.md)
-- [compute.GPUndarray#readbackToCPU](./compute-gpundarray-readbacktocpu.md)
-- [compute.CPUndarray#uploadToGPU](./compute-cpundarray-uploadtogpu.md)
-- [compute.GPUndarray.empty](./compute-gpundarray-empty.md)
+- [compute.ndarray.toCPU](./compute-ndarray-tocpu.md)
+- [compute.ndarray.toGPU](./compute-ndarray-togpu.md)
+- [GPUndarray.empty](./gpundarray-empty.md)

@@ -2,7 +2,7 @@
 
 ## Summary
 
-`createSplatField#visible` controls whether the field participates in rendering and visible-only scene queries.
+createSplatField#visible controls drawing and participation in visible-only scene queries. It defaults to `true`. Toggle it to hide a field without removing it from the scene or discarding its data.
 
 ## Syntax
 

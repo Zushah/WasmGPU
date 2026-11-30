@@ -38,14 +38,6 @@ unsubscribe();
 
 ## See Also
 - [createPointCloud#applyScaleStats](./createpointcloud-applyscalestats.md)
-- [createPointCloud#basePointSize](./createpointcloud-basepointsize.md)
 - [createPointCloud#colormap](./createpointcloud-colormap.md)
-- [createPointCloud#colormapStops](./createpointcloud-colormapstops.md)
-- [createPointCloud#computeBoundsFromCPUData](./createpointcloud-computeboundsfromcpudata.md)
-- [createPointCloud#destroy](./createpointcloud-destroy.md)
-- [createPointCloud#dirtyUniforms](./createpointcloud-dirtyuniforms.md)
-- [createPointCloud#dropCPUData](./createpointcloud-dropcpudata.md)
-- [createPointCloud#getBounds](./createpointcloud-getbounds.md)
-- [createPointCloud#getColormapForBinding](./createpointcloud-getcolormapforbinding.md)
-- [createPointCloud#getColormapKey](./createpointcloud-getcolormapkey.md)
-- [createPointCloud#getLocalBounds](./createpointcloud-getlocalbounds.md)
+- [createPointCloud#colorMode](./createpointcloud-colormode.md)
+- [createPointCloud#setScaleTransform](./createpointcloud-setscaletransform.md)

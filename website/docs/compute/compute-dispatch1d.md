@@ -6,6 +6,8 @@ Use this helper for array-style kernels where each invocation maps to one logica
 It uses the same dispatch options and submission behavior as `dispatch`.
 Options control queue submission and optional device-limit validation.
 
+The instance helper always checks the calculated counts against the device's per-axis limit. Use `dispatchFolded` for an oversized grid if the shader decodes folded workgroup IDs.
+
 ## Syntax
 ```ts
 WasmGPU.compute.dispatch1D(pipeline: GPUComputePipeline | ComputePipeline, bindGroups: ReadonlyArray<GPUBindGroup | null | undefined>, invocations: number, workgroupSizeX: number, label?: string, opts?: ComputeDispatchOptions): GPUCommandBuffer
@@ -15,12 +17,12 @@ const commandBuffer = wgpu.compute.dispatch1D(pipeline, bindGroups, invocations,
 ## Parameters
 | Name | Type | Required | Description |
 | --- | --- | --- | --- |
-| `pipeline` | `GPUComputePipeline \| ComputePipeline` | Yes | Compute pipeline used for dispatch. |
-| `bindGroups` | `ReadonlyArray<GPUBindGroup \| null \| undefined>` | Yes | Bind groups in pipeline layout order; nullish entries are skipped. |
+| `pipeline` | <code>GPUComputePipeline &#124; ComputePipeline</code> | Yes | Compute pipeline used for dispatch. |
+| `bindGroups` | <code>ReadonlyArray&lt;GPUBindGroup &#124; null &#124; undefined&gt;</code> | Yes | Bind groups in pipeline layout order; nullish entries are skipped. |
 | `invocations` | `number` | Yes | Total logical invocation count in 1D. |
 | `workgroupSizeX` | `number` | Yes | X dimension in WGSL `@workgroup_size`. |
 | `label` | `string` | No | Optional debug label. |
-| `opts` | `ComputeDispatchOptions` | No | Dispatch behavior flags (`submit`, `validateLimits`). |
+| `opts` | `ComputeDispatchOptions` | No | `submit` defaults to `true`. `validateLimits` defaults to `false` and controls the additional dispatch-time check. |
 
 ## Returns
 `GPUCommandBuffer` - Encoded command buffer for the dispatch.

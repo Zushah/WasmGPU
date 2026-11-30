@@ -47,8 +47,10 @@ type WasmModuleOptions = {
 
 ## Example
 ```js
-const instantiated = await WebAssembly.instantiateStreaming(fetch("/example.wasm"));
-const moduleRef = WasmGPU.webassembly.fromInstance(instantiated.instance ?? instantiated, {
+const memory = new WebAssembly.Memory({ initial: 1 });
+new Uint32Array(memory.buffer, 16, 2).set([2, 4]);
+const instance = { exports: { memory, values_ptr: () => 16, values_len: () => 2 } };
+const moduleRef = WasmGPU.webassembly.fromInstance(instance, {
     memory: "memory",
     name: "example"
 });
@@ -60,8 +62,10 @@ const values = moduleRef.view({
     name: "values"
 });
 
-console.log(values.array()[0]);
+console.log(values.array()[0]); // 2
 ```
+
+Typed views use `RealDType` values. View complex memory as interleaved `f32` or `f64` components, or as raw bytes.
 
 ## See Also
 - [WasmGPU.webassembly](./wasmgpu-webassembly.md)

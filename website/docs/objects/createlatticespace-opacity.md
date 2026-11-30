@@ -2,7 +2,7 @@
 
 ## Summary
 
-`createLatticeSpace#opacity` is the finite global cell-opacity multiplier.
+createLatticeSpace#opacity scales the alpha of rendered cells in any color mode. The default is `1`. Use it with transparent blending to fade an entire grid without editing its source data or colormap.
 
 ## Syntax
 
@@ -12,7 +12,7 @@ LatticeSpace.opacity: number
 
 ## Notes
 
-The property retains the assigned finite value. `getUniformData()` clamps it to `[0, 1]` for rendering.
+Assignment requires a finite number. The renderer clamps the multiplier to `[0, 1]` when building the uniform data, while the getter returns the assigned value.
 
 ## See Also
 

@@ -56,6 +56,8 @@ const values = moduleRef.view({
 console.log(values.array()[1]);
 ```
 
+Typed views use `RealDType` values. View complex memory as interleaved `f32` or `f64` components, or as raw bytes.
+
 ## See Also
 - [WasmGPU.webassembly](./wasmgpu-webassembly.md)
 - [webassembly.fromInstance](./webassembly-frominstance.md)

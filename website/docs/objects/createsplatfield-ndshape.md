@@ -13,7 +13,7 @@ splatField.ndShape = [depth, height, width];
 
 ## Notes
 
-The getter returns a copy. Assign `null` to disable multidimensional index decoding. Each dimension must be a positive signed 32-bit integer. When the shape describes the complete field, its product must equal `splatCount`.
+The getter and setter copy the shape. Assign `null` or `[]` to clear it. The shape can describe the source grid independently of the active `splatCount`. Pick indices decode in row-major order, with the last dimension changing fastest.
 
 ## See Also
 

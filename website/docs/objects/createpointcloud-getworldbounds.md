@@ -66,7 +66,6 @@ console.log(result);
 - [createPointCloud#applyScaleStats](./createpointcloud-applyscalestats.md)
 - [createPointCloud#basePointSize](./createpointcloud-basepointsize.md)
 - [createPointCloud#colormap](./createpointcloud-colormap.md)
-- [createPointCloud#colormapStops](./createpointcloud-colormapstops.md)
 - [createPointCloud#computeBoundsFromCPUData](./createpointcloud-computeboundsfromcpudata.md)
 - [createPointCloud#destroy](./createpointcloud-destroy.md)
 - [createPointCloud#dirtyUniforms](./createpointcloud-dirtyuniforms.md)

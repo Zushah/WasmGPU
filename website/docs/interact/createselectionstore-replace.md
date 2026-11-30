@@ -13,7 +13,7 @@ selection.replace(hit);
 ## Parameters
 | Name | Type | Required | Description |
 | --- | --- | --- | --- |
-| `hit` | `PickHit \| PickHit[] \| null \| undefined` | Yes | New selection payload; passing `null` or `undefined` clears selection. |
+| `hit` | <code>PickHit &#124; PickHit[] &#124; null &#124; undefined</code> | Yes | New selection payload; passing `null` or `undefined` clears selection. |
 
 ## Returns
 `this` - Returns the same store.

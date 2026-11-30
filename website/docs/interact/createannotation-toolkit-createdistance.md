@@ -15,7 +15,7 @@ const record = toolkit.createDistance(start, end, opts);
 | --- | --- | --- | --- |
 | `start` | `AnnotationAnchor` | Yes | First distance endpoint. |
 | `end` | `AnnotationAnchor` | Yes | Second distance endpoint. |
-| `opts` | `{ label?: string \| null; color?: [number, number, number, number]; visible?: boolean }` | No | Optional label/color/visibility overrides. |
+| `opts` | <code>{ label?: string &#124; null; color?: [number, number, number, number]; visible?: boolean }</code> | No | Optional label/color/visibility overrides. |
 
 ## Returns
 `AnnotationRecord` - Newly created distance annotation record.
@@ -33,7 +33,7 @@ const distance = toolkit.createDistance(
     { position: [0, 3, 4], pick: null },
     { label: "Span", color: [0.2, 0.8, 1.0, 1], visible: true }
 );
-console.log(distance.kind, distance.distanceWorld);
+if (distance.kind === "distance") console.log(distance.distanceWorld);
 ```
 
 ## See Also

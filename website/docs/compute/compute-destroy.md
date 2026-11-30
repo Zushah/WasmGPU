@@ -2,7 +2,7 @@
 
 ## Summary
 compute.destroy releases compute-side helpers owned by the engine compute subsystem.
-It destroys compute-service-owned RGBA8 blit, default readback, and built-in-kernel resources.
+It tears down the ndarray namespace, blit helpers, default readback ring, built-in kernels and compute scratch resources.
 Call this as part of full engine teardown; `WasmGPU.destroy()` already calls it for you.
 It does not destroy storage buffers, uniform buffers, pipelines, GPU ndarrays, or additional readback rings returned by compute factories; those resources remain caller-owned. Compute APIs must not be reused after destruction.
 

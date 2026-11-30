@@ -1,7 +1,8 @@
 # material.standard#emissiveIntensity
 
 ## Summary
-material.standard#emissiveIntensity gets or sets the finite, nonnegative multiplier applied to the emissive factor and texture. Assignment marks uniforms dirty and the default is `0`.
+
+material.standard#emissiveIntensity multiplies the material's emissive contribution. It defaults to `0`. Set a positive value and a nonzero emissive factor to show emission independently of scene lighting. An emissive texture can modulate that contribution across the surface.
 
 ## Syntax
 ```ts
@@ -11,7 +12,7 @@ const value = material.emissiveIntensity;
 ```
 
 ## Returns
-`number` - Current emissive multiplier.
+`number` - The stored emissive multiplier. Assigning it marks uniforms dirty.
 
 ## See Also
 - [material.standard#emissive](./material-standard-emissive.md)

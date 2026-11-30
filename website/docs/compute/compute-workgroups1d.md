@@ -6,6 +6,8 @@ This helper applies ceiling division so all requested invocations are covered.
 If `invocations` is `0`, it returns `[0, 1, 1]` to represent an empty dispatch.
 Use this for explicit command construction before `dispatch` or `encodeDispatch`.
 
+The instance method rejects counts above `device.limits.maxComputeWorkgroupsPerDimension`. The standalone `workgroups1D` package export performs the same arithmetic without a device-limit check. For a shader that decodes a flattened grid, use `workgroupsFolded` when the ordinary grid would exceed the limit.
+
 ## Syntax
 ```ts
 WasmGPU.compute.workgroups1D(invocations: number, workgroupSizeX: number): WorkgroupCounts

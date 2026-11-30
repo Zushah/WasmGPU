@@ -15,7 +15,7 @@ const record = toolkit.ingestSelectionHit(hit);
 ## Parameters
 | Name | Type | Required | Description |
 | --- | --- | --- | --- |
-| `hit` | `PickHit \| null` | Yes | Selection hit to commit; `null` clears or updates state depending on mode. |
+| `hit` | <code>PickHit &#124; null</code> | Yes | Selection hit to commit; `null` clears or updates state depending on mode. |
 
 ## Returns
 `AnnotationRecord | null` - Created record when mode staging completes; otherwise `null`.

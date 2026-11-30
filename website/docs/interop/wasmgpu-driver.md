@@ -97,7 +97,7 @@ type WasmSlice<T extends ArrayBufferView> = {
 - `free()` is only valid for heap-owned slices. It returns the allocation to the Wasm heap, is idempotent, and makes `buffer()`, `view()`, `write()`, and `handle()` reject later access. Frame and arena slices are invalidated by reset-driven lifetime changes instead.
 
 ## Notes
-- `WasmGPU.create()` initializes the built-in WebAssembly driver automatically. If you use the module-level `driver` export before creating a `WasmGPU` instance, initialize WebAssembly first.
+- `WasmGPU.create()` initializes the built-in WebAssembly driver automatically. If you use the module-level `driver` export before creating a `WasmGPU` instance, call `initWebAssembly()` first.
 - `driver.view()` and `driver.bytes()` always operate on WasmGPU's internal Rust/WebAssembly memory. Use [WasmGPU.webassembly](./wasmgpu-webassembly.md) for foreign `WebAssembly.Memory` objects.
 - `driver.bytes()` follows WasmGPU memory growth automatically. A typed array returned by `driver.view()` or `driver.viewOn()` does not; reacquire it after growth. Calling `WasmSlice.view()` again returns a view over the current buffer.
 - `driver.frame.alloc*()` slices track the frame-arena epoch. After `frameArena.reset()`, the next `WasmGPU.run()` tick, or a standalone `WasmGPU.render()` call that resets the frame arena, old frame slices fail `isAlive()` and `assertAlive()`.
@@ -118,6 +118,9 @@ weights.free();
 ```
 
 ## See Also
+- [driver.view and viewOn](./driver-view.md)
+- [initWebAssembly](./initwebassembly.md)
+- [ndarrayf.copy, pad, affine, resize and reduce](./ndarrayf-copy.md)
 - [WasmGPU.frameArena](./wasmgpu-framearena.md)
 - [WasmGPU.createHeapArena](./wasmgpu-createheaparena.md)
 - [WasmGPU.webassembly](./wasmgpu-webassembly.md)

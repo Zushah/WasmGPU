@@ -13,7 +13,7 @@ const readout = toolkit.ingestHoverHit(hit);
 ## Parameters
 | Name | Type | Required | Description |
 | --- | --- | --- | --- |
-| `hit` | `PickResult \| null` | Yes | Pick hit to map into hover readout; `null` clears hover state. |
+| `hit` | <code>PickResult &#124; null</code> | Yes | Pick hit to map into hover readout; `null` clears hover state. |
 
 ## Returns
 `AnnotationProbeReadout` - Updated hover readout.

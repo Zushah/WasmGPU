@@ -14,7 +14,7 @@ selection.add(hit);
 ## Parameters
 | Name | Type | Required | Description |
 | --- | --- | --- | --- |
-| `hit` | `PickHit \| PickHit[] \| null \| undefined` | Yes | One hit or array of hits to add; `null`/`undefined` is ignored. |
+| `hit` | <code>PickHit &#124; PickHit[] &#124; null &#124; undefined</code> | Yes | One hit or array of hits to add; `null`/`undefined` is ignored. |
 
 ## Returns
 `this` - Returns the same store for fluent chaining.

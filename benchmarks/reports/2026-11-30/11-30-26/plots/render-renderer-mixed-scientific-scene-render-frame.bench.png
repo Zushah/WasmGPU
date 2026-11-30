@@ -1,0 +1,9 @@
+WasmGPU history stub
+
+This file's contents were removed from the Git history of main to reduce the repository's size.
+Benchmark plots are no longer tracked. Regenerate them from this run's JSON logs with:
+python benchmarks/analysis/report.py <run-directory> --plots-only
+
+path: benchmarks/reports/2026-11-30/11-30-26/plots/render-renderer-mixed-scientific-scene-render-frame.bench.png
+original-blob: 74d43bb67bf624b42c5c85b70cb67c70fc5cbf01
+original-size: 42771 bytes

@@ -17,7 +17,7 @@ nodeLink.setEdgeScaleTransform({ mode: "log", domainMin: 0.01, domainMax: 10 });
 ## Parameters
 | Name | Type | Required | Description |
 | --- | --- | --- | --- |
-| `t` | `ScaleTransformDescriptor \| ScaleTransform` | Yes | Replacement scale transform for the node or edge scalar path. |
+| `t` | <code>ScaleTransformDescriptor &#124; ScaleTransform</code> | Yes | Replacement scale transform for the node or edge scalar path. |
 
 ## Returns
 `void` - No return value. The call updates runtime scale state on the nodelink.
@@ -26,5 +26,5 @@ nodeLink.setEdgeScaleTransform({ mode: "log", domainMin: 0.01, domainMax: 10 });
 - [WasmGPU.createNodeLink](./wasmgpu-createnodelink.md)
 - [createNodeLink#scaleTransform](./createnodelink-scaletransform.md)
 - [createNodeLink#applyScaleStats](./createnodelink-applyscalestats.md)
-- [createNodeLink#getScaleSourceDescriptor](./createnodelink-getscalesourcedescriptor.md)
+- [createNodeLink#getNodeScaleSourceDescriptor](./createnodelink-getnodescalesourcedescriptor.md)
 - [createNodeLink#onVisualChange](./createnodelink-onvisualchange.md)

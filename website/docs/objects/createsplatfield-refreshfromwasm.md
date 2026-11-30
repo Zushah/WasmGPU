@@ -12,9 +12,15 @@ SplatField.refreshFromWasm(options?: SplatFieldWasmRefreshOptions): void
 
 ## Notes
 
-Refresh validates active ranges and marks their GPU data for transfer; `upload()` performs the copy. Options can change active count, copied CPU retention, non-explicit bounds recomputation, or SH degree. Direct color and spherical harmonics remain mutually exclusive.
+Pass `splatCount` to select an active prefix. If omitted, the first attached view in center/opacity, rotation, scale, and color-channel order determines the count from its complete records. All later channels must cover that prefix.
+
+Omit `keepCPUData` to keep the current retention setting, initially `false`. Pass `recomputeBounds: true` to recompute bounds from borrowed centers and scales during a core-channel refresh. Explicit bounds are preserved. Pass `shDegree` when the spherical-harmonic layout changes. [Upload](./createsplatfield-upload.md) transfers the refreshed records to the GPU.
+
+For writes to attached GPU buffers, call `markDataDirty()` instead.
 
 ## See Also
+
+- [createSplatField#markDataDirty](./createsplatfield-markdatadirty.md)
 
 - [createSplatField#setWasmPackedData](./createsplatfield-setwasmpackeddata.md)
 - [createSplatField#upload](./createsplatfield-upload.md)

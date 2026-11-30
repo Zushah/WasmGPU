@@ -2,13 +2,17 @@
 
 ## Summary
 
-`createLatticeSpace#occluderRevision` changes when state affecting opaque coverage changes, allowing previous-frame occlusion data to be invalidated safely.
+createLatticeSpace#occluderRevision is an opaque number used by the renderer to detect changes that can affect cached opaque coverage. Data and mask revisions, draw range and cell placement contribute to it.
 
 ## Syntax
 
 ```ts
 readonly LatticeSpace.occluderRevision: number
 ```
+
+## Notes
+
+Use the source setters or the dirty-marking methods to report changes. Treat the revision as a runtime comparison token.
 
 ## See Also
 

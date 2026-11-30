@@ -2,7 +2,7 @@
 
 ## Summary
 
-`createLatticeSpace#visible` controls rendering and visible-only scene queries.
+createLatticeSpace#visible controls whether an attached lattice participates in drawing and visible-only scene queries. It defaults to `true`. Toggle it to hide the lattice while preserving its membership, data and transform.
 
 ## Syntax
 

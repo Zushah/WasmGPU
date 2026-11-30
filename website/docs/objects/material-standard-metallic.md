@@ -1,7 +1,8 @@
 # material.standard#metallic
 
 ## Summary
-material.standard#metallic gets or sets the metallic factor. Assignment clamps the value to `[0, 1]` and marks uniforms dirty; the default is `0`.
+
+material.standard#metallic controls how strongly the standard material responds as a metal. The default is `0` for a dielectric surface. Assign `1` for a fully metallic surface or use intermediate values with a metallic–roughness texture.
 
 ## Syntax
 ```ts
@@ -11,7 +12,7 @@ const value = material.metallic;
 ```
 
 ## Returns
-`number` - Current clamped metallic factor.
+`number` - The stored metallic factor. The constructor stores its descriptor value directly. Assigning the property clamps it to `[0, 1]` and marks uniforms dirty.
 
 ## See Also
 - [material.standard#getUniformData](./material-standard-getuniformdata.md)

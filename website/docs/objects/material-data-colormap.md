@@ -17,9 +17,12 @@ const value = material.colormap;
 ### BuiltinColormapName
 
 ```ts
-type BuiltinColormapName = "grayscale" | "turbo" | "viridis" | "magma" | "plasma" | "inferno";
+type BuiltinColormapName =
+    | "grayscale" | "turbo" | "viridis" | "magma" | "plasma" | "inferno"
+    | "cividis" | "coolwarm" | "twilight" | "hsv";
 ```
 
 ## See Also
+- [color.map.fromStops](./color-map-fromstops.md)
 - [material.data#getColormapForBinding](./material-data-getcolormapforbinding.md)
 - [material.data#onVisualChange](./material-data-onvisualchange.md)

@@ -9,7 +9,7 @@
 
 ## Diagram
 
-The diagram below reflects the implemented architecture of WasmGPU v0.10.0.
+The diagram below reflects the implemented architecture of WasmGPU v0.11.0.
 
 Solid arrows indicate creation, ownership, stored references, or call direction. Dashed arrows indicate data movement through WebAssembly memory or WebGPU resources.
 
@@ -17,8 +17,8 @@ Solid arrows indicate creation, ownership, stored references, or call direction.
 flowchart LR
     subgraph API["Public API"]
         APP["User Application"]
-        ENG["WasmGPU v0.10.0"]
-        FAC["Factory surface: scene, camera, controls, light, effects, geometry, material, texture, mesh, pointcloud, glyphfield, nodelink, splatfield, latticespace, asset import, animation, overlay, annotation, interop"]
+        ENG["WasmGPU v0.11.0"]
+        FAC["Factory surface: scene, camera, controls, light, effects, geometry, material, color, texture, mesh, pointcloud, glyphfield, nodelink, splatfield, latticespace, asset import, animation, overlay, annotation, interop"]
     end
 
     subgraph WGPU["WebGPU Engine"]
@@ -34,9 +34,9 @@ flowchart LR
         CPIP["Pipeline controller"]
         CDIS["Dispatch workgroup planner"]
         CKER["Kernels library"]
-        CND["N-dimensional array model for CPU & GPU memory"]
+        CND["N-dimensional array model, views, & transformations for CPU & GPU memory"]
         CREAD["Asynchronous readback ring"]
-        CSCR["Scratch buffer pool"]
+        CSCR["Scratch allocator"]
     end
 
     subgraph DATA["Object & Data Model"]
@@ -44,7 +44,7 @@ flowchart LR
         TSTORE["Transform store in SoA memory"]
         MESH["Mesh with geometry, material, texture, morphing, & skinning"]
         PGN["Pointcloud, glyphfield, nodelink, splatfield, & latticespace"]
-        CMAP["Colormapping"]
+        CMAP["Color maps, palettes, & conversions"]
         SKIN["Skinning instance data"]
         ASTORE["Annotation store"]
         ALOAD["Loader for glTF 2.0 asset data"]
@@ -61,7 +61,7 @@ flowchart LR
         WFRAME["Frame arena for transient typed memory"]
         WTRANS["Transform propagation"]
         WMATH["Matrix, vector, & quaternion mathematics"]
-        WND["N-dimensional array indexing & stride-offsetting"]
+        WND["N-dimensional array indexing, stride-offsetting, strided gathering, casting, padding, normalization, resampling, & reduction"]
         WNORM["Mesh normal generation"]
         WGLTF["glTF accessor decoding, sparse patching, & numeric conversion"]
         WANIM["Animation sampling & joint matrix generation"]
@@ -159,7 +159,12 @@ flowchart LR
     CPIP --> CPASS
     CDIS --> CPASS
     CKER --> CPASS
+    CKER --> CSCR
+    CKER --> CND
     CND --> CBUF
+    CND --> CPIP
+    CND --> CPASS
+    CND --> CSCR
     CREAD --> RES
     CSCR --> RES
     CPASS --> DEV
@@ -177,6 +182,7 @@ flowchart LR
     WINT -.-> CBUF
     PYINT --> COMP
     PYINT --> CND
+    PYINT --> CREAD
     WHEAP -.-> RES
     WFRAME -.-> RES
 ```
@@ -187,7 +193,7 @@ Rendering is coordinated by one renderer that owns the WebGPU adapter, device, q
 
 ## Compute
 
-Each WasmGPU instance constructs a compute service around the same WebGPU device and queue used by rendering. That service is divided into resource wrappers for storage and uniform buffers, a pipeline layer for arbitrary WGSL and bind groups, workgroup and dispatch helpers, a built-in kernel library, pooled scratch storage, and reusable asynchronous readback slots. Command encoding remains explicit: individual or batched dispatches receive pipelines, bindings, and one-, two-, or three-dimensional workgroup counts before being submitted to the shared queue. The ndarray layer sits above those resources and preserves shape, stride, offset, numeric type, and residency metadata across WebAssembly-backed CPU arrays and owned or borrowed GPU buffers. Upload and readback operations bridge the two residences without pretending that GPU storage is WebAssembly memory, while the kernel and scaling layers reuse scratch buffers and readback infrastructure for multi-stage algorithms. An optional blitter forms a separate path from RGBA storage buffers to browser canvases.
+The compute service shares the renderer's WebGPU device and queue. Use pipelines, bindings and dispatch helpers to run custom WGSL. Storage wrappers can allocate memory or borrow a range of an existing GPU buffer. The ndarray namespace describes shape, dtype and strides over WebAssembly or GPU storage. Views share bytes, while transfers produce owned copies. Ndarray operations can transform layouts or reduce axes on either backend, and GPU kernels consume ndarrays directly. Asynchronous readback captures queued GPU results when called and delivers the bytes after mapping.
 
 ## World
 
@@ -195,7 +201,7 @@ The world architecture uses a scene as the registration container for meshes, fi
 
 ## Objects
 
-Scene objects are data carriers with distinct ownership rules and renderer paths. A mesh references separately reference-counted geometry and material objects, adds a transform, and may attach skin or morph runtime state. Pointclouds, glyphfields, nodelinks, splatfields, and latticespaces each own a transform, bounds, uniforms, bind-group state, and any GPU buffers created from CPU or WebAssembly input. Caller-supplied GPU buffers and external WebAssembly views are borrowed unless ownership is explicitly transferred; refreshing a WebAssembly source copies its active records into an object-owned GPU buffer. CPU records are retained only when requested or required by a source path, which determines whether detailed pick attributes and computed bounds are available. The renderer keeps separate drawing and picking implementations for each family, including private depth-sort resources for transparent splats and three-dimensional lattices. Scaling descriptors, colormaps, masks, procedural geometry choices, and source revisions remain on the objects so cached renderer and scaling work can be invalidated without centralizing all data in the scene.
+Meshes combine reference-counted geometry and materials with their own transforms. Point clouds, glyph fields, node and edge graphs, Gaussian splats and lattices each own their renderer state and any GPU storage they allocate. Borrowed GPU and WebAssembly sources retain their caller-managed lifetimes. Scalar-rendering paths combine a scale transform with a continuous colormap, and categorical workflows can use discrete palettes. Plot factories build curve and surface geometry, including complex-valued plots with retained CPU samples and baked vertex colors. Retained CPU records also determine which attributes picking can return.
 
 ## Interact
 
@@ -203,7 +209,7 @@ Interaction spans a GPU selection path and a DOM overlay path that share camera 
 
 ## Interop
 
-Interoperability is organized as three boundary layers around the main TypeScript API. The WebAssembly layer wraps an instance or export record, resolves functions and globals used as pointer or length sources, and creates typed views that can be refreshed when linear memory grows; those views remain borrowed and are never silently freed by scene objects. The Python layer accepts Pyodide proxies and NumPy-compatible array metadata, validates numeric type, shape, strides, byte range, and contiguity, and then copies or exposes data through CPU and GPU ndarray abstractions according to the requested destination. The WebGPU layer is deliberately declarative: it normalizes resource layouts and binding entries for buffers, samplers, textures, and external textures, while compute pipelines and custom materials remain responsible for execution. External GPU buffers use explicit ownership flags, and ESM or script-bundle entry points expose the same runtime around the Rust-generated WebAssembly driver rather than maintaining separate language-specific engines.
+The WebAssembly interop layer wraps foreign instances or memories and resolves functions and globals used as pointers or lengths. Its typed views borrow the foreign memory and can follow growth. The built-in driver initializes separately from the GPU and backs CPU ndarray storage. The Python bridge copies data between NumPy buffers and CPU or GPU ndarrays, using shape and stride metadata to preserve or materialize layouts. The WebGPU helpers normalize bindings for wrapped buffer ranges, textures and samplers before a pipeline or material uses them.
 
 ## Math
 

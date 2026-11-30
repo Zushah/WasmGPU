@@ -1,7 +1,7 @@
 # createPointCloud#getLocalBounds
 
 ## Summary
-createPointCloud#getLocalBounds returns explicit or computed bounds in object-local space. When no bounds exist but CPU point records are retained, it computes them lazily. Otherwise it returns empty bounds; `partial` is `true` when points exist but their positions are unavailable on the CPU.
+createPointCloud#getLocalBounds returns explicit or computed bounds in object-local space. If no bounds are available, it computes them from retained point records when possible. The result is empty when a bound cannot be determined, with `partial: true` if the cloud contains points.
 
 ## Syntax
 ```ts
@@ -66,7 +66,6 @@ console.log(result);
 - [createPointCloud#applyScaleStats](./createpointcloud-applyscalestats.md)
 - [createPointCloud#basePointSize](./createpointcloud-basepointsize.md)
 - [createPointCloud#colormap](./createpointcloud-colormap.md)
-- [createPointCloud#colormapStops](./createpointcloud-colormapstops.md)
 - [createPointCloud#computeBoundsFromCPUData](./createpointcloud-computeboundsfromcpudata.md)
 - [createPointCloud#destroy](./createpointcloud-destroy.md)
 - [createPointCloud#dirtyUniforms](./createpointcloud-dirtyuniforms.md)

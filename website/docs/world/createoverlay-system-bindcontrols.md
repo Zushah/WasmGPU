@@ -12,7 +12,7 @@ const result = overlay.bindControls(controls);
 ## Parameters
 | Name | Type | Required | Description |
 | --- | --- | --- | --- |
-| `controls` | `NavigationControls \| null \| undefined` | Yes | Controls instance to subscribe to, or `null`/`undefined` to unbind. |
+| `controls` | <code>NavigationControls &#124; null &#124; undefined</code> | Yes | Controls instance to subscribe to, or `null`/`undefined` to unbind. |
 
 ## Returns
 `OverlaySystem` - The same overlay system instance after rebinding.

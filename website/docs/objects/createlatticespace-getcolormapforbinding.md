@@ -2,7 +2,7 @@
 
 ## Summary
 
-`createLatticeSpace#getColormapForBinding()` resolves the texture-backed `Colormap` to bind for rendering. Built-in names return their built-in map, and an explicit `Colormap` is returned unchanged.
+createLatticeSpace#getColormapForBinding resolves the configured colormap object for binding or CPU sampling. Built-in names resolve to shared maps. A caller-provided map is returned by reference.
 
 ## Syntax
 
@@ -10,11 +10,10 @@
 LatticeSpace.getColormapForBinding(): Colormap
 ```
 
-## Notes
+## Returns
 
-For `colormap: "custom"`, the method returns the built-in grayscale map as a valid texture binding; rendering takes the actual custom colors from `colormapStops` in the lattice uniform data.
+`Colormap` - The configured map. A GPU-only map can provide binding resources on its original device. Check `canSampleCPU` before using it to draw a CPU-generated legend.
 
 ## See Also
 
 - [createLatticeSpace#getColormapKey](./createlatticespace-getcolormapkey.md)
-- [createLatticeSpace#colormapStops](./createlatticespace-colormapstops.md)

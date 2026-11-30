@@ -107,6 +107,7 @@ const result = wgpu.texture.create2D({
 ```
 
 ## See Also
+- [texture.create2D#samplerDesc](./texture-create2d-samplerdesc.md)
 - [material.standard](./material-standard.md)
 - [material.unlit](./material-unlit.md)
 - [gltf.load](./gltf-load.md)

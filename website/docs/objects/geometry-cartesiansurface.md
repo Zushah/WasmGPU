@@ -42,6 +42,8 @@ type CartesianSurfaceDescriptor = {
     skipInvalid?: boolean;
 
     doubleSided?: boolean;
+    heightScale?: number;
+    color?: GeometryColorDescriptor<"x" | "z" | "y", [x: number, z: number, y: number]>;
 
 };
 ```
@@ -56,9 +58,33 @@ type CartesianSurfaceDescriptor = {
 | `zMax` | `number` | No | Upper bound of the sampled Z interval. |
 | `xSegments` | `number` | No | Number of subdivisions along X. |
 | `zSegments` | `number` | No | Number of subdivisions along Z. |
-| `plane` | `"xy" \| "xz" \| "yz"` | No | Plane in which 2D procedural geometry is embedded (`xy`, `xz`, or `yz`). |
+| `plane` | <code>&quot;xy&quot; &#124; &quot;xz&quot; &#124; &quot;yz&quot;</code> | No | Plane in which 2D procedural geometry is embedded (`xy`, `xz`, or `yz`). |
 | `skipInvalid` | `boolean` | No | Whether cells touching non-finite callback results are omitted. |
 | `doubleSided` | `boolean` | No | Whether indices are emitted for both winding directions. |
+
+Subdivisions are rounded down and clamped to at least one. `doubleSided` defaults to `false`. Setting `skipInvalid: false` keeps triangles touching invalid samples and uses fallback positions for those samples. In the default XZ plane, the callback height is on Y. The XY and YZ options put height on Z and X, respectively. `heightScale` must be finite and defaults to one. It scales the vertex height before normals are computed and leaves the color input value unchanged.
+
+### Scalar coloring
+
+`color` optionally bakes linear vertex RGBA and retains one scalar value per vertex. The selector `by` takes a listed key or a callback receiving the same coordinates. The colormap defaults to `"viridis"` and must support CPU sampling. If omitted, `range` spans the finite sampled values. Supply two finite endpoints to set the range, or identical endpoints to sample its midpoint. A non-finite color sample is transparent.
+
+```ts
+type GeometryColorDescriptor<K extends string = string, A extends number[] = number[]> = {
+    by?: K | ((...args: A) => number);
+    colormap?: BuiltinColormapName | Colormap;
+    range?: [number, number];
+};
+```
+
+The default color selector is `"y"`. The callback receives `(x, z, y)` with the raw height `y` before scaling. Manage the result's reference as for other geometry. The same factory is available on the named `Geometry` class.
+
+## Example
+```js
+const wgpu = await WasmGPU.create(document.querySelector("canvas"));
+const surface = wgpu.geometry.cartesianSurface({ f: (x, z) => Math.sin(x) * Math.cos(z), xSegments: 20, zSegments: 20, heightScale: 0.5, color: { by: "y" } });
+console.log(surface.values?.length);
+surface.destroy();
+```
 
 ## See Also
 - [geometry.box](./geometry-box.md)
@@ -73,3 +99,4 @@ type CartesianSurfaceDescriptor = {
 - [geometry.plane](./geometry-plane.md)
 - [geometry.point](./geometry-point.md)
 - [geometry.prism](./geometry-prism.md)
+- [geometry#values](./geometry-values.md)

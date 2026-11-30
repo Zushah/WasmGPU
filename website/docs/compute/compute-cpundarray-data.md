@@ -16,7 +16,7 @@ const typed = a.data();
 This API does not take parameters.
 
 ## Returns
-`NumberTypedArray` - Typed array view of contiguous ndarray elements.
+`NumberTypedArray` - Typed array view starting at the first logical element. Real arrays expose `numel` components and complex arrays expose `2 * numel` interleaved real and imaginary components.
 
 ## Type Details
 ```ts
@@ -32,7 +32,7 @@ type NumberTypedArray =
 const canvas = document.querySelector("canvas");
 const wgpu = await WasmGPU.create(canvas);
 
-const a = wgpu.compute.CPUndarray.fromArray("f32", [2, 2], new Float32Array([1, 2, 3, 4]));
+const a = wgpu.compute.ndarray.fromArray("f32", [2, 2], new Float32Array([1, 2, 3, 4]));
 const data = a.data();
 data[0] = 10;
 console.log(Array.from(data), a.get(0, 0));
@@ -44,5 +44,5 @@ a.destroy();
 - [compute.CPUndarray#get](./compute-cpundarray-get.md)
 - [compute.CPUndarray#set](./compute-cpundarray-set.md)
 - [compute.ndarray#isContiguousC](./compute-ndarray-iscontiguousc.md)
-- [compute.CPUndarray.fromArray](./compute-cpundarray-fromarray.md)
+- [CPUndarray.fromArray](./cpundarray-fromarray.md)
 - [compute.CPUndarray#destroy](./compute-cpundarray-destroy.md)

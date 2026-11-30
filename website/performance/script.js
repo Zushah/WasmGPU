@@ -13,7 +13,7 @@
     const tableBody = document.getElementById("bench-table-body");
     const catButtons = document.querySelectorAll(".cat-btn");
     const tableTitle = document.getElementById("benchmark-table-title");
-    const BENCHMARK_COMMIT_SHA = "449f567b72d331bebf9a7fdbf6ce739f715067a9";
+    const BENCHMARK_COMMIT_SHA = "99807460aebfd1f6d7ef2d8fadbeaac3b3bab56c";
     const GITHUB_REPOSITORY = "Zushah/WasmGPU";
     const GITHUB_API_ROOT = `https://api.github.com/repos/${GITHUB_REPOSITORY}`;
     const BENCHMARK_SOURCE_ROOT = `https://github.com/${GITHUB_REPOSITORY}/blob/${BENCHMARK_COMMIT_SHA}/benchmarks/`;

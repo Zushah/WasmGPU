@@ -1,16 +1,13 @@
 # createPointCloud#markUniformsClean
 
 ## Summary
-createPointCloud#markUniformsClean clears only the visual/scale uniform dirty flag. It does not upload point or color data. Custom integrations can call it after consuming `getUniformData()`.
+createPointCloud#markUniformsClean clears the uniform dirty flag. The renderer clears it after writing [getUniformData](./createpointcloud-getuniformdata.md) to the GPU. In a custom pass, clear it after writing the current snapshot so pending changes reach the GPU.
 
 ## Syntax
 ```ts
 PointCloud.markUniformsClean(): void
 pointCloud.markUniformsClean();
 ```
-
-## Parameters
-None.
 
 ## Returns
 `void`

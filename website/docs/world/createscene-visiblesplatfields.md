@@ -2,7 +2,7 @@
 
 ## Summary
 
-`createScene#visibleSplatFields` returns the attached splat fields whose `visible` property is `true`.
+createScene#visibleSplatFields returns a filtered snapshot of attached splat fields whose `visible` flag is true. Use it for work restricted to fields enabled for rendering.
 
 ## Syntax
 
@@ -13,7 +13,7 @@ const visible = scene.visibleSplatFields;
 
 ## Returns
 
-`SplatField[]` - A newly filtered array in insertion order.
+`SplatField[]` - A fresh array of the existing scene objects, in scene order. Camera-dependent culling is separate from this query.
 
 ## See Also
 

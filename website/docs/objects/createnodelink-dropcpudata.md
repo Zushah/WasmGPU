@@ -1,9 +1,7 @@
 # createNodeLink#dropCPUData
 
-This page documents the `NodeLink.dropCPUData` method.
-
 ## Summary
-`createNodeLink#dropCPUData` clears retained CPU node and edge records. After that, later record access and richer pick payloads may no longer be available even though GPU rendering can continue.
+createNodeLink#dropCPUData releases the CPU node and edge arrays. Upload pending CPU data first if the graph still needs it for rendering. Already uploaded buffers can still draw the graph, while record getters return `null` until corresponding CPU data is supplied again.
 
 ## Syntax
 ```ts
@@ -12,14 +10,11 @@ NodeLink.dropCPUData(): void
 nodeLink.dropCPUData();
 ```
 
-## Parameters
-This API does not take parameters.
-
 ## Returns
-`void` - No return value. The call clears retained CPU-side nodelink data.
+`void`
 
 ## See Also
 - [WasmGPU.createNodeLink](./wasmgpu-createnodelink.md)
-- [createNodeLink#getRecord](./createnodelink-getrecord.md)
+- [createNodeLink#getNodeRecord](./createnodelink-getnoderecord.md)
 - [createNodeLink#upload](./createnodelink-upload.md)
 - [WasmGPU.pick](../interact/wasmgpu-pick.md)

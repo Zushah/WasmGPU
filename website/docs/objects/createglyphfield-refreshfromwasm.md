@@ -12,7 +12,9 @@ GlyphField.refreshFromWasm(options?: GlyphFieldWasmRefreshOptions): void
 
 ## Notes
 
-Refresh marks channel data dirty; `upload()` performs the GPU copy.
+Pass `instanceCount` to select an active prefix. If omitted, the first attached core view in positions, rotations, scales order determines the count from its length. If only attributes are attached, the field uses its current count. Each view must cover the active prefix.
+
+`keepCPUData` defaults to the current retention setting. To recompute bounds from borrowed positions and scales, pass `recomputeBounds: true`. This preserves explicit bounds, and refreshing attributes alone does not recompute them. The next `upload()` copies the refreshed records to the GPU.
 
 ## See Also
 

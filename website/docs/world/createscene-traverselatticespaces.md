@@ -2,7 +2,7 @@
 
 ## Summary
 
-`createScene#traverseLatticeSpaces()` visits every attached lattice space in insertion order, including invisible spaces.
+createScene#traverseLatticeSpaces calls a function for every attached lattice in insertion order, including hidden ones. Use it to apply a scene-wide style or data update to lattices without changing scene membership.
 
 ## Syntax
 

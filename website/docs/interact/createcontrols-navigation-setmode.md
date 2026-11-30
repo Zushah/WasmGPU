@@ -31,7 +31,10 @@ const wgpu = await WasmGPU.create(canvas);
 const camera = wgpu.createCamera.perspective({ fov: 50, aspect: canvas.clientWidth / canvas.clientHeight, near: 0.1, far: 1000 });
 const controls = wgpu.createControls.navigation(camera, canvas, { mode: "orbit" });
 
-document.getElementById("mode").addEventListener("click", () => {
+const button = document.createElement("button");
+button.textContent = "Switch controls";
+canvas.after(button);
+button.addEventListener("click", () => {
     controls.setMode(controls.mode === "orbit" ? "trackball" : "orbit");
 });
 ```

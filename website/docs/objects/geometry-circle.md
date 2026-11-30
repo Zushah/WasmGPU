@@ -14,7 +14,7 @@ const result = wgpu.geometry.circle(radius, segments, plane, doubleSided);
 | --- | --- | --- | --- |
 | `radius` | `number` | No | Disk radius; default `0.5`. |
 | `segments` | `number` | No | Circumference subdivisions; floored and clamped to at least `3`, default `64`. |
-| `plane` | `"xy" \| "xz" \| "yz"` | No | Coordinate plane containing the disk; default `"xy"`. |
+| `plane` | <code>&quot;xy&quot; &#124; &quot;xz&quot; &#124; &quot;yz&quot;</code> | No | Coordinate plane containing the disk; default `"xy"`. |
 | `doubleSided` | `boolean` | No | Duplicates vertices and reversed-winding indices when `true`; default `false`. |
 
 ## Returns

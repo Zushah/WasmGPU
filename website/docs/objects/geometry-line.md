@@ -14,7 +14,7 @@ const result = wgpu.geometry.line(length, thickness, plane, doubleSided);
 | --- | --- | --- | --- |
 | `length` | `number` | No | Rectangle length; default `1`. |
 | `thickness` | `number` | No | Rectangle thickness; default `0.01`. |
-| `plane` | `"xy" \| "xz" \| "yz"` | No | Coordinate plane containing the rectangle; default `"xy"`. |
+| `plane` | <code>&quot;xy&quot; &#124; &quot;xz&quot; &#124; &quot;yz&quot;</code> | No | Coordinate plane containing the rectangle; default `"xy"`. |
 | `doubleSided` | `boolean` | No | Duplicates vertices and reversed-winding indices when `true`; default `false`. |
 
 ## Returns

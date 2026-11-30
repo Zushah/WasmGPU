@@ -11,7 +11,7 @@ Geometry.getMorphBaseChannel(channel: "positions" | "normals" | "colors"): Float
 ## Parameters
 | Name | Type | Required | Description |
 | --- | --- | --- | --- |
-| `channel` | `"positions" \| "normals" \| "colors"` | Yes | Base vertex channel to retrieve. |
+| `channel` | <code>&quot;positions&quot; &#124; &quot;normals&quot; &#124; &quot;colors&quot;</code> | Yes | Base vertex channel to retrieve. |
 
 ## Returns
 `Float32Array` - Active base-channel data for the current `vertexCount`.

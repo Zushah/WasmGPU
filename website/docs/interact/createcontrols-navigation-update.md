@@ -4,7 +4,7 @@
 createControls.navigation#update advances interaction state, damping, zoom/pan deltas, and camera transitions.
 Call this once per frame before rendering.
 In fly mode, `dtSeconds` drives keyboard translation and roll, while accumulated pointer input updates camera orientation. Orbit and trackball behavior remains target-centric.
-If controls are disabled, the method exits without mutating the camera.
+Orbit and trackball damping can continue after the last pointer event. Keep calling `update` as the pending motion settles. Disabled controls leave the camera unchanged.
 
 ## Syntax
 ```ts

@@ -12,7 +12,7 @@ Camera.writeViewMatrixToArray(out: number[] | Float32Array, offset?: number): nu
 ## Parameters
 | Name | Type | Required | Description |
 | --- | --- | --- | --- |
-| `out` | `number[] \| Float32Array` | Yes | Destination with room for 16 values. |
+| `out` | <code>number[] &#124; Float32Array</code> | Yes | Destination with room for 16 values. |
 | `offset` | `number` | No | First destination element; default `0`. |
 
 ## Returns

@@ -1,6 +1,6 @@
 # Mathematics
 
-The mathematics subsystem provides the vector, matrix, quaternion, and utility operations used throughout WasmGPU.
+The mathematics subsystem of WasmGPU provides vectors, matrices, quaternions, and scalar utilities for transforms, camera projections, and other geometric calculations. Use the pointer-based forms for values stored in WebAssembly memory.
 
 ## In This Section
 

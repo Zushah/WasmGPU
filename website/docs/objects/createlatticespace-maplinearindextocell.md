@@ -2,7 +2,7 @@
 
 ## Summary
 
-`createLatticeSpace#mapLinearIndexToCell()` decodes an X-fastest linear index into a two- or three-dimensional cell index.
+createLatticeSpace#mapLinearIndexToCell decodes a flat storage or pick index into zero-based coordinates in the full grid. It works independently of the active draw range and mask.
 
 ## Syntax
 

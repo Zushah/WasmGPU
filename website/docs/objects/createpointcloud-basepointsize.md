@@ -1,7 +1,7 @@
 # createPointCloud#basePointSize
 
 ## Summary
-createPointCloud#basePointSize gets or sets the finite, nonnegative nominal point diameter in pixels. Assignment marks the point-cloud uniforms dirty.
+createPointCloud#basePointSize gets or sets the nominal point diameter in pixels. Changing it marks uniforms dirty. The render payload clamps negative values to zero.
 
 ## Syntax
 ```ts

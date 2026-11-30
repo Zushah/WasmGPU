@@ -1,0 +1,9 @@
+WasmGPU history stub
+
+This file's contents were removed from the Git history of main to reduce the repository's size.
+Benchmark plots are no longer tracked. Regenerate them from this run's JSON logs with:
+python benchmarks/analysis/report.py <run-directory> --plots-only
+
+path: benchmarks/reports/2026-11-30/11-30-26/plots/compute-ndarray-normalize-gpu-minmax-f32-throughput.bench.png
+original-blob: fcd8a3fde6120cc85564523ec1a5dee1b200be46
+original-size: 48431 bytes

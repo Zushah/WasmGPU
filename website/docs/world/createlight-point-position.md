@@ -22,7 +22,9 @@ const canvas = document.querySelector("canvas");
 const wgpu = await WasmGPU.create(canvas);
 
 const light = wgpu.createLight.point({ position: [0, 1, 0], range: 12 });
-light.position = [1.5, 2.0, -0.5];
+/** @type {[number, number, number]} */
+const position = [1.5, 2.0, -0.5];
+light.position = position;
 console.log(light.position);
 ```
 

@@ -19,3 +19,4 @@ Each record is `[sx, sy, sz, _]`. Retained scale and center data can recompute c
 
 - [createSplatField#scaleBuffer](./createsplatfield-scalebuffer.md)
 - [createSplatField#computeBoundsFromCPUData](./createsplatfield-computeboundsfromcpudata.md)
+- [createSplatField#setWasmPackedData](./createsplatfield-setwasmpackeddata.md)

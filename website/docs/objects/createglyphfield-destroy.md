@@ -5,6 +5,8 @@
 
 The glyph geometry reference is not released or destroyed by this method. If the application created a custom `Geometry` solely for this field, manage that geometry's reference-counted lifetime separately.
 
+To destroy an attached object individually, call [scene.remove(object)](../world/createscene-remove.md) first. [Destroying the scene](../world/createscene-destroy.md) destroys the objects it still contains.
+
 ## Syntax
 ```ts
 GlyphField.destroy(): void

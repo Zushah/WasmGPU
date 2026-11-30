@@ -2,8 +2,7 @@
 
 ## Summary
 
-`createLatticeSpace#setMaskBuffer()` replaces the optional activity mask with an external GPU buffer, or removes it with `null`.
-A non-null buffer is borrowed unless `{ ownBuffer: true }` is supplied and must have storage usage and at least one `u32` entry per cell.
+createLatticeSpace#setMaskBuffer replaces the cell activity source with a GPU buffer. Pass `null` to clear the mask. Setting the buffer clears that channel's CPU and WebAssembly sources.
 
 ## Syntax
 
@@ -13,7 +12,7 @@ LatticeSpace.setMaskBuffer(buffer: GPUBuffer | null, options?: { ownBuffer?: boo
 
 ## Notes
 
-A non-null buffer must hold at least `cellCount * 4` bytes and must have been created with `GPUBufferUsage.STORAGE`. The setter checks the size but not the usage flags. It is borrowed unless `ownBuffer: true`; replacing or clearing an owned buffer destroys it.
+Supply a live buffer from the rendering device with `GPUBufferUsage.STORAGE` and at least `cellCount * 4` bytes. The setter checks capacity. Buffers are borrowed by default. Pass `{ ownBuffer: true }` to transfer destruction responsibility to the lattice. After writing the installed buffer in place, call [markMaskDirty](./createlatticespace-markmaskdirty.md).
 
 ## See Also
 

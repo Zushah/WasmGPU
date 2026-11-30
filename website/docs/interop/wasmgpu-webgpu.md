@@ -6,18 +6,18 @@ The helpers apply useful defaults, normalize WasmGPU buffer wrappers, and reject
 
 ## Syntax
 ```ts
-WasmGPU.webgpu: WebGPUInterop
+WasmGPU.webgpu: typeof webgpuInterop
 ```
 
 ## Parameters
 This accessor does not take parameters.
 
 ## Returns
-`WebGPUInterop` - Shared, immutable collection of layout and resource normalization helpers. Static and instance accessors return the same helper object.
+`typeof webgpuInterop` - Shared, immutable collection of layout and resource normalization helpers. Static and instance accessors return the same helper object.
 
 ## Type Details
 ```ts
-type WebGPUInterop = {
+{
     storageBufferLayout: typeof storageBufferLayout;
     uniformBufferLayout: typeof uniformBufferLayout;
     samplerLayout: typeof samplerLayout;
@@ -25,7 +25,7 @@ type WebGPUInterop = {
     bindGroupLayout: typeof normalizeBindGroupLayout;
     bindingResource: typeof normalizeBindingResource;
     bindGroupResources: typeof normalizeBindGroupResources;
-};
+}
 ```
 
 ## Example

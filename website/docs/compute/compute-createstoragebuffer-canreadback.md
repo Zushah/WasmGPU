@@ -4,7 +4,7 @@
 compute.createStorageBuffer#canReadback reports whether a storage buffer can be copied back to CPU memory.
 This is `true` only when the buffer usage includes `GPUBufferUsage.COPY_SRC`.
 For buffers created through WasmGPU, that typically means `copySrc: true` in the descriptor.
-Use this as a quick guard before calling `read` or `readAs`.
+For a wrapped buffer, this reports the original buffer's usage flag. Use this as a quick guard before calling `read` or `readAs`.
 
 ## Syntax
 ```ts

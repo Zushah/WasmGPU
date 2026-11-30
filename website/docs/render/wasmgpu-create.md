@@ -18,17 +18,13 @@ const wgpu = await WasmGPU.create(canvas, descriptor);
 | `descriptor` | `WasmGPUDescriptor` | No | Renderer initialization options such as presentation format, culling behavior, antialiasing, and requested WebGPU limits. |
 
 ## Returns
-`Promise<WasmGPU>` - Resolves to an initialized WasmGPU engine instance.
+`Promise<WasmGPU>` - Resolves to an initialized engine. Rejects if the WebAssembly driver fails to load or WebGPU cannot provide an adapter, device, or canvas context.
 
 ## Type Details
 ### WasmGPUDescriptor
 ```ts
-type WasmGPUDescriptor = RendererDescriptor & {
-    // Future options: physics, audio, etc.
-};
+type WasmGPUDescriptor = RendererDescriptor;
 ```
-
-`WasmGPUDescriptor` currently adds no engine-only creation fields beyond `RendererDescriptor`.
 
 ### RendererDescriptor
 ```ts
@@ -50,7 +46,7 @@ type RendererDescriptor = {
 | Name | Type | Required | Description |
 | --- | --- | --- | --- |
 | `antialias` | `boolean` | No | Enables WasmGPU's SMAA antialiasing path. Default `false`. |
-| `powerPreference` | `"high-performance" \| "low-power"` | No | Forwarded to `navigator.gpu.requestAdapter(...)`. Default `"high-performance"`. |
+| `powerPreference` | <code>&quot;high-performance&quot; &#124; &quot;low-power&quot;</code> | No | Forwarded to `navigator.gpu.requestAdapter(...)`. Default `"high-performance"`. |
 | `canvasFormat` | `GPUTextureFormat` | No | Overrides the canvas presentation format. If omitted, WasmGPU uses the browser's preferred WebGPU canvas format and falls back to `rgba8unorm` when needed. |
 | `frustumCulling` | `boolean` | No | Enables frustum culling for bounded renderable objects before draw submission. Default `true`. |
 | `frustumCullingStats` | `boolean` | No | Populates `WasmGPU.cullingStats.frustum` during render frames. Default `false`. |
@@ -67,18 +63,18 @@ type RendererDescriptor = {
 ## Example
 ```js
 const canvas = document.querySelector("canvas");
-const descriptor = {
+const wgpu = await WasmGPU.create(canvas, {
     antialias: true,
     powerPreference: "high-performance",
     frustumCulling: true,
     occlusionCulling: true,
     occlusionCullingStats: true
-};
-const wgpu = await WasmGPU.create(canvas, descriptor);
+});
 console.log(wgpu.gpu.format);
 ```
 
 ## See Also
+- [initWebAssembly](../interop/initwebassembly.md)
 - [WasmGPU.warmup](./wasmgpu-warmup.md)
 - [WasmGPU.run](./wasmgpu-run.md)
 - [WasmGPU.render](./wasmgpu-render.md)

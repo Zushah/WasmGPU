@@ -15,11 +15,6 @@ This property does not take parameters.
 ## Returns
 `string` - Layer identifier.
 
-## Type Details
-```ts
-// Read-only string property.
-```
-
 ## Example
 ```js
 const canvas = document.querySelector("canvas");

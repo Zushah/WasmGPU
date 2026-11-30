@@ -45,7 +45,6 @@ type PointCloudDescriptor = {
     sizeAttenuation?: number;
     opacity?: number;
     colormap?: PointCloudColormap | Colormap;
-    colormapStops?: Color4[];
     colorMode?: PointCloudColorMode;
     softness?: number;
     scaleTransform: ScaleTransformDescriptor;
@@ -65,12 +64,11 @@ type PointCloudDescriptor = {
 | `wasmData` | `WasmMemoryView<Float32Array>` | No | Borrowed packed point source used when `data` is absent. Its active length must contain complete four-float records. |
 | `wasmColors` | `WasmMemoryView<Float32Array>` | No | Borrowed packed RGBA source used when `colors` is absent. Its active range must cover the point count. |
 | `wasmCapacity` | `number` | No | Non-negative safe-integer, grow-only GPU record-capacity hint shared by Wasm-backed point and color channels. |
-| `pointsBuffer` | `GPUBuffer \| { buffer: GPUBuffer }` | No | External storage buffer used when neither `data` nor `wasmData` is supplied. It contains packed `[x, y, z, scalar]` tuples, and `pointCount` must be greater than zero. |
-| `colorsBuffer` | `GPUBuffer \| { buffer: GPUBuffer }` | No | External storage buffer used when neither `colors` nor `wasmColors` is supplied. Point count must already be known. |
+| `pointsBuffer` | <code>GPUBuffer &#124; { buffer: GPUBuffer }</code> | No | External storage buffer used when neither `data` nor `wasmData` is supplied. It contains packed `[x, y, z, scalar]` tuples, and `pointCount` must be greater than zero. |
+| `colorsBuffer` | <code>GPUBuffer &#124; { buffer: GPUBuffer }</code> | No | External storage buffer used when neither `colors` nor `wasmColors` is supplied. Point count must already be known. |
 | `pointCount` | `number` | No | Active record count for Wasm prefixes, external GPU buffers, or an otherwise data-less cloud. |
 | `colorMode` | `PointCloudColorMode` | No | `"scalar"` maps point data through `scaleTransform` and a colormap. `"rgba"` reads the separate color channel. The default is `"rgba"` when any color source is supplied and `"scalar"` otherwise. |
-| `colormap` | `PointCloudColormap \| Colormap` | No | Colormap used when `colorMode` is `"scalar"`. |
-| `colormapStops` | `Color4[]` | No | Explicit stop list for a custom scalar colormap. |
+| `colormap` | <code>PointCloudColormap &#124; Colormap</code> | No | Colormap used when `colorMode` is `"scalar"`. |
 | `scaleTransform` | `ScaleTransformDescriptor` | Yes | Scalar mapping descriptor over packed point data. This is still part of the point cloud even if you later switch to RGBA colors. |
 | `boundsMin`, `boundsMax`, `boundsCenter`, `boundsRadius` | Bounds fields | No | Optional explicit local bounds. A min/max pair defines the box and derives a sphere, optionally overridden by center/radius. Without a box, center/radius defines a sphere and its box. Explicit bounds are not replaced by Wasm recomputation. |
 | `keepCPUData` | `boolean` | No | Retains CPU copies after upload. Without retained CPU data, helpers that inspect per-point records have less information to work with. |
@@ -86,7 +84,7 @@ type PointCloudColorMode = "rgba" | "scalar";
 ### PointCloudColormap
 
 ```ts
-type PointCloudColormap = BuiltinColormapName | "custom";
+type PointCloudColormap = BuiltinColormapName;
 ```
 
 ### Color4
@@ -153,10 +151,14 @@ const cloud = wgpu.createPointCloud({
 ```
 
 ## See Also
+- [createPointCloud#transform](./createpointcloud-transform.md)
+- [createPointCloud#pointsBuffer](./createpointcloud-pointsbuffer.md)
+- [createPointCloud#colorMode](./createpointcloud-colormode.md)
+- [WasmGPU.color](./wasmgpu-color.md)
 - [WasmGPU.createNodeLink](./wasmgpu-createnodelink.md)
 - [WasmGPU.createGlyphField](./wasmgpu-createglyphfield.md)
 - [createPointCloud#scaleTransform](./createpointcloud-scaletransform.md)
-- [colormap.fromStops](./colormap-fromstops.md)
+- [color.map.fromStops](./color-map-fromstops.md)
 - [createOverlay.legend](../world/createoverlay-legend.md)
 - [createPointCloud#setData](./createpointcloud-setdata.md)
 - [createPointCloud#setColors](./createpointcloud-setcolors.md)

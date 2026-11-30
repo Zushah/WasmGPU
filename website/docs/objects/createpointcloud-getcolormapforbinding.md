@@ -1,7 +1,7 @@
 # createPointCloud#getColormapForBinding
 
 ## Summary
-createPointCloud#getColormapForBinding resolves the texture-backed `Colormap` used for GPU binding. Existing `Colormap` objects are returned unchanged, built-in names resolve through `Colormap.builtin()`, and `"custom"` returns the grayscale fallback because custom stops are carried in uniforms instead of a texture.
+createPointCloud#getColormapForBinding returns the texture-backed colormap used for GPU binding. It returns an assigned map as-is or resolves a built-in name to its shared map.
 
 ## Syntax
 ```ts
@@ -10,7 +10,7 @@ const result = pointCloud.getColormapForBinding();
 ```
 
 ## Returns
-The borrowed `Colormap` used for texture binding.
+`Colormap` - The borrowed map for this binding. An external texture view can be bound only on its original device. Check [canSampleCPU](./colormap-cansamplecpu.md) before reading colors on the CPU.
 
 ## Example
 ```js
@@ -19,10 +19,12 @@ const wgpu = await WasmGPU.create(canvas);
 
 const pointCloud = wgpu.createPointCloud({ data: new Float32Array([0, 0, 0, 0.1, 1, 0, 0, 0.8]), scaleTransform: { mode: "linear", domainMin: 0, domainMax: 1 } });
 const colormap = pointCloud.getColormapForBinding();
-console.log(colormap === wgpu.colormap.viridis()); // true
+console.log(colormap === wgpu.color.map.viridis()); // true
+pointCloud.destroy();
+wgpu.destroy();
 ```
 
 ## See Also
+- [color.map.fromStops](./color-map-fromstops.md)
 - [createPointCloud#colormap](./createpointcloud-colormap.md)
-- [createPointCloud#colormapStops](./createpointcloud-colormapstops.md)
 - [createPointCloud#getColormapKey](./createpointcloud-getcolormapkey.md)

@@ -1,11 +1,14 @@
 # effects.shadows.get
 
 ## Summary
-effects.shadows.get returns a detached snapshot of one directional light's public shadow configuration.
+
+effects.shadows.get returns the configured shadow settings for a directional light. Read the snapshot to initialize a settings panel or inspect the resolved manual shadow volume. Reconfigure the light through [enable](./effects-shadows-enable.md).
 
 ## Syntax
+
 ```ts
 ShadowSystem.get(light: DirectionalLight): DirectionalShadowConfiguration | null
+const configuration = shadows.get(sun);
 ```
 
 ## Parameters
@@ -36,6 +39,9 @@ The returned object is a detached public snapshot, including a copied volume cen
 
 ## Example
 ```js
+const canvas = document.querySelector("canvas");
+const wgpu = await WasmGPU.create(canvas);
+const sun = wgpu.createLight.directional();
 const shadows = wgpu.effects.shadows;
 shadows.enable(sun, { distance: 40, updateMode: "manual" });
 

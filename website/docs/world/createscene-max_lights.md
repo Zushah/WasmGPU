@@ -15,18 +15,15 @@ This static property does not take parameters.
 ## Returns
 `number` - Maximum supported non-ambient light count for extraction/render paths.
 
-## Type Details
-```ts
-// Static numeric constant.
-```
-
 ## Example
 ```js
+import WasmGPU, { Scene } from "@zushah/wasmgpu";
+
 const canvas = document.querySelector("canvas");
 const wgpu = await WasmGPU.create(canvas);
 
 const scene = wgpu.createScene();
-const maxLights = scene.constructor.MAX_LIGHTS;
+const maxLights = Scene.MAX_LIGHTS;
 for (let i = 0; i < maxLights + 2; i++) {
     scene.addLight(wgpu.createLight.point({ position: [i, 2, 0], intensity: 0.5, range: 8 }));
 }

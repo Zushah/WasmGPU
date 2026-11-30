@@ -1,7 +1,7 @@
 # createGlyphField#getScaleSourceDescriptor
 
 ## Summary
-createGlyphField#getScaleSourceDescriptor describes the GPU attribute buffer for scale-statistics work. It returns `null` without an attribute buffer or active instances; extraction layout comes from the normalized scale transform.
+createGlyphField#getScaleSourceDescriptor describes the GPU attribute buffer for scale-statistics work. It returns `null` without an attribute buffer or active instances; extraction layout comes from the normalized scale transform. Supply one attribute record per active instance before using the descriptor for statistics. A field without attributes can acquire a placeholder buffer during rendering.
 
 ## Syntax
 ```ts
@@ -72,21 +72,15 @@ const canvas = document.querySelector("canvas");
 const wgpu = await WasmGPU.create(canvas);
 
 const glyphField = wgpu.createGlyphField({ instanceCount: 1, positions: new Float32Array([0, 0, 0, 0]), rotations: new Float32Array([0, 0, 0, 1]), scales: new Float32Array([1, 1, 1, 0]), attributes: new Float32Array([0.5, 0, 0, 0]), scaleTransform: { mode: "linear", domainMin: 0, domainMax: 1 } });
-const revision = 0;
-const descriptor = glyphField.getScaleSourceDescriptor(revision);
-console.log(descriptor?.count); // 1 after upload
+glyphField.upload(wgpu.gpu.device, wgpu.gpu.queue);
+const descriptor = glyphField.getScaleSourceDescriptor();
+console.log(descriptor?.count); // 1
+glyphField.destroy();
+wgpu.destroy();
 ```
 
 ## See Also
 - [createGlyphField#applyScaleStats](./createglyphfield-applyscalestats.md)
-- [createGlyphField#colormap](./createglyphfield-colormap.md)
-- [createGlyphField#colormapStops](./createglyphfield-colormapstops.md)
-- [createGlyphField#colorMode](./createglyphfield-colormode.md)
-- [createGlyphField#computeBoundsFromCPUData](./createglyphfield-computeboundsfromcpudata.md)
-- [createGlyphField#destroy](./createglyphfield-destroy.md)
-- [createGlyphField#dirtyUniforms](./createglyphfield-dirtyuniforms.md)
-- [createGlyphField#getAttributeRecord](./createglyphfield-getattributerecord.md)
-- [createGlyphField#getBounds](./createglyphfield-getbounds.md)
-- [createGlyphField#getColormapForBinding](./createglyphfield-getcolormapforbinding.md)
-- [createGlyphField#getColormapKey](./createglyphfield-getcolormapkey.md)
-- [createGlyphField#getLocalBounds](./createglyphfield-getlocalbounds.md)
+- [createGlyphField#upload](./createglyphfield-upload.md)
+- [createGlyphField#setScaleTransform](./createglyphfield-setscaletransform.md)
+- [scale.requestStats](../interact/scale-requeststats.md)

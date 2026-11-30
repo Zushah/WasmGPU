@@ -14,7 +14,7 @@ toolkit.setView(camera, scene);
 | Name | Type | Required | Description |
 | --- | --- | --- | --- |
 | `camera` | `Camera` | Yes | Camera used for annotation pick queries and overlay view updates. |
-| `scene` | `Scene \| null` | No | Scene to use. Omission or `null` preserves the currently attached scene. |
+| `scene` | <code>Scene &#124; null</code> | No | Scene to use. Omission or `null` preserves the currently attached scene. |
 
 When a non-null scene changes, the marker renderer is moved to it. This method does not change the controls or pointer target.
 

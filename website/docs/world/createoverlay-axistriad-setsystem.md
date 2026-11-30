@@ -12,7 +12,7 @@ layer.setSystem(system);
 ## Parameters
 | Name | Type | Required | Description |
 | --- | --- | --- | --- |
-| `system` | `OverlaySystemLike \| null` | Yes | Owning system reference, or `null` when detaching. |
+| `system` | <code>OverlaySystemLike &#124; null</code> | Yes | Owning system reference, or `null` when detaching. |
 
 ## Returns
 `void` - No return value.

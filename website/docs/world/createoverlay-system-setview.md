@@ -13,7 +13,7 @@ const result = overlay.setView(camera, scene);
 | Name | Type | Required | Description |
 | --- | --- | --- | --- |
 | `camera` | `Camera` | Yes | Active camera used for world-to-screen projection in overlays. |
-| `scene` | `Scene \| null` | No | Optional scene context for layers that consume scene bounds/data. |
+| `scene` | <code>Scene &#124; null</code> | No | Optional scene context for layers that consume scene bounds/data. |
 
 ## Returns
 `OverlaySystem` - The same overlay system instance after view reassignment.

@@ -12,7 +12,7 @@ const result = mesh.setParent(parent);
 ## Parameters
 | Name | Type | Required | Description |
 | --- | --- | --- | --- |
-| `parent` | `Mesh \| null` | Yes | Parent mesh/transform reference; use null to detach. |
+| `parent` | <code>Mesh &#124; null</code> | Yes | Parent mesh/transform reference; use null to detach. |
 
 ## Returns
 `this` - The same object instance, returned for fluent chaining.

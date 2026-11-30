@@ -1,7 +1,8 @@
 # material.standard#color
 
 ## Summary
-material.standard#color gets or sets the RGB base-color factor. Supply three finite components in `[0, 1]`; assignment marks uniforms dirty.
+
+material.standard#color is the linear RGB base-color factor. Use it for an untextured base color or to tint an assigned base-color texture. Reassign the tuple to mark the uniform data dirty.
 
 ## Syntax
 ```ts

@@ -15,9 +15,9 @@ pointCloud.setData(data, opts);
 | Name | Type | Required | Description |
 | --- | --- | --- | --- |
 | `data` | `Float32Array` | Yes | Packed `[x, y, z, scalar]` records; length must be a multiple of four. |
-| `opts` | `{ keepCPUData?: boolean }` | No | Overrides whether the CPU point array remains available after upload. |
-| `source` | `WasmMemoryView<Float32Array> \| null` | Yes | Borrowed packed `[x, y, z, scalar]` records, or `null` to detach the source. |
-| `options` | `PointCloudWasmDataOptions \| PointCloudWasmRefreshOptions` | No | Active `pointCount`, capacity hint, CPU retention, and optional bounds recomputation. |
+| `opts` | `{ keepCPUData?: boolean }` | No | Sets whether to retain CPU records after upload. Omit it to keep the current setting, which defaults to `false` at creation. |
+| `source` | <code>WasmMemoryView&lt;Float32Array&gt; &#124; null</code> | Yes | Borrowed packed `[x, y, z, scalar]` records, or `null` to detach the source. |
+| `options` | <code>PointCloudWasmDataOptions &#124; PointCloudWasmRefreshOptions</code> | No | Active `pointCount`, capacity hint, CPU retention, and optional bounds recomputation. |
 
 ## Returns
 `void`

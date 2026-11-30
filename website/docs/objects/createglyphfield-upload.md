@@ -1,7 +1,7 @@
 # createGlyphField#upload
 
 ## Summary
-createGlyphField#upload copies dirty CPU and WebAssembly-backed channels into GPU storage owned by the field. Borrowed external-buffer channels are used directly rather than copied. CPU snapshots are discarded after upload unless retention is enabled.
+createGlyphField#upload copies dirty CPU and WebAssembly-backed channels into GPU storage owned by the field. Borrowed external-buffer channels are used directly rather than copied. CPU snapshots are discarded after upload unless retention is enabled. The renderer uploads dirty channels as needed. Call this method directly when another GPU operation needs the buffers before rendering.
 
 ## Syntax
 ```ts
@@ -25,6 +25,8 @@ const device = wgpu.gpu.device;
 const queue = wgpu.gpu.queue;
 glyphField.upload(device, queue);
 console.log(glyphField.positionsBuffer !== null); // true
+glyphField.destroy();
+wgpu.destroy();
 ```
 
 ## See Also

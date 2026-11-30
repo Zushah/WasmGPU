@@ -19,7 +19,7 @@ const wgpu = await WasmGPU.create(canvas);
 
 const material = wgpu.material.data({ data: new Float32Array([0.2, 0.4, 0.7, 1.0]), scaleTransform: { mode: "linear", domainMin: 0, domainMax: 1 }, colormap: "viridis" });
 const colormap = material.getColormapForBinding();
-console.log(colormap === wgpu.colormap.viridis()); // true
+console.log(colormap === wgpu.color.map.viridis()); // true
 ```
 
 ## See Also

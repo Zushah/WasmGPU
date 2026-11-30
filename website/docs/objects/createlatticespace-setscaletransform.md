@@ -13,7 +13,7 @@ LatticeSpace.setScaleTransform(transform: ScaleTransformDescriptor | ScaleTransf
 
 ## Notes
 
-The transform is normalized to the lattice's packed component layout; its component selection cannot exceed `componentCount`.
+The lattice forces `stride` to its own `componentCount` and `offset` to `0`. By default the transform considers all cell components and selects component `0`. The normalized component count must fit the cell record, and the component index must address a component in it.
 
 ## See Also
 

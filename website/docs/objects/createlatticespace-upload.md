@@ -2,13 +2,13 @@
 
 ## Summary
 
-`createLatticeSpace#upload()` realizes dirty CPU or WebAssembly data and masks in GPU storage.
-Managed buffers grow as needed and are reused when capacity permits; Wasm views are refreshed before copying and CPU snapshots are discarded unless retention is enabled. External GPU buffers are already resident and use the corresponding `mark*Dirty()` method after direct writes.
+createLatticeSpace#upload copies pending cell data and masks from CPU or WebAssembly memory into owned GPU buffers. The renderer uploads dirty channels as needed. Call this method directly when another GPU operation needs the buffers before rendering.
 
 ## Syntax
 
 ```ts
 LatticeSpace.upload(device: GPUDevice, queue: GPUQueue): void
+lattice.upload(device, queue);
 ```
 
 ## Notes

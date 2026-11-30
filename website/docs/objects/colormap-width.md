@@ -1,7 +1,7 @@
 # colormap#width
 
 ## Summary
-colormap#width is the number of RGBA samples in the one-dimensional lookup table. For palette colormaps it equals the palette length; for stop-based colormaps it is the requested resolution after clamping to at least two samples.
+colormap#width is the number of RGBA samples in the one-dimensional lookup table. It equals the palette length for palette maps and the configured resolution for stop-based maps. For an external view it is supplied by the caller.
 
 ## Syntax
 ```ts
@@ -16,6 +16,5 @@ const value = colormap.width;
 - [colormap#canSampleCPU](./colormap-cansamplecpu.md)
 - [colormap#filter](./colormap-filter.md)
 - [colormap#getGPUResources](./colormap-getgpuresources.md)
-- [colormap#getRGBA8LinearLUT](./colormap-getrgba8linearlut.md)
+- [colormap#getLUT](./colormap-getlut.md)
 - [colormap#sampleCPU](./colormap-samplecpu.md)
-- [colormap#toUniformStops](./colormap-touniformstops.md)

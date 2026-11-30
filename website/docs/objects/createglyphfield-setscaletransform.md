@@ -12,7 +12,7 @@ glyphField.setScaleTransform(transform);
 ## Parameters
 | Name | Type | Required | Description |
 | --- | --- | --- | --- |
-| `transform` | `ScaleTransformDescriptor \| ScaleTransform` | Yes | Scale transform descriptor/object applied by this call. |
+| `transform` | <code>ScaleTransformDescriptor &#124; ScaleTransform</code> | Yes | Scale transform descriptor/object applied by this call. |
 
 ## Type Details
 ### ScaleTransformDescriptor

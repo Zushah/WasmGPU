@@ -1,9 +1,9 @@
 # compute.CPUndarray#destroy
 
 ## Summary
-compute.CPUndarray#destroy deterministically releases the ndarray's WebAssembly backing bytes and its shape, stride, and indexing allocations. The call is idempotent.
+compute.CPUndarray#destroy releases the array's WebAssembly metadata and any storage that it owns. Destroying a view leaves the root live. Destroying the root invalidates all its views. The call is idempotent.
 
-After destruction, pointer access, data views, indexing, mutation, zeroing, and GPU upload throw. Previously returned typed-array views must no longer be used because their storage has been returned to the Wasm heap.
+After destruction, methods that access the array's memory throw, as does passing it to `compute.ndarray.toGPU`. Discard typed-array views before freeing the root because they can still point at bytes that the WebAssembly heap has reclaimed.
 
 ## Syntax
 ```ts
@@ -16,7 +16,7 @@ a.destroy();
 
 ## Example
 ```js
-const a = wgpu.compute.CPUndarray.fromArray("f32", [2], [1, 2]);
+const a = wgpu.compute.ndarray.fromArray("f32", [2], [1, 2]);
 try {
     console.log(Array.from(a.data()));
 } finally {
@@ -26,5 +26,5 @@ try {
 
 ## See Also
 - [compute.CPUndarray#destroyed](./compute-cpundarray-destroyed.md)
-- [compute.CPUndarray.empty](./compute-cpundarray-empty.md)
+- [CPUndarray.empty](./cpundarray-empty.md)
 - [compute.CPUndarray#backingBytes](./compute-cpundarray-backingbytes.md)

@@ -2,7 +2,9 @@
 
 ## Summary
 
-`createLatticeSpace#destroy()` disposes the transform, listeners, retained data, WebAssembly references, uniforms, and GPU buffers owned by the space. Borrowed GPU buffers and producer-owned WebAssembly allocations survive, and the call does not remove the space from its scene.
+`createLatticeSpace#destroy()` disposes the transform, listeners, retained data, WebAssembly references, uniforms, and GPU buffers owned by the space. Borrowed GPU buffers and producer-owned WebAssembly allocations survive.
+
+To destroy an attached object individually, call [scene.remove(object)](../world/createscene-remove.md) first. [Destroying the scene](../world/createscene-destroy.md) destroys the objects it still contains.
 
 ## Syntax
 

@@ -2,7 +2,7 @@
 
 ## Summary
 compute.createStorageBuffer#read copies bytes from a storage buffer into CPU memory.
-The buffer must support readback (`copySrc: true`) and offsets must be 4-byte aligned.
+The buffer must have `COPY_SRC` usage. Offsets are relative to the wrapper and must be four-byte aligned. The requested range must fit the logical length. The four-byte-rounded copy may use allocation padding for created storage and must stay within the logical range for wrapped storage.
 When `sizeBytes` is omitted, it reads from `srcOffsetBytes` to the logical end of the buffer.
 Use this for raw byte-level readback before custom decoding.
 
@@ -32,6 +32,9 @@ const storage = wgpu.compute.createStorageBuffer({ data: values, copySrc: true }
 const bytes = await storage.read(0, values.byteLength);
 console.log(bytes.byteLength);
 ```
+
+## Notes
+Submit commands that write the source before calling `read`. This method submits its staging copy before awaiting the result.
 
 ## See Also
 - [compute.createStorageBuffer#canReadback](./compute-createstoragebuffer-canreadback.md)

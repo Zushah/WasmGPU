@@ -101,12 +101,12 @@ class GltfImportedNode {
 | `index` | `number` | Yes | Original glTF node index. |
 | `name` | `string` | No | Node name from the glTF file, when present. |
 | `transform` | `Transform` | Yes | Local transform object created for the imported node. Child transforms are parented to match the glTF hierarchy. |
-| `parentIndex` | `number \| null` | Yes | Parent glTF node index, or `null` for roots. |
+| `parentIndex` | <code>number &#124; null</code> | Yes | Parent glTF node index, or `null` for roots. |
 | `children` | `number[]` | Yes | Child node indices from the imported hierarchy. |
 | `meshes` | `Mesh[]` | Yes | Runtime meshes attached to this node. |
 | `splatFields` | `SplatField[]` | Yes | Runtime Gaussian splat fields attached to this node. |
-| `camera` | `Camera \| null` | Yes | Imported runtime camera attached to this node, if camera import is enabled and the node references one. |
-| `light` | `Light \| null` | Yes | Imported runtime light bound to this node, if light import is enabled and the node references one. |
+| `camera` | <code>Camera &#124; null</code> | Yes | Imported runtime camera attached to this node, if camera import is enabled and the node references one. |
+| `light` | <code>Light &#124; null</code> | Yes | Imported runtime light bound to this node, if light import is enabled and the node references one. |
 | `visible` | `boolean` | Yes | Local node visibility. This comes from `KHR_node_visibility` when present and can be edited at runtime. |
 | `effectiveVisible` | `boolean` | Yes | Resolved visibility after parent propagation. Attached meshes follow this through `mesh.visible`, and attached lights follow it through `light.enabled`. |
 

@@ -11,7 +11,7 @@ glyphField.opacity = 0.5;
 ```
 
 ## Returns
-The stored opacity. This getter can return a value outside `[0, 1]`; uniform packing applies the clamp.
+`number` - The stored opacity, initially `1`.
 
 ## See Also
 - [createGlyphField#dirtyUniforms](./createglyphfield-dirtyuniforms.md)

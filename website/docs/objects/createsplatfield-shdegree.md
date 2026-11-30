@@ -2,7 +2,7 @@
 
 ## Summary
 
-`createSplatField#shDegree` reports the active spherical-harmonic degree, from `0` through `3`.
+createSplatField#shDegree is the spherical-harmonic degree, from `0` through `3`. When coefficient coloring is active, each record has `(degree + 1) ** 2` RGB triples. Check `usesSphericalHarmonics` to distinguish degree-zero coefficients from direct color.
 
 ## Syntax
 

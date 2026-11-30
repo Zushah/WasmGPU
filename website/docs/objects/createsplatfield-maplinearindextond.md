@@ -2,19 +2,20 @@
 
 ## Summary
 
-`createSplatField#mapLinearIndexToNd()` decodes a linear splat index using `ndShape`.
+createSplatField#mapLinearIndexToNd locates a picked splat in the configured `ndShape`. The last dimension changes fastest.
 
 ## Syntax
 
 ```ts
 SplatField.mapLinearIndexToNd(index: number): number[] | null
+const coordinates = splatField.mapLinearIndexToNd(index);
 ```
 
 ## Parameters
 
 | Name | Type | Required | Description |
 | --- | --- | --- | --- |
-| `index` | `number` | Yes | Zero-based linear splat index. |
+| `index` | `number` | Yes | Zero-based splat index in the nonnegative signed 32-bit range. |
 
 ## Returns
 

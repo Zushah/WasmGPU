@@ -1,42 +1,47 @@
 # python.toGPU
 
 ## Summary
-python.toGPU uploads a validated Python buffer into a new owning `GPUndarray`.
-The backing storage buffer enables `COPY_DST` and `COPY_SRC` by default so it can be updated and read back.
+python.toGPU copies a Python buffer into owned GPU storage. It preserves the logical shape and supports imports of transposed, reversed and broadcast arrays.
 
 ## Syntax
 ```ts
-WasmGPU.python.toGPU(src: PythonArraySource, options?: PythonGPUTransferOptions): GPUndarray
-const array = wgpu.python.toGPU(src, options);
+toGPU(src: PythonArraySource, options?: PythonGPUTransferOptions): GPUndarray
+const a = wgpu.python.toGPU(source, { order: "C", copySrc: true });
 ```
 
 ## Parameters
 | Name | Type | Required | Description |
 | --- | --- | --- | --- |
-| `src` | `PythonArraySource` | Yes | C-contiguous Python buffer or proxy exposing `getBuffer()`. |
-| `options` | `PythonGPUTransferOptions` | No | Storage-buffer label and usage controls. |
+| `src` | `PythonArraySource` | Yes | A Pyodide proxy or a borrowed [buffer descriptor](./wasmgpu-python.md). |
+| `options` | `PythonGPUTransferOptions` | No | Layout, conversion, materialization and GPU buffer creation options. |
 
 ## Returns
-`GPUndarray` - New owning GPU ndarray containing the uploaded source data.
+`GPUndarray` - An owning array on the compute device. The copy or any work needed to materialize it is ready to use in queue order. Destroy it when finished.
 
 ## Type Details
 ```ts
-type PythonGPUTransferOptions = {
+type PythonGPUTransferOptions = PythonTransferOptions & {
     label?: string;
-    copyDst?: boolean; // default: true
-    copySrc?: boolean; // default: true
+    copyDst?: boolean;
+    copySrc?: boolean;
     usage?: GPUBufferUsageFlags;
 };
 ```
 
-The returned array owns its `StorageBuffer`; destroying the array releases that buffer. The uploaded shape, dtype, and C-order strides are copied from the validated Python source.
+Both copy flags default to `true`. Use `label` for GPU debugging and `usage` to add flags. The order, dtype and copy policies follow [python.toCPU](./python-tocpu.md). GPU import supports direct copies of all ndarray dtypes. Conversions between integer dtypes and `f64` or `c128` require conversion on the CPU or an intermediate supported dtype. Large transfers must fit the device's buffer limit and, for GPU materialization, its storage binding limit.
 
 ## Example
 ```js
-const array = wgpu.python.toGPU(pythonArray, { label: "weights", copySrc: true });
+const wgpu = await WasmGPU.create(document.querySelector("canvas"));
+const source = { data: new Float32Array([1, 2, 3, 4]), shape: [2, 2], strides: [1, 2], offset: 0 };
+const a = wgpu.python.toGPU(source, { order: "C" });
+const cpu = await wgpu.compute.ndarray.toCPU(a);
+console.log(cpu.data()); // [1, 3, 2, 4]
+cpu.destroy();
+a.destroy();
 ```
 
 ## See Also
-- [WasmGPU.python](./wasmgpu-python.md)
 - [python.toCPU](./python-tocpu.md)
 - [python.copyInto](./python-copyinto.md)
+- [python.copyOut](./python-copyout.md)

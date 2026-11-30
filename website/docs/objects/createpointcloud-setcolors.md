@@ -14,7 +14,7 @@ PointCloud.refreshWasmColors(options?: { pointCount?: number; keepCPUData?: bool
 
 ## Notes
 
-Colors contain four floats per point and must match the active point count. `keepCPUData` controls whether the copied snapshot survives upload; until upload, the snapshot is necessarily retained. WebAssembly sources are borrowed; `capacity` is a grow-only managed-GPU record-capacity hint. Passing `null` detaches the Wasm source and destroys its cloud-managed GPU copy. None of these methods changes `colorMode`; set `pointCloud.colorMode = "rgba"` when replacing colors on an existing scalar cloud.
+Colors contain four floats per point and must match the active point count. `keepCPUData` controls whether the copied snapshot survives upload. Omit it to keep the current setting, initially `false`. WebAssembly sources are borrowed; `capacity` is a grow-only managed-GPU record-capacity hint. Passing `null` detaches the Wasm source and destroys its cloud-managed GPU copy. Set `pointCloud.colorMode = "rgba"` to use these colors on an existing scalar cloud.
 
 ## See Also
 

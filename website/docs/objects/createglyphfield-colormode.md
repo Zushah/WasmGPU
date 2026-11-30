@@ -1,7 +1,7 @@
 # createGlyphField#colorMode
 
 ## Summary
-createGlyphField#colorMode gets or sets `"rgba"`, `"scalar"`, or `"solid"` shading. `"rgba"` and `"scalar"` require a compatible attribute buffer to be installed before rendering; `"solid"` uses `solidColor`. Assignment dirties uniforms.
+createGlyphField#colorMode selects how glyphs get their colors. The default `"rgba"` reads one RGBA tuple per instance. `"scalar"` maps each attribute record through the scale transform and colormap. Supply attributes for either mode, or choose `"solid"` to use one `solidColor` for the field. Changing modes marks uniforms dirty.
 
 ## Syntax
 ```ts
@@ -22,5 +22,4 @@ type GlyphColorMode = "rgba" | "scalar" | "solid";
 
 ## See Also
 - [createGlyphField#colormap](./createglyphfield-colormap.md)
-- [createGlyphField#colormapStops](./createglyphfield-colormapstops.md)
 - [createGlyphField#solidColor](./createglyphfield-solidcolor.md)

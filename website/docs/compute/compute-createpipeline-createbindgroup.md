@@ -38,6 +38,8 @@ type BindGroupResources =
     | ReadonlyArray<{ binding: number; resource: BindingResource }>;
 ```
 
+For a `StorageBuffer`, use offsets relative to the wrapper. The helper adds the wrapper's raw buffer offset. A plain resource from `wrapStorageBuffer` binds its entire logical range. See the alignment and size rules in [webgpu.bindingResource](../interop/webgpu-bindingresource.md).
+
 ## Example
 ```js
 const canvas = document.querySelector("canvas");

@@ -18,12 +18,14 @@ wgpu.compute.blitRGBA8BufferToCanvas(encoder, canvas, src, outWidth, outHeight, 
 | --- | --- | --- | --- |
 | `encoder` | `GPUCommandEncoder` | Yes | Encoder that receives the blit render pass. |
 | `canvas` | `HTMLCanvasElement` | Yes | Destination canvas for display. |
-| `src` | `RGBA8BufferSource` | Yes | Source pixel buffer (`GPUBuffer` or `StorageBuffer`). |
+| `src` | `RGBA8BufferSource` | Yes | Source pixel buffer (`GPUBuffer` or `StorageBuffer`) with `GPUBufferUsage.STORAGE`. |
 | `outWidth` | `number` | Yes | Source image width in pixels. |
 | `outHeight` | `number` | Yes | Source image height in pixels. |
 | `opts` | `BlitRGBA8BufferToCanvasOptions` | No | Optional canvas format, alpha, clear/load/store, flip, and resize settings. |
 
-By default, the canvas backing size tracks its CSS size at the device pixel ratio, the alpha mode is `"opaque"`, and the render pass uses `loadOp: "load"` and `storeOp: "store"`. Pass `autoResize: false` to retain the current canvas width and height. When `navigator.gpu` is unavailable, provide `opts.format` explicitly.
+By default, the canvas backing size tracks its CSS size at the device pixel ratio. Set `dpr` to override that ratio or `autoResize: false` to keep the backing size. Set `flipY: true` to reverse the source rows.
+
+The first blit defaults to the preferred WebGPU canvas format and `"opaque"` alpha. Later calls reuse the last format and alpha mode for that canvas when omitted. Supply `format` on the first call if `navigator.gpu` is unavailable. The pass defaults to `loadOp: "load"` and `storeOp: "store"`. Set `loadOp: "clear"` to use `clearColor`, which defaults to opaque black.
 
 ## Returns
 `void` - This method does not return a value.
@@ -64,6 +66,9 @@ const encoder = wgpu.gpu.device.createCommandEncoder();
 wgpu.compute.blitRGBA8BufferToCanvas(encoder, canvas, src, width, height, { flipY: true, autoResize: true });
 wgpu.gpu.queue.submit([encoder.finish()]);
 ```
+
+## Notes
+For a wrapped `StorageBuffer`, pixels start at its logical offset. The range must contain `outWidth * outHeight * 4` bytes and satisfy storage binding alignment. Different blits recorded before submission retain their own size and flip settings. Submit the encoder while the source buffer is still live.
 
 ## See Also
 - [compute.createStorageBuffer](./compute-createstoragebuffer.md)

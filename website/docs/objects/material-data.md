@@ -44,12 +44,12 @@ type DataMaterialDescriptor = MaterialDescriptor & {
 | Name | Type | Required | Description |
 | --- | --- | --- | --- |
 | `data` | `Float32Array` | No | Non-empty packed CPU records, retained by reference until upload. |
-| `dataBuffer` | `GPUBuffer \| { buffer: GPUBuffer } \| null` | No | Borrowed storage buffer; mutually exclusive with `data`. |
+| `dataBuffer` | <code>GPUBuffer &#124; { buffer: GPUBuffer } &#124; null</code> | No | Borrowed storage buffer; mutually exclusive with `data`. |
 | `keepCPUData` | `boolean` | No | Retain CPU data after upload; default `false`. |
 | `scaleTransform` | `ScaleTransformDescriptor` | Yes | Record layout and scalar extraction/mapping descriptor. |
 | `opacity` | `number` | No | Opacity packed to uniforms after clamping to `[0, 1]`; default `1`. |
 | `shading` | `number` | No | Shading blend packed after clamping to `[0, 1]`; default `0`. |
-| `colormap` | `BuiltinColormapName \| Colormap` | No | Built-in name or externally owned colormap; default `"viridis"`. |
+| `colormap` | <code>BuiltinColormapName &#124; Colormap</code> | No | Built-in name or externally owned colormap; default `"viridis"`. |
 
 ### MaterialDescriptor
 
@@ -139,7 +139,9 @@ type ScaleTransformDescriptor = {
 ### BuiltinColormapName
 
 ```ts
-type BuiltinColormapName = "grayscale" | "turbo" | "viridis" | "magma" | "plasma" | "inferno";
+type BuiltinColormapName =
+    | "grayscale" | "turbo" | "viridis" | "magma" | "plasma" | "inferno"
+    | "cividis" | "coolwarm" | "twilight" | "hsv";
 ```
 
 ### ScaleMode
@@ -165,12 +167,16 @@ type ScaleValueMode = "component" | "magnitude";
 const canvas = document.querySelector("canvas");
 const wgpu = await WasmGPU.create(canvas);
 
-const options = { data: new Float32Array([0.2, 0.5, 0.8, 1.0]), scaleTransform: { mode: "linear", domainMin: 0, domainMax: 1 }, colormap: "viridis" };
-const result = wgpu.material.data(options);
+const result = wgpu.material.data({
+    data: new Float32Array([0.2, 0.5, 0.8, 1.0]),
+    scaleTransform: { mode: "linear", domainMin: 0, domainMax: 1 },
+    colormap: "viridis"
+});
 console.log(result);
 ```
 
 ## See Also
+- [color.map.fromStops](./color-map-fromstops.md)
 - [material.custom](./material-custom.md)
 - [material.standard](./material-standard.md)
 - [material.unlit](./material-unlit.md)

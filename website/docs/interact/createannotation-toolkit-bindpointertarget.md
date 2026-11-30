@@ -13,7 +13,7 @@ toolkit.bindPointerTarget(target);
 ## Parameters
 | Name | Type | Required | Description |
 | --- | --- | --- | --- |
-| `target` | `HTMLElement \| null` | Yes | New pointer event source, or `null` to disable target binding. |
+| `target` | <code>HTMLElement &#124; null</code> | Yes | New pointer event source, or `null` to disable target binding. |
 
 ## Returns
 `this` - Returns the same toolkit.

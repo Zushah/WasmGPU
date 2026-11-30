@@ -35,6 +35,7 @@ console.log(probe.worldPosition);
 ```
 
 ## See Also
+- [createTransform#getWorldPosition](./createtransform-getworldposition.md)
 - [createTransform#position](./createtransform-position.md)
 - [createTransform#worldMatrix](./createtransform-worldmatrix.md)
 - [createTransform#setParent](./createtransform-setparent.md)

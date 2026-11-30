@@ -2,7 +2,7 @@
 
 ## Summary
 
-`createScene#traverseSplatFields()` visits every attached splat field in insertion order, including invisible fields.
+createScene#traverseSplatFields calls a function for every attached splat field in insertion order, including hidden ones. Use it to update field settings across the scene. Choose visible-only traversal for work limited to enabled fields.
 
 ## Syntax
 

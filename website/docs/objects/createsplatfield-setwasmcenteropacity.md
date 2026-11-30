@@ -19,3 +19,4 @@ Options select `splatCount`, grow-only GPU capacity in splat records, CPU retent
 
 - [createSplatField#centerOpacityBuffer](./createsplatfield-centeropacitybuffer.md)
 - [createSplatField#refreshFromWasm](./createsplatfield-refreshfromwasm.md)
+- [createSplatField#setWasmPackedData](./createsplatfield-setwasmpackeddata.md)

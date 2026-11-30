@@ -1,7 +1,8 @@
 # effects.shadows.disable
 
 ## Summary
-effects.shadows.disable removes a directional light from shadow rendering.
+
+effects.shadows.disable removes a directional light's shadow configuration. Use it to stop that light from casting shadows while preserving its direct lighting. Re-enable the same light with the desired settings when shadows are needed again.
 
 ## Syntax
 ```ts
@@ -17,17 +18,21 @@ const removed = wgpu.effects.shadows.disable(sun);
 ## Returns
 `boolean` - `true` when the light was enabled and removed, otherwise `false`.
 
-## Type Details
-Removing an enabled light deletes its per-light shadow state and increments `revision`. Passing a light that is not enabled leaves the system unchanged and returns `false`; the light object itself is never destroyed.
-
 ## Example
 ```js
+const canvas = document.querySelector("canvas");
+const wgpu = await WasmGPU.create(canvas);
+const sun = wgpu.createLight.directional();
 const shadows = wgpu.effects.shadows;
 shadows.enable(sun);
 
 console.log(shadows.disable(sun)); // true
 console.log(shadows.disable(sun)); // false
 ```
+
+## Notes
+
+Disabling an active light advances the shadow system's configuration revision.
 
 ## See Also
 - [effects.shadows.enable](./effects-shadows-enable.md)

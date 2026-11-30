@@ -2,7 +2,7 @@
 
 ## Summary
 
-`createLatticeSpace#dimensionCount` reports whether the lattice has two or three spatial dimensions.
+createLatticeSpace#dimensionCount reports the lattice rank from construction. Two axes produce quads parallel to the local XY plane at `origin[2]`. Three axes produce box-shaped cells. Use the value to choose the rank of cell-index and draw-range tuples.
 
 ## Syntax
 

@@ -22,7 +22,9 @@ const canvas = document.querySelector("canvas");
 const wgpu = await WasmGPU.create(canvas);
 
 const light = wgpu.createLight.directional({ direction: [0, -1, 0] });
-light.direction = [0.5, -1.0, 0.25];
+/** @type {[number, number, number]} */
+const direction = [0.5, -1.0, 0.25];
+light.direction = direction;
 console.log(light.direction);
 ```
 

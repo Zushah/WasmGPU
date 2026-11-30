@@ -31,7 +31,7 @@ type ParsedGLB = {
 | Name | Type | Required | Description |
 | --- | --- | --- | --- |
 | `json` | `GltfRoot` | Yes | Parsed glTF JSON root extracted from the GLB. |
-| `binChunk` | `ArrayBuffer \| null` | Yes | First BIN chunk from the GLB, or `null` when the file contains only JSON data. |
+| `binChunk` | <code>ArrayBuffer &#124; null</code> | Yes | First BIN chunk from the GLB, or `null` when the file contains only JSON data. |
 
 ### GltfRoot
 

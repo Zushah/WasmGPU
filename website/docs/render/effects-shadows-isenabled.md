@@ -21,6 +21,9 @@ The result reflects whether this particular `ShadowSystem` stores configuration 
 
 ## Example
 ```js
+const canvas = document.querySelector("canvas");
+const wgpu = await WasmGPU.create(canvas);
+const sun = wgpu.createLight.directional();
 const shadows = wgpu.effects.shadows;
 console.log(shadows.isEnabled(sun)); // false
 shadows.enable(sun);

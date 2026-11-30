@@ -1,9 +1,7 @@
 # createNodeLink#pointSizeAttenuation
 
-This page documents the `NodeLink.pointSizeAttenuation` property.
-
 ## Summary
-`createNodeLink#pointSizeAttenuation` controls how point-mode node size responds to distance. It is most relevant when `NodeLink.nodeGeometryMode` is `points`.
+createNodeLink#pointSizeAttenuation scales point-mode node size by distance. It defaults to `1`. A positive value multiplies the base diameter by the factor divided by the camera distance before applying the size clamps. Assign zero for a fixed base diameter. Negative values clamp to zero.
 
 ## Syntax
 ```ts
@@ -13,14 +11,11 @@ const value = nodeLink.pointSizeAttenuation;
 nodeLink.pointSizeAttenuation = 4;
 ```
 
-## Parameters
-This API does not take parameters.
-
 ## Returns
 `number` - Current distance-attenuation factor for point-mode nodes.
 
 ## See Also
 - [WasmGPU.createNodeLink](./wasmgpu-createnodelink.md)
-- [createNodeLink#geometryMode](./createnodelink-geometrymode.md)
+- [createNodeLink#nodeGeometryMode](./createnodelink-nodegeometrymode.md)
 - [createNodeLink#minPointSize](./createnodelink-minpointsize.md)
 - [createNodeLink#maxPointSize](./createnodelink-maxpointsize.md)

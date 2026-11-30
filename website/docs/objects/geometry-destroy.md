@@ -26,7 +26,11 @@ const geometry = wgpu.geometry.sphere(1, 24, 16);
 geometry.destroy();
 ```
 
+## Notes
+Sample values are CPU metadata. Final release frees the owned GPU resources. Any separate reference you hold to the values array follows ordinary JavaScript lifetime.
+
 ## See Also
+- [geometry#values](./geometry-values.md)
 - [geometry#clearWasmSources](./geometry-clearwasmsources.md)
 - [geometry#setWasmPositions](./geometry-setwasmpositions.md)
 - [geometry#upload](./geometry-upload.md)

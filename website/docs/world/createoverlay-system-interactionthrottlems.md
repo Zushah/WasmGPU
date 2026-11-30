@@ -15,11 +15,6 @@ This property does not take parameters.
 ## Returns
 `number` - Interaction update throttle interval in milliseconds.
 
-## Type Details
-```ts
-// Read-only numeric property.
-```
-
 ## Example
 ```js
 const canvas = document.querySelector("canvas");

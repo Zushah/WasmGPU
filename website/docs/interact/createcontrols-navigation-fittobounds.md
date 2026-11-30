@@ -5,6 +5,8 @@ createControls.navigation#fitToBounds frames an explicit bounds source (not nece
 The method accepts either raw `Bounds3` data or any object implementing `getBounds()`.
 It animates camera pose/projection by default and returns the normalized bounds used by the solver. Pass `animate: false` for an immediate fit; empty bounds are returned without changing the camera.
 
+With an orthographic camera, the fit expands whichever frustum dimension is needed to contain the projected bounds at the chosen viewport aspect. This keeps world units square for both wide and tall subjects.
+
 ## Syntax
 ```ts
 WasmGPU.createControls.navigation().fitToBounds(source: BoundsLike | Scene, options?: FitToBoundsOptions): Bounds3
@@ -14,7 +16,7 @@ const bounds = controls.fitToBounds(source, options);
 ## Parameters
 | Name | Type | Required | Description |
 | --- | --- | --- | --- |
-| `source` | `BoundsLike \| Scene` | Yes | Bounds provider, explicit bounds object, or scene. |
+| `source` | <code>BoundsLike &#124; Scene</code> | Yes | Bounds provider, explicit bounds object, or scene. |
 | `options` | `FitToBoundsOptions` | No | Optional fit strategy, orientation, clipping, and animation controls. |
 
 ## Returns
@@ -45,6 +47,7 @@ const scene = wgpu.createScene();
 const camera = wgpu.createCamera.orthographic({ left: -1, right: 1, top: 1, bottom: -1, near: 0.01, far: 1000 });
 const controls = wgpu.createControls.navigation(camera, canvas, { mode: "orbit", target: [0, 0, 0] });
 
+/** @type {import("@zushah/wasmgpu").Bounds3} */
 const roi = {
     boxMin: [-3, -2, -1],
     boxMax: [4, 5, 2],

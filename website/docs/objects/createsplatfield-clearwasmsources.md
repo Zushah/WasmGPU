@@ -12,7 +12,7 @@ SplatField.clearWasmSources(): void
 
 ## Notes
 
-The method never frees the producer's WebAssembly allocation. Use it before switching source families or ending external-memory refreshes.
+The method never frees the producer's WebAssembly allocation. The active count is retained, and spherical-harmonic coloring is cleared. To draw a field after releasing its WebAssembly-backed core buffers, attach replacement center, rotation, and scale sources.
 
 ## See Also
 

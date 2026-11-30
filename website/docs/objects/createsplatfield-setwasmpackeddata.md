@@ -33,11 +33,11 @@ type SplatFieldWasmPackedDataOptions = {
 | Name | Type | Required | Description |
 | --- | --- | --- | --- |
 | `sources` | `SplatFieldWasmSources` | Yes | Channels to replace. An omitted property preserves its current source; an explicit `null` removes that channel and its WasmGPU-managed GPU copy. |
-| `options.splatCount` | `number` | No | Active record count. If omitted, the first active source determines the count from its complete records; all other active channels must cover the same count. |
+| `options.splatCount` | `number` | No | Active record count. If omitted, [refreshFromWasm](./createsplatfield-refreshfromwasm.md) determines the count from the first attached view. |
 | `options.capacity` | `number` | No | Non-negative record-capacity hint applied to each channel supplied in this call. It can reserve reusable GPU capacity but does not change `splatCount`. |
-| `options.keepCPUData` | `boolean` | No | Whether refreshed active records are copied into retained CPU arrays for record inspection and CPU-derived operations. |
+| `options.keepCPUData` | `boolean` | No | Copy active records for CPU inspection. Omitting the option preserves the current setting, initially `false`. |
 | `options.recomputeBounds` | `boolean` | No | Recompute non-explicit bounds from center/opacity and scale data during refresh. Explicit bounds are preserved. |
-| `options.shDegree` | `0 \| 1 \| 2 \| 3` | Conditional | Required when installing spherical-harmonic data unless the field already has an active SH degree. |
+| `options.shDegree` | <code>0 &#124; 1 &#124; 2 &#124; 3</code> | Conditional | Required when installing spherical-harmonic data unless the field already has an active SH degree. |
 
 ## Data layout and validation
 

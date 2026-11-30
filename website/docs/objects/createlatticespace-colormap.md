@@ -2,9 +2,7 @@
 
 ## Summary
 
-`createLatticeSpace#colormap` selects a built-in colormap name, `"custom"`, or a `Colormap` object for scalar rendering.
-
-When selecting `"custom"`, assign `colormapStops` after changing `colormap` so the custom-stop configuration is applied with the new selection.
+createLatticeSpace#colormap selects the gradient used to render scalar cells. Assign a built-in name or a map from [color.map.fromStops](./color-map-fromstops.md). The default is `"viridis"`.
 
 ## Syntax
 
@@ -12,7 +10,11 @@ When selecting `"custom"`, assign `colormapStops` after changing `colormap` so t
 LatticeSpace.colormap: LatticeSpaceColormap | Colormap
 ```
 
-## See Also
+## Notes
 
-- [createLatticeSpace#colormapStops](./createlatticespace-colormapstops.md)
+Assignment invalidates the renderer's bind-group key and emits a `"colormap"` visual-change event. The assigned map is borrowed. Adjust [scaleTransform](./createlatticespace-scaletransform.md) to change how values map to the gradient.
+
+## See Also
+- [color.map.fromStops](./color-map-fromstops.md)
+
 - [createLatticeSpace#getColormapForBinding](./createlatticespace-getcolormapforbinding.md)
