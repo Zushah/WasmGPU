@@ -1,9 +1,0 @@
-WasmGPU history stub
-
-This file's contents were removed from the Git history of main to reduce the repository's size.
-Benchmark plots are no longer tracked. Regenerate them from this run's JSON logs with:
-python benchmarks/analysis/report.py <run-directory> --plots-only
-
-path: benchmarks/reports/2026-08-25/11-19-39/plots/interop-webassembly-view-copy-throughput.bench.png
-original-blob: ca3d8e9ddacc173e6eab681b964cd9b7d1213664
-original-size: 44570 bytes

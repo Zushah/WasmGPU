@@ -1,9 +1,0 @@
-WasmGPU history stub
-
-This file's contents were removed from the Git history of main to reduce the repository's size.
-Benchmark plots are no longer tracked. Regenerate them from this run's JSON logs with:
-python benchmarks/analysis/report.py <run-directory> --plots-only
-
-path: benchmarks/reports/2026-10-31/10-41-26/plots/objects-splatfield-refresh-wasm-upload-throughput.bench.png
-original-blob: 5c9036d9c5bc1210635eba3bbd74d07a75233d72
-original-size: 48375 bytes

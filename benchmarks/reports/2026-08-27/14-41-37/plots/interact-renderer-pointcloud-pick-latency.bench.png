@@ -1,9 +1,0 @@
-WasmGPU history stub
-
-This file's contents were removed from the Git history of main to reduce the repository's size.
-Benchmark plots are no longer tracked. Regenerate them from this run's JSON logs with:
-python benchmarks/analysis/report.py <run-directory> --plots-only
-
-path: benchmarks/reports/2026-08-27/14-41-37/plots/interact-renderer-pointcloud-pick-latency.bench.png
-original-blob: 88f7eb56fb15e6d18b7b3ac47c87c104ae7757ca
-original-size: 37288 bytes

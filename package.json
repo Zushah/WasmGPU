@@ -60,6 +60,8 @@
     "bench:interact": "node ./benchmarks/harness/run.js --subsystem=interact",
     "website": "python ./scripts/build_website.py",
     "videos": "python ./scripts/website_videos.py",
+    "videos:fetch": "python ./scripts/videos_branch.py fetch",
+    "videos:publish": "python ./scripts/videos_branch.py publish",
     "logo": "python ./scripts/rasterize_logo.py",
     "start": "npx serve ."
   },

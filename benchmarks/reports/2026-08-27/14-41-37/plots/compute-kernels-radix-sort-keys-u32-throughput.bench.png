@@ -1,9 +1,0 @@
-WasmGPU history stub
-
-This file's contents were removed from the Git history of main to reduce the repository's size.
-Benchmark plots are no longer tracked. Regenerate them from this run's JSON logs with:
-python benchmarks/analysis/report.py <run-directory> --plots-only
-
-path: benchmarks/reports/2026-08-27/14-41-37/plots/compute-kernels-radix-sort-keys-u32-throughput.bench.png
-original-blob: bb4d1a936b3f41c99f05e46c33fcc1af9b13e293
-original-size: 37831 bytes

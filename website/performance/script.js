@@ -13,10 +13,10 @@
     const tableBody = document.getElementById("bench-table-body");
     const catButtons = document.querySelectorAll(".cat-btn");
     const tableTitle = document.getElementById("benchmark-table-title");
-    const BENCHMARK_COMMIT_SHA = "99807460aebfd1f6d7ef2d8fadbeaac3b3bab56c";
+    const BENCHMARK_REF = "v0.11.0";
     const GITHUB_REPOSITORY = "Zushah/WasmGPU";
     const GITHUB_API_ROOT = `https://api.github.com/repos/${GITHUB_REPOSITORY}`;
-    const BENCHMARK_SOURCE_ROOT = `https://github.com/${GITHUB_REPOSITORY}/blob/${BENCHMARK_COMMIT_SHA}/benchmarks/`;
+    const BENCHMARK_SOURCE_ROOT = `https://github.com/${GITHUB_REPOSITORY}/blob/${BENCHMARK_REF}/benchmarks/`;
     let benchmarkData = [];
     let benchmarkGroups = [];
     const fetchJson = async (url) => {
@@ -42,16 +42,16 @@
             if (![medianNum, meanNum, p95Num].every(Number.isFinite)) continue;
             rows.push({ name, size, medianNum, meanNum, p95Num, median, mean, p95, unit });
         }
-        if (!rows.length) throw new Error("The selected commit contains no parseable benchmark results.");
+        if (!rows.length) throw new Error("The selected ref contains no parseable benchmark results.");
         return rows;
     };
     const loadBenchmarkData = async () => {
-        const commit = await fetchJson(`${GITHUB_API_ROOT}/commits/${BENCHMARK_COMMIT_SHA}`);
+        const commit = await fetchJson(`${GITHUB_API_ROOT}/commits/${BENCHMARK_REF}`);
         const tree = await fetchJson(`${GITHUB_API_ROOT}/git/trees/${commit.commit.tree.sha}?recursive=1`);
         const reports = tree.tree.filter((entry) => entry.type === "blob" && /^benchmarks\/reports\/[^/]+\/[^/]+\/SUMMARY\.bench\.md$/.test(entry.path)).map((entry) => entry.path).sort((a, b) => a.localeCompare(b));
         const reportPath = reports.at(-1);
-        if (!reportPath) throw new Error("The selected commit contains no benchmark summary report.");
-        const reportUrl = `https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/${BENCHMARK_COMMIT_SHA}/${reportPath}`;
+        if (!reportPath) throw new Error("The selected ref contains no benchmark summary report.");
+        const reportUrl = `https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/${BENCHMARK_REF}/${reportPath}`;
         const response = await fetch(reportUrl);
         if (!response.ok) throw new Error(`GitHub returned ${response.status} for ${reportPath}`);
         return parseBenchmarkSummary(await response.text());
@@ -210,7 +210,7 @@
     body.setAttribute("data-theme", savedTheme === "light" ? "light" : "dark");
     if (themeToggleIcon) themeToggleIcon.textContent = savedTheme === "light" ? "dark_mode" : "light_mode";
     const showBenchmarkLoadError = (error) => {
-        if (chartsContainer) chartsContainer.innerHTML = `<div class="benchmark-load-state">Unable to load benchmark results for <code>${BENCHMARK_COMMIT_SHA}</code>.</div>`;
+        if (chartsContainer) chartsContainer.innerHTML = `<div class="benchmark-load-state">Unable to load benchmark results for <code>${BENCHMARK_REF}</code>.</div>`;
         if (tableBody) tableBody.innerHTML = `<tr><td colspan="6" class="benchmark-load-cell">${error.message}</td></tr>`;
     };
     const initializeBenchmarks = async () => {

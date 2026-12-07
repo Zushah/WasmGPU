@@ -18,6 +18,8 @@ Outputs per video, all generated and never hand-edited:
 - `./assets/videos/<name>.vtt` (captions generated from the narration)
 - `./assets/images/website-video-<name>.png` (poster title card)
 
+The outputs are generated locally, ignored by Git on `main`, and published on the `videos` branch, which always holds one commit with the current set. After reviewing a render, the human publishes it with `npm run videos:publish` and pushes `videos`. `$maintain-docs` never publishes or fetches.
+
 The title and end cards show `v<version>` read from `./package.json`, so every video must be re-rendered once for each release after the version is bumped.
 
 ## Altitude: a fixed sample of a growing surface

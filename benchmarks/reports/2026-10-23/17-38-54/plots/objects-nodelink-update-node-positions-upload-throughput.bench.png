@@ -1,9 +1,0 @@
-WasmGPU history stub
-
-This file's contents were removed from the Git history of main to reduce the repository's size.
-Benchmark plots are no longer tracked. Regenerate them from this run's JSON logs with:
-python benchmarks/analysis/report.py <run-directory> --plots-only
-
-path: benchmarks/reports/2026-10-23/17-38-54/plots/objects-nodelink-update-node-positions-upload-throughput.bench.png
-original-blob: d49a68241f87a73de9fc7e47a32424d91bf7c402
-original-size: 47881 bytes

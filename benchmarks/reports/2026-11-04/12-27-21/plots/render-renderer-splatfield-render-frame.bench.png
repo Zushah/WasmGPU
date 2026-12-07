@@ -1,9 +1,0 @@
-WasmGPU history stub
-
-This file's contents were removed from the Git history of main to reduce the repository's size.
-Benchmark plots are no longer tracked. Regenerate them from this run's JSON logs with:
-python benchmarks/analysis/report.py <run-directory> --plots-only
-
-path: benchmarks/reports/2026-11-04/12-27-21/plots/render-renderer-splatfield-render-frame.bench.png
-original-blob: 01593164c9553e6992cf90ef55e11c10e2a6bc99
-original-size: 39721 bytes

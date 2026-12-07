@@ -1,9 +1,0 @@
-WasmGPU history stub
-
-This file's contents were removed from the Git history of main to reduce the repository's size.
-Benchmark plots are no longer tracked. Regenerate them from this run's JSON logs with:
-python benchmarks/analysis/report.py <run-directory> --plots-only
-
-path: benchmarks/reports/2026-11-12/15-33-04/plots/render-renderer-occlusion-culling-render-frame.bench.png
-original-blob: d8b575d9a8529999374e82bbc9ea8c27404829dd
-original-size: 39135 bytes

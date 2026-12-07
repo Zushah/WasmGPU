@@ -14,10 +14,11 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const MACHINE_PATH = resolve(ROOT, "benchmarks/machine.local.json");
 const validSubsystems = new Set(["math", "objects", "compute", "scaling", "gltf", "interop", "render", "interact"]);
 const args = process.argv.slice(2);
-const unknown = args.filter((arg) => arg.startsWith("--") && arg !== "--full" && arg !== "--tracked" && arg !== "--allow-fallback" && arg !== "--linux-browser" && !arg.startsWith("--subsystem=") && !arg.startsWith("--windows-browser="));
-if (unknown.length) throw new Error(`Unknown benchmark option: ${unknown[0]}. Supported options are --full, --tracked, --allow-fallback, --linux-browser, --windows-browser=<path>, and --subsystem=<name>.`);
+const unknown = args.filter((arg) => arg.startsWith("--") && arg !== "--full" && arg !== "--tracked" && arg !== "--plots" && arg !== "--allow-fallback" && arg !== "--linux-browser" && !arg.startsWith("--subsystem=") && !arg.startsWith("--windows-browser="));
+if (unknown.length) throw new Error(`Unknown benchmark option: ${unknown[0]}. Supported options are --full, --tracked, --plots, --allow-fallback, --linux-browser, --windows-browser=<path>, and --subsystem=<name>.`);
 const mode = args.includes("--full") ? "full" : "quick";
 const tracked = args.includes("--tracked");
+const plots = args.includes("--plots");
 const allowFallback = args.includes("--allow-fallback");
 const linuxBrowser = args.includes("--linux-browser");
 const windowsBrowserArguments = args.filter((arg) => arg.startsWith("--windows-browser=")).map((arg) => arg.slice("--windows-browser=".length));
@@ -85,7 +86,8 @@ try {
     console.log(`WasmGPU ${mode} benchmarks (${output.results.length} benchmarks)`);
     for (const result of output.results) for (const benchmarkCase of result.cases) console.log(`${result.subsystem}/${result.name} n=${benchmarkCase.size}: ${benchmarkCase.statistics.median.toFixed(3)} ${result.unit}`);
     console.log(`Logs: ${logsDir}`);
-    const analysis = spawn("python3", [resolve(ROOT, "benchmarks/analysis/report.py"), runDir], { cwd: ROOT, stdio: "inherit" });
+    const analysis = spawn("python3", [resolve(ROOT, "benchmarks/analysis/report.py"), runDir, ...(plots ? ["--plots"] : [])], { cwd: ROOT, stdio: "inherit" });
     const analysisCode = await new Promise((resolveCode) => analysis.on("exit", resolveCode));
-    if (analysisCode !== 0) console.warn("Benchmark JSON is complete, but Python summary/plot generation failed. Run 'python -m pip install numpy matplotlib' and run 'python benchmarks/analysis/report.py benchmarks/reports/YYYY-MM-DD/HH-MM-SS'.");
+    const analysisCommand = `python benchmarks/analysis/report.py benchmarks/reports/${date}/${time}${plots ? " --plots" : ""}`;
+    if (analysisCode !== 0) console.warn(plots ? `Benchmark JSON is complete, but Python summary/plot generation failed. The summary needs only Python, and plots also need NumPy and Matplotlib. Run 'python -m pip install numpy matplotlib' and run '${analysisCommand}'.` : `Benchmark JSON is complete, but Python summary generation failed. The summary needs only Python. Run '${analysisCommand}'.`);
 } finally { try { await browserSession?.close(); } finally { server.kill("SIGTERM"); } }

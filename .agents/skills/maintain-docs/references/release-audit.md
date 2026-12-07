@@ -14,7 +14,7 @@ Record:
 - version precondition results;
 - initial `git status --short`;
 - documentation sections present at audit time;
-- overview videos present at audit time, with their committed narration word estimates, chapter counts, and caption durations from `docs_stats.py --no-pages`;
+- overview videos present at audit time, with their committed narration word estimates and chapter counts and their published caption durations from `docs_stats.py --no-pages`;
 - the paths this release run will change (see "Preserve boundaries" in `SKILL.md`);
 - explicit out-of-scope release files.
 

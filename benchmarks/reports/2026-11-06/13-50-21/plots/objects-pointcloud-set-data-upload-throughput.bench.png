@@ -1,9 +1,0 @@
-WasmGPU history stub
-
-This file's contents were removed from the Git history of main to reduce the repository's size.
-Benchmark plots are no longer tracked. Regenerate them from this run's JSON logs with:
-python benchmarks/analysis/report.py <run-directory> --plots-only
-
-path: benchmarks/reports/2026-11-06/13-50-21/plots/objects-pointcloud-set-data-upload-throughput.bench.png
-original-blob: 350efa7cde4b1872fe52f5c9cbeed0965b63e69d
-original-size: 46464 bytes

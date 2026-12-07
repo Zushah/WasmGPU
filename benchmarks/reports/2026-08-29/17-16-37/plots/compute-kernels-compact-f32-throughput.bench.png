@@ -1,9 +1,0 @@
-WasmGPU history stub
-
-This file's contents were removed from the Git history of main to reduce the repository's size.
-Benchmark plots are no longer tracked. Regenerate them from this run's JSON logs with:
-python benchmarks/analysis/report.py <run-directory> --plots-only
-
-path: benchmarks/reports/2026-08-29/17-16-37/plots/compute-kernels-compact-f32-throughput.bench.png
-original-blob: fa30dc68bba9b95818809ee6a5d4348a09972ed7
-original-size: 46964 bytes

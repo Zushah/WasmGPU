@@ -312,7 +312,7 @@ The committed `CHANGELOG.md` entry reuses these highlights in the same order and
 
 ### Make sure the overview videos are current
 
-The overview videos show the package version on their title and end cards, so every release needs a current render of all nine. This step must finish before metrics, because the `.vtt` captions count toward the workspace diff.
+The overview videos show the package version on their title and end cards, so every release needs a current render of all nine. The rendered files are ignored on `main` and do not count toward the release metrics. Finish this step before metrics anyway, so that the human can publish the renders to the `videos` branch before pushing the release commit.
 
 1. Run:
 
@@ -325,6 +325,7 @@ The overview videos show the package version on their title and end cards, so ev
 4. After a successful render, run `python ./.agents/skills/prepare-release/scripts/video_record.py write <rendered names>` and re-run `check`.
 5. If rendering cannot run in this environment, stop before computing metrics. Report the exact error and ask the human to run the command; resume from this step afterward.
 6. Never hand-edit `./assets/videos/`, the `website-video-*.png` posters, or the render record.
+7. Never run `npm run videos:publish` or `npm run videos:fetch`, or push the `videos` branch. Publishing the renders belongs to the human.
 
 
 ### Check the website visuals before metrics
@@ -351,8 +352,8 @@ Repeat the checks in "Check the website visuals" immediately before computing me
 
 4. Compute release-diff metrics from the baseline release to the complete current workspace:
    - Include committed changes, staged and unstaged tracked changes, and intended nonignored untracked release files.
-   - Include documentation and regenerated video outputs.
-   - Exclude cache files and ignored ephemeral output.
+   - Include documentation.
+   - Exclude cache files and ignored output, including the overview videos, captions, and posters.
 
 5. Record additions and deletions to four significant figures and changed-file count as a whole integer in the homepage compare row.
 
@@ -382,6 +383,7 @@ Repeat the checks in "Check the website visuals" immediately before computing me
     - validation results;
     - intentional old-version matches, including documentation-owned version strings left for the human;
     - blockers, uncertainties, and out-of-scope follow-ups;
+    - a reminder that the human reviews the renders, runs `npm run videos:publish`, and pushes the `videos` branch with the command it prints before pushing the release commit, because the website deploys the videos from that branch;
     - every website-visual warning, repeated in full under a `Website visuals` heading, or a statement that all website-visual checks passed.
 
     State explicitly that the skill did not commit, tag, push, publish, create a GitHub release, run benchmarks, edit or capture the website visuals, or visually approve the website, website visuals, or videos.
@@ -444,7 +446,8 @@ For the current repository, expect release preparation to touch some or all of:
 - `./release/WasmGPU.iife.min.js`
 - `./release/wasm.js`
 - `./release/wasm.wasm`
-- `./assets/videos/<name>.mp4`, `./assets/videos/<name>.vtt`, and `./assets/images/website-video-<name>.png`, only through `npm run videos` for stale videos
+
+It also renders stale overview videos through `npm run videos`. Their outputs, `./assets/videos/<name>.mp4`, `./assets/videos/<name>.vtt`, and `./assets/images/website-video-<name>.png`, are ignored on `main`, and the human publishes them on the `videos` branch.
 
 The human owns `./package.json`, `./package-lock.json`, and the `Latest release` line of `./ARCHITECTURE.md`, and updates them before any mode runs. The human also owns `./assets/website-visuals.html` and `./assets/images/website-visual-*.png`, which this skill only checks.
 

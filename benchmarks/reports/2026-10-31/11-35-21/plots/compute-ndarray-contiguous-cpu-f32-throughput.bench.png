@@ -1,9 +1,0 @@
-WasmGPU history stub
-
-This file's contents were removed from the Git history of main to reduce the repository's size.
-Benchmark plots are no longer tracked. Regenerate them from this run's JSON logs with:
-python benchmarks/analysis/report.py <run-directory> --plots-only
-
-path: benchmarks/reports/2026-10-31/11-35-21/plots/compute-ndarray-contiguous-cpu-f32-throughput.bench.png
-original-blob: 54a27df1bf1709a845b35949c190f92d0f01aab0
-original-size: 49389 bytes

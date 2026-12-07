@@ -8,9 +8,11 @@ website/build/
 playwright-report/
 blob-report/
 test-results/
+assets/videos/
+assets/images/website-video-*.png
 benchmarks/machine.local.json
 benchmarks/reports/**/logs/*.bench.local.json
-benchmarks/reports/**/plots/*.bench.local.png
+benchmarks/reports/**/plots/
 benchmarks/reports/**/*.bench.local.md
 __pycache__/
 *.py[cod]

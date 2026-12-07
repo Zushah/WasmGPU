@@ -60,7 +60,7 @@ Pass 1 is the `release` or `maintain` implementation. `refine` passes are number
 
 ## Anti-patterns
 
-These are the anti-patterns that `c30335d` had to clean up across the tree. Treat each as a `defect`:
+These are the anti-patterns that `e42e815` had to clean up across the tree. Treat each as a `defect`:
 
 - placeholder sections such as `## Type Details` with a comment-only code block, or "No additional descriptor expansion is required";
 - examples that misread results, such as reading a packed `f32` value as `u32` bits;
@@ -77,7 +77,7 @@ These are drift patterns to prevent. Treat each as a `defect`:
 
 ## Worked example
 
-`compute.kernels.argReduceF32` before `c30335d`:
+`compute.kernels.argReduceF32` before `e42e815`:
 
 ```markdown
 ## Returns

@@ -2,18 +2,10 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at http://mozilla.org/MPL/2.0/.
 
+import argparse
 import json
 import os
-import sys
 from pathlib import Path
-
-os.environ.setdefault("MPLCONFIGDIR", "/tmp/wasmgpu-matplotlib")
-
-try:
-    import matplotlib.pyplot as plt
-    import numpy as np
-except ImportError as error:
-    raise SystemExit(f"Analysis dependencies are unavailable ({error}). Install with: python3 -m pip install numpy matplotlib")
 
 def load_run(run_dir):
     logs_dir = run_dir / "logs"
@@ -42,11 +34,7 @@ def load_run(run_dir):
         results.append(result)
     return manifest, results, local
 
-def generate(run_dir):
-    manifest, results, local = load_run(run_dir)
-    artifact_marker = ".bench.local" if local else ".bench"
-    plots = run_dir / "plots"
-    plots.mkdir(exist_ok=True)
+def write_summary(run_dir, manifest, results, artifact_marker):
     adapter = manifest["adapter"]
     adapter_label = adapter.get("description") or adapter.get("device") or " / ".join(filter(None, [adapter.get("vendor"), adapter.get("architecture")])) or "unreported"
     machine = manifest["machine"]
@@ -80,29 +68,53 @@ def generate(run_dir):
         "| Benchmark | Size | Median | Mean | p95 |", "|---|---:|---:|---:|---:|"
     ]
     for result in results:
-        x, y = [], []
         for case in result["cases"]:
             stats = case["statistics"]
             lines.append(f"| {result['subsystem']}/{result['name']} | {case['size']:,} | {stats['median']:.4g} {result['unit']} | {stats['mean']:.4g} | {stats['p95']:.4g} |")
-            x.append(case["size"])
-            y.append(stats["median"])
-        if len(x) > 1:
-            figure, axis = plt.subplots(figsize=(7, 4))
-            axis.plot(np.asarray(x), np.asarray(y), marker="o")
-            axis.set_xscale("log")
-            axis.set_xlabel("Workload size")
-            axis.set_ylabel(f"Median ({result['unit']})")
-            axis.set_title(result["name"])
-            axis.grid(True, alpha=0.25)
-            figure.tight_layout()
-            figure.savefig(plots / f"{result['subsystem']}-{result['name']}{artifact_marker}.png", dpi=140)
-            plt.close(figure)
     summary = run_dir / f"SUMMARY{artifact_marker}.md"
     summary.write_text("\n".join(lines) + "\n")
     print(f"Summary: {summary}")
+
+def write_plots(run_dir, results, artifact_marker):
+    os.environ.setdefault("MPLCONFIGDIR", "/tmp/wasmgpu-matplotlib")
+    try:
+        import matplotlib.pyplot as plt
+        import numpy as np
+    except ImportError as error:
+        raise SystemExit(f"Analysis dependencies are unavailable ({error}). Install with: python3 -m pip install numpy matplotlib")
+    plottable = [result for result in results if len(result["cases"]) > 1]
+    if not plottable:
+        return
+    plots = run_dir / "plots"
+    plots.mkdir(exist_ok=True)
+    for result in plottable:
+        x = [case["size"] for case in result["cases"]]
+        y = [case["statistics"]["median"] for case in result["cases"]]
+        figure, axis = plt.subplots(figsize=(7, 4))
+        axis.plot(np.asarray(x), np.asarray(y), marker="o")
+        axis.set_xscale("log")
+        axis.set_xlabel("Workload size")
+        axis.set_ylabel(f"Median ({result['unit']})")
+        axis.set_title(result["name"])
+        axis.grid(True, alpha=0.25)
+        figure.tight_layout()
+        figure.savefig(plots / f"{result['subsystem']}-{result['name']}{artifact_marker}.png", dpi=140)
+        plt.close(figure)
     print(f"Plots: {plots}")
 
+def generate(run_dir, summary=True, plots=False):
+    manifest, results, local = load_run(run_dir)
+    artifact_marker = ".bench.local" if local else ".bench"
+    if summary:
+        write_summary(run_dir, manifest, results, artifact_marker)
+    if plots:
+        write_plots(run_dir, results, artifact_marker)
+
 if __name__ == "__main__":
-    if len(sys.argv) != 2:
-        raise SystemExit("Usage: python benchmarks/analysis/report.py <run-directory>")
-    generate(Path(sys.argv[1]).resolve())
+    parser = argparse.ArgumentParser(usage="python benchmarks/analysis/report.py <run-directory> [--plots | --plots-only]", description="Summarize a benchmark run from its JSON logs, and optionally plot it.")
+    parser.add_argument("run_directory", metavar="<run-directory>", type=Path)
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument("--plots", action="store_true", help="write the summary and the plots")
+    selection.add_argument("--plots-only", action="store_true", help="write only the plots")
+    args = parser.parse_args()
+    generate(args.run_directory.resolve(), summary=not args.plots_only, plots=args.plots or args.plots_only)

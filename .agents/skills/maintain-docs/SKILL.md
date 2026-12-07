@@ -47,32 +47,34 @@ If any check fails, stop before auditing or editing. Report exactly which file a
 Each refine session must start with every earlier pass staged, so `git diff` shows only this pass and `git diff --cached` shows earlier passes. Before any other work, confirm that both commands print nothing:
 
 ```bash
-git diff --name-only -- website/docs scripts/website_videos.py assets/videos "assets/images/website-video-*.png"
-git ls-files --others --exclude-standard -- website/docs scripts/website_videos.py assets/videos "assets/images/website-video-*.png"
+git diff --name-only -- website/docs scripts/website_videos.py
+git ls-files --others --exclude-standard -- website/docs scripts/website_videos.py
 ```
 
 If either prints anything, stop and ask the human to review and run:
 
 ```bash
-git add website/docs scripts/website_videos.py assets/videos "assets/images/website-video-*.png"
+git add website/docs scripts/website_videos.py
 ```
+
+Rendered video outputs are ignored by Git on `main`, so they never appear in these commands. The human reviews them locally, publishes them with `npm run videos:publish`, and pushes the `videos` branch.
 
 When resuming a pass in a later session, the human stages again first, so the unstaged diff stays limited to the current session's work. Never stage files yourself.
 
 ## Preserve boundaries
 
 1. Snapshot `git status --short` before working. Preserve all pre-existing changes, staged and unstaged.
-2. You may read and write anywhere in the local checkout and run npm scripts, including `npm run build`, `npm run test`, `npm run restore`, `npm run website`, and `npm run videos`. Use that access only for the scope below.
+2. You may read and write anywhere in the local checkout and run npm scripts, including `npm run build`, `npm run test`, `npm run restore`, `npm run website`, and `npm run videos`, but not `npm run videos:publish` or `npm run videos:fetch`. Use that access only for the scope below.
 3. Use only read-only git commands, such as `status`, `diff`, `log`, `show`, `ls-files`, `grep`, `blame`, `rev-parse`, `describe`, `merge-base`, `cat-file`, and `tag --list`. The single exception is `git restore` under these limits:
    - only `git restore <explicit paths>`, which restores the working tree from the index;
    - never `--staged`, `--source`, `.`, `:/`, or any pathspec broader than the files you mean;
    - only on paths that had no unstaged changes in your starting snapshot, so you only discard your own work.
 
-   Never run `git add`, `commit`, `stash`, `reset`, `checkout`, `switch`, `clean`, `rm`, `mv`, `merge`, `rebase`, `cherry-pick`, `fetch`, `pull`, `push`, or tag creation.
+   Never run `git add`, `commit`, `stash`, `reset`, `checkout`, `switch`, `clean`, `rm`, `mv`, `merge`, `rebase`, `cherry-pick`, `fetch`, `pull`, `push`, or tag creation. Never run `npm run videos:publish` or `npm run videos:fetch` either, because they change refs or fetch. If the published videos are missing locally, ask the human to run `npm run videos:fetch`.
 4. Keep changes in scope. A run may change only:
    - Markdown under `./website/docs/**`;
    - video sections of `./scripts/website_videos.py`, as defined in [`./references/videos.md`](references/videos.md);
-   - generated video outputs under `./assets/videos/` and `./assets/images/website-video-*.png`, and only through `npm run videos`;
+   - generated video outputs under `./assets/videos/` and `./assets/images/website-video-*.png`, which are ignored on `main`, and only through `npm run videos`;
    - ledgers and reports under the gitignored `./.cache/`;
    - scratch work under the gitignored `./.tmp/`.
 5. Treat everything else as out of scope even though you can write it, including `./ARCHITECTURE.md`, `./README.md`, `./CHANGELOG.md`, `./website/home/`, `./website/examples/`, `./website/performance/`, `./website/docs/script.js`, `./website/docs/style.css`, `./mkdocs.yaml`, other scripts, source, tests, examples, benchmarks, assets, and package files. Report needed changes there as follow-ups. Report engine source defects as findings; do not repair them.
@@ -80,7 +82,7 @@ When resuming a pass in a later session, the human stages again first, so the un
    - Run `npm run build` only when `./release/` and `./wasm/` had no unstaged changes in your starting snapshot, and only to exercise a documentation example against current source.
    - Afterwards, run `npm run restore` (`git restore release wasm`) so those directories match the index again.
    - If they had unstaged changes at the start, do not build or restore; `$prepare-release` may own them.
-7. `npm run website` writes only the gitignored `./website/build/`. Use it as a build check and treat new MkDocs warnings about pages you touched as findings.
+7. `npm run website` writes only the gitignored `./website/build/`, and refuses to build when overview media are missing. Use it as a build check and treat new MkDocs warnings about pages you touched as findings.
 8. Do not generate page prose from declarations or bulk-create reference pages with a script. Write and review prose by hand.
 9. Create new or touched documentation files with LF line endings and exactly one final newline.
 10. Preserve the current documentation layout, namepaths, filenames, headings, tables, examples, terminology, and `See Also` conventions unless the task explicitly corrects a convention.
@@ -145,7 +147,7 @@ Before writing:
 6. Run `npm run website` as a build check.
 7. Run `git diff --check`, inspect `git diff --name-status`, and compare the final status with the initial snapshot. Confirm that `./release/` and `./wasm/` are as you found them.
 8. Search for the dynamically derived stale terms and old target-version strings.
-9. Report changed, renamed, and removed pages; video changes and render results; validation and statistics results; unresolved uncertainty; outward links for `$prepare-release`; and out-of-scope release work. Recommend that the human stage the result and run `refine` pass 2.
+9. Report changed, renamed, and removed pages; video changes and render results; validation and statistics results; unresolved uncertainty; outward links for `$prepare-release`; and out-of-scope release work. When videos were rendered, remind the human to review them and then publish them with `npm run videos:publish`. Recommend that the human stage the result and run `refine` pass 2.
 
 ## Run maintain mode
 
@@ -266,7 +268,8 @@ Run `./.agents/skills/maintain-docs/scripts/docs_stats.py` from the repository r
   - `internal-detail`;
   - `stale-identifier`;
   - `stale-source-path`;
-  - `unrendered`: the section changed but its outputs did not.
+  - `unrendered`: the section changed but its local outputs still match the published `videos` branch, or are missing.
+- Video outputs, and the baseline captions of refs that do not contain them, are compared with the local `videos` branch, or else with `origin/videos`. The script never fetches. When neither ref exists, it reports that and skips the `unrendered` check.
 - Pass `--json <path>` under `./.cache/` to keep a machine-readable report.
 
 ## Use the video record

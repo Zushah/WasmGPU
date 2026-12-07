@@ -1,9 +1,0 @@
-WasmGPU history stub
-
-This file's contents were removed from the Git history of main to reduce the repository's size.
-Benchmark plots are no longer tracked. Regenerate them from this run's JSON logs with:
-python benchmarks/analysis/report.py <run-directory> --plots-only
-
-path: benchmarks/reports/2026-10-23/17-38-54/plots/compute-ndarray-resize-cpu-linear-f32-throughput.bench.png
-original-blob: f25de16253f80b8075d92b8c2668d9db38173437
-original-size: 46941 bytes

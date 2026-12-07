@@ -1,9 +1,0 @@
-WasmGPU history stub
-
-This file's contents were removed from the Git history of main to reduce the repository's size.
-Benchmark plots are no longer tracked. Regenerate them from this run's JSON logs with:
-python benchmarks/analysis/report.py <run-directory> --plots-only
-
-path: benchmarks/reports/2026-10-25/06-55-02/plots/compute-readbackring-read-throughput.bench.png
-original-blob: d9449641206b5b1b8d48b132f68be4f8667ed5c6
-original-size: 46566 bytes

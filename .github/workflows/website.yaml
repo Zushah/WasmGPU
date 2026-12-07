@@ -11,6 +11,8 @@ on:
       - mkdocs.yaml
       - .github/workflows/website.yaml
 
+  workflow_dispatch:
+
 permissions:
   contents: read
   pages: write
@@ -29,6 +31,15 @@ jobs:
       -
         name: Checkout
         uses: actions/checkout@v7
+      -
+        name: Checkout videos
+        uses: actions/checkout@v7
+        with:
+          ref: videos
+          path: .videos
+      -
+        name: Copy videos
+        run: cp -R ./.videos/assets/. ./assets/
       -
         name: Setup Python
         uses: actions/setup-python@v7

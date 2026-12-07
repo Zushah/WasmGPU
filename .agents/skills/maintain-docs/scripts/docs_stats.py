@@ -24,6 +24,7 @@ from pathlib import Path
 DOCS_ROOT = Path("website/docs")
 VIDEO_SCRIPT = Path("scripts/website_videos.py")
 VIDEOS_DIR = Path("assets/videos")
+VIDEOS_REFS = ["refs/heads/videos", "refs/remotes/origin/videos"]
 SOURCE_DIRS = [Path("typescript"), Path("python"), Path("wgsl")]
 LIB_DECLARATIONS = [
     Path("node_modules/typescript/lib"),
@@ -111,7 +112,7 @@ class VideoStats:
     caption_seconds: float | None
     head_caption_seconds: float | None
     narration_changed: bool
-    outputs_changed: bool
+    outputs_changed: bool | None
     flags: list[str] = field(default_factory=list)
     details: dict[str, list[str]] = field(default_factory=dict)
 
@@ -393,13 +394,20 @@ def stale_source_paths(comments: str) -> list[str]:
                 stale.append(expanded)
     return sorted(set(stale))
 
-def outputs_changed(name: str, ref: str) -> bool:
+def published_videos_ref() -> str | None:
+    for ref in VIDEOS_REFS:
+        if git("rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}", check=False).strip():
+            return ref
+    return None
+
+def outputs_changed(name: str, videos_ref: str | None) -> bool | None:
+    if videos_ref is None:
+        return None
     paths = [VIDEOS_DIR / f"{name}.mp4", VIDEOS_DIR / f"{name}.vtt", Path("assets/images") / f"website-video-{name}.png"]
-    args = ["diff", "--quiet"]
-    if ref != "index":
-        args.append(ref)
-    args += ["--", *[path.as_posix() for path in paths]]
-    return subprocess.run(["git", *args]).returncode != 0
+    for path in paths:
+        if path.is_file() and git("hash-object", "--", path.as_posix()).strip() != git("rev-parse", "--verify", "--quiet", f"{videos_ref}:{path.as_posix()}", check=False).strip():
+            return True
+    return False
 
 def analyze_videos(args: argparse.Namespace, identifiers: set[str]) -> list[VideoStats]:
     if not VIDEO_SCRIPT.is_file():
@@ -411,11 +419,15 @@ def analyze_videos(args: argparse.Namespace, identifiers: set[str]) -> list[Vide
         before = video_model(before_source)
     except SyntaxError:
         before = {}
+    videos_ref = published_videos_ref()
     rows: list[VideoStats] = []
     for name, current in after.items():
         previous = before.get(name)
         caption_words, caption_seconds = parse_vtt((VIDEOS_DIR / f"{name}.vtt").read_text(encoding="utf-8") if (VIDEOS_DIR / f"{name}.vtt").is_file() else None)
-        _, head_seconds = parse_vtt(read_baseline(args.video_against, VIDEOS_DIR / f"{name}.vtt"))
+        head_captions = read_baseline(args.video_against, VIDEOS_DIR / f"{name}.vtt")
+        if head_captions is None and videos_ref is not None:
+            head_captions = read_baseline(videos_ref, VIDEOS_DIR / f"{name}.vtt")
+        _, head_seconds = parse_vtt(head_captions)
         narration_changed = previous is None or previous["section"] != current["section"]
         row = VideoStats(
             name=name,
@@ -427,7 +439,7 @@ def analyze_videos(args: argparse.Namespace, identifiers: set[str]) -> list[Vide
             caption_seconds=caption_seconds,
             head_caption_seconds=head_seconds,
             narration_changed=narration_changed,
-            outputs_changed=outputs_changed(name, args.video_against),
+            outputs_changed=outputs_changed(name, videos_ref),
         )
         if row.before_words:
             change = (row.after_words - row.before_words) / row.before_words
@@ -456,9 +468,9 @@ def analyze_videos(args: argparse.Namespace, identifiers: set[str]) -> list[Vide
         if paths:
             row.flags.append("stale-source-path")
             row.details["stale-source-path"] = paths
-        if narration_changed and not row.outputs_changed:
+        if narration_changed and row.outputs_changed is False:
             row.flags.append("unrendered")
-            row.details["unrendered"] = [f"section differs from {args.video_against} but its MP4, VTT, and poster do not"]
+            row.details["unrendered"] = [f"section differs from {args.video_against} but its MP4, VTT, and poster match {videos_ref} or are missing"]
         rows.append(row)
     return rows
 
@@ -488,11 +500,14 @@ def print_report(args: argparse.Namespace, pages: list[PageStats], deleted: list
         for path in deleted:
             print(f"- deleted: {path}")
     if not args.no_videos and videos:
-        print(f"\n# Overview videos (baseline: {args.video_against})")
+        videos_ref = published_videos_ref()
+        print(f"\n# Overview videos (baseline: {args.video_against}; outputs: {videos_ref or 'unknown'})")
+        if videos_ref is None:
+            print("No videos branch found locally, so rendered outputs were not compared. Ask the human to run 'npm run videos:fetch'.")
         for row in videos:
             change = f"{(row.after_words - row.before_words) / row.before_words:+.1%}" if row.before_words else "n/a"
             duration = f"{row.caption_seconds:.1f}s" if row.caption_seconds is not None else "n/a"
-            print(f"- {row.name}: narration {row.before_words}->{row.after_words} ({change}), chapters {len(row.after_chapters or [])}, captions {row.caption_words} words / {duration}, narration-changed={row.narration_changed}, outputs-changed={row.outputs_changed}{' | ' + ', '.join(row.flags) if row.flags else ''}")
+            print(f"- {row.name}: narration {row.before_words}->{row.after_words} ({change}), chapters {len(row.after_chapters or [])}, captions {row.caption_words} words / {duration}, narration-changed={row.narration_changed}, outputs-changed={'unknown' if row.outputs_changed is None else row.outputs_changed}{' | ' + ', '.join(row.flags) if row.flags else ''}")
             flags += len(row.flags)
             for flag in row.flags:
                 for detail in row.details.get(flag, [])[:12]:

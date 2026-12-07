@@ -1,9 +1,0 @@
-WasmGPU history stub
-
-This file's contents were removed from the Git history of main to reduce the repository's size.
-Benchmark plots are no longer tracked. Regenerate them from this run's JSON logs with:
-python benchmarks/analysis/report.py <run-directory> --plots-only
-
-path: benchmarks/reports/2026-11-26/08-19-27/plots/compute-ndarray-resize-gpu-cubic-antialias-f32-throughput.bench.png
-original-blob: 0e79107b8d490612bd8719ab66278fd0a7a6ceb0
-original-size: 43905 bytes

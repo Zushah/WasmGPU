@@ -125,7 +125,7 @@ Do not assume this list names every future release-facing surface.
 After writing both cache files:
 
 1. summarize the major release themes;
-2. summarize the expected tracked write set, including any videos to render;
+2. summarize the expected tracked write set and any videos to render;
 3. call out blockers, uncertainties, broken documentation links, documentation-owned follow-ups, and website-visual warnings;
 4. state the validation sequence expected during `prepare`;
 5. state that no tracked release files were edited;

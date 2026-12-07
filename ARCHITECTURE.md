@@ -1,8 +1,8 @@
 # WasmGPU Architecture
 
-Latest commit: Monday, November 30, 2026, [**`current`**](https://github.com/Zushah/WasmGPU/commit/HEAD).
+Latest commit: Monday, December 7, 2026, [**`current`**](https://github.com/Zushah/WasmGPU/commit/HEAD).
 
-Parent commit: Friday, November 27, 2026, [**`66bb243`**](https://github.com/Zushah/WasmGPU/commit/66bb243).
+Parent commit: Monday, November 30, 2026, [**`6a0387e`**](https://github.com/Zushah/WasmGPU/commit/6a0387e).
 
 Latest release: Monday, November 30, 2026, [**`v0.11.0`**](https://github.com/Zushah/WasmGPU/releases/tag/v0.11.0).
 
@@ -1013,10 +1013,10 @@ Important files and directories:
 - `./benchmarks/harness/`: Node browser orchestration, native-adapter policy, warmup and sample lifecycle, statistics, structured reporting, and shared browser-side execution.
 - `./benchmarks/manifest.js` and `./benchmarks/**/*.bench.js` files: explicit registration plus self-contained definitions for representative subsystem workloads.
 - `./benchmarks/machine.example.json`: committed template for required manually declared machine facts, as the completed `./benchmarks/machine.local.json` is ignored.
-- `./benchmarks/analysis/`: NumPy and Matplotlib post-processing that creates Markdown summaries and PNG plots.
-- `./benchmarks/reports/`: chronological local or opt-in tracked run directories. Each stores its environment manifest and per-benchmark JSON logs under `logs/`, PNG charts under `plots/`, and a Markdown summary at the run root. Tracked artifacts use `.bench` before the extension, whereas local artifacts use `.bench.local` and are ignored by Git.
+- `./benchmarks/analysis/`: Python post-processing that creates Markdown summaries by default with only the standard library, and PNG plots with NumPy and Matplotlib when `--plots` or `--plots-only` is passed.
+- `./benchmarks/reports/`: chronological local or opt-in tracked run directories. Each stores its environment manifest and per-benchmark JSON logs under `logs/`, a Markdown summary at the run root, and optional PNG charts under `plots/`. Tracked artifacts use `.bench` before the extension, whereas local artifacts use `.bench.local` and are ignored by Git. `plots/` directories are ignored in every run, because plots can be regenerated from the JSON logs.
 
-Benchmarks import `./release/WasmGPU.js`, use quick workloads by default, and accept `--full` for larger workloads and more samples. Executable files follow `./benchmarks/<subsystem>/<owner>-<operation>-<type>.bench.js`, and `./benchmarks/harness/` defines how samples are warmed up and timed. `--tracked` selects trackable report filenames and cannot be combined with the diagnostic-only fallback override. Native hosts launch local Chromium, while under WSL2 the harness automatically drives native Windows Chrome or Edge over the Chrome DevTools Protocol against the WSL-served bundle, which `--windows-browser` and `--linux-browser` override; adapter validation is identical for either launch path. Reports distinguish controller and browser environments and record the actual WebGPU adapter separately from the physical GPU. Normal and tracked runs reject unidentified, software, and fallback adapters. GPU measurements wait for submitted work where completion is part of the stated metric. Resources owned by a workload are destroyed during teardown.
+Benchmarks import `./release/WasmGPU.js`, use quick workloads by default, and accept `--full` for larger workloads and more samples. Executable files follow `./benchmarks/<subsystem>/<owner>-<operation>-<type>.bench.js`, and `./benchmarks/harness/` defines how samples are warmed up and timed. `--tracked` selects trackable report filenames and cannot be combined with the diagnostic-only fallback override, and `--plots` adds plots to the automatic summary. Native hosts launch local Chromium, while under WSL2 the harness automatically drives native Windows Chrome or Edge over the Chrome DevTools Protocol against the WSL-served bundle, which `--windows-browser` and `--linux-browser` override; adapter validation is identical for either launch path. Reports distinguish controller and browser environments and record the actual WebGPU adapter separately from the physical GPU. Normal and tracked runs reject unidentified, software, and fallback adapters. GPU measurements wait for submitted work where completion is part of the stated metric. Resources owned by a workload are destroyed during teardown.
 
 ### 2.14. Documentation and website
 
@@ -1033,17 +1033,18 @@ Important files and directories:
 - `./website/docs/`: MkDocs documentation source.
 - `./website/home/`: homepage source copied to the website root during generation.
 - `./website/examples/`: examples page source copied beside the generated example pages.
-- `./website/performance/`: performance page source with benchmark data and charts fetched dynamically based on the latest benchmark report in the GitHub repository.
+- `./website/performance/`: performance page source with benchmark data and charts fetched dynamically from the newest benchmark report at the release tag named by `BENCHMARK_REF` in `./website/performance/script.js`.
 - `./website/build/`: generated website output.
 - `./mkdocs.yaml`: MkDocs configuration for documentation pages.
-- `./scripts/build_website.py`: website build script. It copies website files, assets without `./assets/videos/`, examples, performance, and `./release/WasmGPU.min.js`, rewrites the copied examples from local `./release/` imports to the pinned `./release/` URLs, runs MkDocs, and copies the assets including `./assets/videos/` only into the documentation output.
+- `./scripts/build_website.py`: website build script. It copies website files, assets without `./assets/videos/`, examples, performance, and `./release/WasmGPU.min.js`, rewrites the copied examples from local `./release/` imports to the pinned `./release/` URLs, runs MkDocs, and copies the assets including `./assets/videos/` only into the documentation output. It refuses to build when a video, caption, or poster that the documentation references is missing.
 - `./scripts/website_videos.py`: documentation video generator. It renders the narrated overview videos, WebVTT captions, and poster title cards with Manim and offline Kokoro text-to-speech, bootstraps its own Python 3.11-3.13 virtual environment under `./tools/videos/`, and is run with `npm run videos`.
+- `./scripts/videos_branch.py`: overview media publisher and fetcher. `npm run videos:publish` builds the local `videos` branch from the rendered files without pushing it, and `npm run videos:fetch` copies the published files into `./assets/`.
 - `./.agents/skills/maintain-docs/`: OpenAI Codex skill for auditing, writing, refining, maintaining, and verifying Markdown documentation under `./website/docs/` and the narrated overview videos generated by `./scripts/website_videos.py`.
-- `./.github/workflows/website.yaml`: GitHub Pages workflow for website deployment.
+- `./.github/workflows/website.yaml`: GitHub Pages workflow for website deployment. It checks out the `videos` branch beside `main` and copies its media into `./assets/` before building. Because a push to `videos` does not trigger it, it can also be run manually through `workflow_dispatch`.
 
 `./scripts/build_website.py` writes generated website output under `./website/build/`. That directory is not present in the codebase unless the website build has been run locally.
 
-The documentation index page and the eight section index pages under `./website/docs/` embed the generated overview videos from `./assets/videos/` with their WebVTT captions and poster title cards.
+The documentation index page and the eight section index pages under `./website/docs/` embed the generated overview videos from `./assets/videos/` with their WebVTT captions and poster title cards. These media come from the `videos` branch rather than `main`.
 
 `./website/docs/`, `./website/home/`, `./website/examples/`, `./website/performance/`, `./README.md`, and `./CHANGELOG.md` are release-facing sources. They are often updated significantly during release work, not for every source change.
 
@@ -1085,12 +1086,19 @@ Architectural role:
 Important files and directories:
 
 - `./assets/`: static images and assets used by documentation, the website, or examples.
-- `./assets/videos/`: generated MP4 documentation overview videos and their WebVTT captions.
+- `./assets/videos/`: generated MP4 documentation overview videos and their WebVTT captions. This directory and the `./assets/images/website-video-*.png` poster title cards are generated locally or fetched from the `videos` branch, and are ignored on `main`.
 - `./assets/fonts/`: Montserrat and Ubuntu Mono fonts with their OFL and UFL license texts, used by logo and video generation.
 - `./LICENSE.md`: project license (MPL-2.0).
 - `./.gitignore`: ignored build and local files.
 - `./.gitattributes`: line endings, linguist options, and generated files.
 - `./.github/`: workflow configuration.
+
+The repository has two long-lived branches:
+
+- `main` is the source of everything except the overview media.
+- `videos` holds the current overview videos, captions, and poster title cards at the same paths as in the `main` working tree, plus a short `README.md`. It is always exactly one commit with no parent, which `npm run videos:publish` replaces and the human pushes with `--force-with-lease`. It is never tagged, merged, or branched from, so replaced renders do not accumulate in clones.
+
+The history of `main` before December 7, 2026 contains small text stubs in place of past MP4 renders and benchmark plot PNGs. Each stub names its path, original blob, and original size.
 
 These files are not part of the runtime architecture, but they affect packaging, website output, and repository maintenance.
 
@@ -1188,7 +1196,7 @@ Release-update convention:
 - `./website/` contains the website and documentation and is usually updated significantly only when a new WasmGPU version is released.
 - `./CHANGELOG.md` is usually updated significantly only when a new version is released.
 - `./README.md` is usually updated significantly only when a new version is released.
-- The generated documentation videos, captions, and title cards are release-facing website assets, usually regenerated only when a new version is released.
+- The generated documentation videos, captions, and title cards are release-facing website assets, usually regenerated only when a new version is released. They are published on the `videos` branch and never committed to `main`.
 - Small fixes to those files may happen outside a release, such as typo fixes or small bug and documentation corrections.
 - `./ARCHITECTURE.md` is different: update it whenever there is a significant source-code architecture change, not only when preparing a release.
 
@@ -1208,11 +1216,13 @@ During non-release development, generated changes under `./wasm/` and `./release
 
 During an approved `$prepare-release` `prepare` run, update the target release version and date in the `releaseBanner` literal in `./esbuild.config.js` before running `npm run build`. The JavaScript build automatically emits that banner followed by one empty line at the start of `./release/WasmGPU.js`, `./release/WasmGPU.min.js`, `./release/WasmGPU.iife.min.js`, and `./release/wasm.js`. Note that the binary `./release/wasm.wasm` should remain unbannered. Do not manually edit generated files under `./release/` or `./wasm/`. `$prepare-release` `verify` mode does not run `npm run build` because verification must preserve the prepared artifacts.
 
-Release preparation makes sure the overview videos are current before it derives the homepage's bundle metrics and release-delta counts from the final bannered artifacts and the complete workspace as `./.agents/skills/prepare-release/SKILL.md` defines, uses `npm run website` only as a build-process check because visual website and video approval remains manual, and does not run benchmarks.
+Release preparation makes sure the overview videos are current so that the human can publish them before pushing the release commit, although they do not count toward release metrics. It derives the homepage's bundle metrics and release-delta counts from the final bannered artifacts and the complete workspace as `./.agents/skills/prepare-release/SKILL.md` defines, uses `npm run website` only as a build-process check because visual website and video approval remains manual, and does not run benchmarks.
 
-`npm run videos` regenerates the committed documentation videos, captions, and title cards from `./scripts/website_videos.py`, which keeps each video's narration, on-screen content, and `# Sources:` comment in its own banner-delimited section. Intermediate media, the voice cache, the text-to-speech model, and the virtual environment stay in the gitignored `./tools/videos/` directory. Generated video outputs should not be edited by hand. The title and end cards read the version from `./package.json`, so every release re-renders the videos after the version is bumped; both skills record renders in the gitignored `./.cache/videos-v<version>.json` and re-render only videos that are stale for the current version.
+`npm run videos` regenerates the documentation videos, captions, and title cards under `./assets/` from `./scripts/website_videos.py`, which keeps each video's narration, on-screen content, and `# Sources:` comment in its own banner-delimited section. Intermediate media, the voice cache, the text-to-speech model, and the virtual environment stay in the gitignored `./tools/videos/` directory. Generated video outputs should not be edited by hand. The title and end cards read the version from `./package.json`, so every release re-renders the videos after the version is bumped; both skills record renders in the gitignored `./.cache/videos-v<version>.json` and re-render only videos that are stale for the current version.
 
-Website generation uses `npm run website`, which runs `./scripts/build_website.py`. That script reads `./release/WasmGPU.min.js`, copies assets and examples, rewrites the copied examples from their local `./release/` imports to the pinned v0.11.0 CDN `./release/` URLs, and writes output under `./website/build/`. The repository examples therefore exercise the current local bundles, while the generated website examples continue to exercise the documented v0.11.0 release.
+Generated media and benchmark plots never go into `main`. After reviewing a render, a human developer publishes it with `npm run videos:publish`, which replaces the local `videos` commit and prints the push command. Push `videos` before the `main` commit that depends on it, or run the website workflow manually after updating `videos` alone. Benchmark plots stay local and are regenerated with `python benchmarks/analysis/report.py <run-directory> --plots-only`.
+
+Website generation uses `npm run website`, which runs `./scripts/build_website.py`. Fresh clones need `npm run videos:fetch` first, because the overview media are not on `main`. That script reads `./release/WasmGPU.min.js`, copies assets and examples, rewrites the copied examples from their local `./release/` imports to the pinned v0.11.0 CDN `./release/` URLs, and writes output under `./website/build/`. The repository examples therefore exercise the current local bundles, while the generated website examples continue to exercise the documented v0.11.0 release.
 
 ### 3.10. Validation commands
 
@@ -1246,6 +1256,7 @@ Use the commands from `./package.json`:
 | `npm run lint:rs` | Check Rust linting with Clippy. |
 | `npm run bench` | Run the quick benchmark suite and report. |
 | `npm run bench -- --full` | Run the full benchmark suite and report. |
+| `npm run bench -- --plots` | Run the quick benchmark suite and report with plots. |
 | `npm run bench:render` | Run render benchmarks. |
 | `npm run bench:compute` | Run compute benchmarks. |
 | `npm run bench:math` | Run math benchmarks. |
@@ -1254,8 +1265,10 @@ Use the commands from `./package.json`:
 | `npm run bench:gltf` | Run glTF benchmarks. |
 | `npm run bench:interop` | Run interop benchmark. |
 | `npm run bench:interact` | Run interact benchmarks. |
-| `npm run website` | Build the website into `./website/build/`. |
+| `npm run website` | Build the website into `./website/build/`. Fresh clones need `npm run videos:fetch` first. |
 | `npm run videos` | Generate the documentation overview videos, captions, and title cards via `./scripts/website_videos.py`. |
+| `npm run videos:fetch` | Copy the published overview media from the `videos` branch into `./assets/`. |
+| `npm run videos:publish` | Replace the local `videos` branch with the current overview media, without pushing it. |
 | `npm run logo` | Regenerate logo raster assets via `./scripts/rasterize_logo.py`. |
 
 The appropriate minimum depends on the change. Documentation-only changes usually need Markdown review. TypeScript behavior changes need at least `npm run build:ts` and focused tests. Rust, shader, or bundle changes need the matching build steps.

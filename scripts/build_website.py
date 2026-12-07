@@ -3,6 +3,7 @@
 # file, You can obtain one at http://mozilla.org/MPL/2.0/.
 
 from __future__ import annotations
+import re
 import shutil
 import subprocess
 import sys
@@ -12,6 +13,7 @@ ROOT_DIR = Path(__file__).resolve().parents[1]
 WEBSITE_DIR = ROOT_DIR / "website"
 BUILD_DIR = WEBSITE_DIR / "build"
 HOME_SOURCE_DIR = WEBSITE_DIR / "home"
+DOCS_SOURCE_DIR = WEBSITE_DIR / "docs"
 EXAMPLES_PAGE_SOURCE_DIR = WEBSITE_DIR / "examples"
 PERFORMANCE_PAGE_SOURCE_DIR = WEBSITE_DIR / "performance"
 ASSETS_SOURCE_DIR = ROOT_DIR / "assets"
@@ -28,6 +30,7 @@ LOCAL_ESM_IMPORT = 'import { WasmGPU } from "../release/WasmGPU.min.js";'
 CDN_ESM_IMPORT = 'import { WasmGPU } from "https://cdn.jsdelivr.net/gh/Zushah/WasmGPU@0.11.0/release/WasmGPU.min.js";'
 EXCLUDED_ASSETS_PATTERNS = ["website-visuals.html"]
 ROOT_EXCLUDED_ASSETS_PATTERNS = [*EXCLUDED_ASSETS_PATTERNS, "videos"]
+OVERVIEW_MEDIA_PATTERN = re.compile(r"assets/((?:videos/|images/website-video-)[^\s\"'()<>?#]+)")
 
 def ensure_required_paths() -> None:
     required_paths = [
@@ -46,6 +49,12 @@ def ensure_required_paths() -> None:
     for path in required_paths:
         if not path.exists():
             raise FileNotFoundError(f"Required path not found: {path}")
+
+def ensure_overview_media() -> None:
+    references = {match for page in DOCS_SOURCE_DIR.rglob("*.md") for match in OVERVIEW_MEDIA_PATTERN.findall(page.read_text(encoding="utf-8"))}
+    missing = sorted(reference for reference in references if not (ASSETS_SOURCE_DIR / reference).is_file())
+    if missing:
+        raise FileNotFoundError("Missing overview media:\n" + "\n".join(f"  ./assets/{reference}" for reference in missing) + "\nGet the published files with 'npm run videos:fetch', or render them with 'npm run videos'.")
 
 def reset_build_directory() -> None:
     if BUILD_DIR.exists():
@@ -100,6 +109,7 @@ def copy_docs_assets() -> None:
 
 def main() -> int:
     ensure_required_paths()
+    ensure_overview_media()
     reset_build_directory()
     copy_homepage_files()
     copy_assets()

@@ -1,9 +1,0 @@
-WasmGPU history stub
-
-This file's contents were removed from the Git history of main to reduce the repository's size.
-Benchmark plots are no longer tracked. Regenerate them from this run's JSON logs with:
-python benchmarks/analysis/report.py <run-directory> --plots-only
-
-path: benchmarks/reports/2026-11-30/11-30-26/plots/objects-latticespace-set-data-upload-throughput.bench.png
-original-blob: aa699d4d3f3e6b7cb7d193fdbaac316f77ed297e
-original-size: 42018 bytes
