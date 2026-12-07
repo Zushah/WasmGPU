@@ -1,0 +1,151 @@
+WEBVTT
+
+00:00:02.800 --> 00:00:07.608
+Interoperability covers three memory workflows: WasmGPU's own
+
+00:00:07.708 --> 00:00:10.907
+driver memory, arenas inside it, and data
+
+00:00:11.007 --> 00:00:14.689
+owned by foreign WebAssembly modules or Python.
+
+00:00:16.600 --> 00:00:21.546
+WasmGPU.driver exposes the Rust driver's own linear memory,
+
+00:00:21.646 --> 00:00:25.737
+with typed views and heap or frame-scoped slices.
+
+00:00:26.166 --> 00:00:31.003
+Memory can grow and replace its buffer, so typed views must be reacquired
+
+00:00:31.103 --> 00:00:35.197
+after growth, while slices hand out a fresh view on each call.
+
+00:00:35.600 --> 00:00:38.897
+Shared-memory checks report whether that memory is a
+
+00:00:38.997 --> 00:00:42.817
+SharedArrayBuffer, which the default build does not require.
+
+00:00:44.733 --> 00:00:47.212
+The frame arena is a bump allocator for
+
+00:00:47.312 --> 00:00:50.585
+per-frame scratch data, eight mebibytes by default.
+
+00:00:51.000 --> 00:00:55.412
+Each allocation advances a head pointer, aligned to sixteen bytes
+
+00:00:55.512 --> 00:00:59.646
+by default, and usedBytes and capBytes report the fill level.
+
+00:01:00.066 --> 00:01:05.672
+Reset rewinds the head and advances the epoch, which invalidates every
+
+00:01:05.772 --> 00:01:10.889
+frame slice; WasmGPU.run calls reset at the start of each frame.
+
+00:01:12.800 --> 00:01:15.616
+createHeapArena reserves one block from the
+
+00:01:15.716 --> 00:01:18.737
+WebAssembly heap and bump-allocates inside it.
+
+00:01:19.166 --> 00:01:22.834
+Its slices expire when the arena resets or is destroyed,
+
+00:01:22.934 --> 00:01:26.064
+and destroy returns the whole block to the heap.
+
+00:01:26.466 --> 00:01:29.422
+Heap slices from the driver are different: each
+
+00:01:29.522 --> 00:01:31.764
+stays valid until its own free call.
+
+00:01:33.666 --> 00:01:39.097
+WasmGPU.webassembly wraps another module's instance, exports,
+
+00:01:39.197 --> 00:01:41.545
+or memory, as a WasmModule.
+
+00:01:41.966 --> 00:01:46.333
+Views over that memory take a pointer, a length, and a dtype; the
+
+00:01:46.433 --> 00:01:50.869
+range is validated, and the pointer must be aligned for the dtype.
+
+00:01:51.300 --> 00:01:55.696
+Pointers and lengths can come from exported functions or globals,
+
+00:01:55.796 --> 00:02:00.330
+and refresh re-resolves them after the module reallocates or grows.
+
+00:02:00.733 --> 00:02:05.020
+Geometry and scientific objects borrow these views. After
+
+00:02:05.120 --> 00:02:08.561
+the data changes, refresh the object. The next
+
+00:02:08.661 --> 00:02:12.025
+upload copies the bytes into its GPU buffers.
+
+00:02:13.933 --> 00:02:19.057
+In Pyodide, the Python interop copies a Python buffer into
+
+00:02:19.157 --> 00:02:24.372
+a new CPUndarray, or uploads it straight into a GPUndarray.
+
+00:02:24.800 --> 00:02:28.353
+Strided NumPy views can be copied in either direction.
+
+00:02:28.453 --> 00:02:32.006
+Choose a packed order for the destination, or preserve
+
+00:02:32.106 --> 00:02:34.577
+the source layout and its byte extent.
+
+00:02:35.000 --> 00:02:39.124
+A buffer the interop acquires is released exactly once, even
+
+00:02:39.224 --> 00:02:43.348
+on failure, while a buffer you pass directly stays borrowed.
+
+00:02:43.766 --> 00:02:48.880
+Here the Python helper imports a reversed view, then exports a NumPy copy
+
+00:02:48.980 --> 00:02:53.522
+of the GPU array. The export takes its snapshot when you call it.
+
+00:02:55.433 --> 00:02:59.618
+WasmGPU.webgpu builds bind group layout entries for
+
+00:02:59.718 --> 00:03:04.071
+storage, uniform, sampler, and texture bindings, with
+
+00:03:04.171 --> 00:03:07.600
+compute visibility by default for buffers.
+
+00:03:08.000 --> 00:03:12.806
+Its resource helpers normalize storage buffers, raw GPU buffers,
+
+00:03:12.906 --> 00:03:17.713
+buffer ranges, samplers, and texture views into binding entries.
+
+00:03:18.133 --> 00:03:21.982
+It only describes resources: compute pipelines and custom
+
+00:03:22.082 --> 00:03:24.753
+materials still create and run the work.
+
+00:03:26.666 --> 00:03:31.266
+To recap: driver memory views, the frame arena, heap arenas,
+
+00:03:31.366 --> 00:03:36.828
+foreign module views, Python transfers, and declarative WebGPU layouts.
+
+00:03:38.233 --> 00:03:39.989
+The full reference is in the
+
+00:03:40.089 --> 00:03:43.040
+Interoperability section of the documentation.
