@@ -41,12 +41,20 @@ def write_summary(run_dir, manifest, results, artifact_marker):
     controller = manifest.get("controller", {"environment": "unknown", "platform": manifest.get("platform", "unknown"), "distro": None, "kernel": "unknown"})
     controller_label = " / ".join(filter(None, [controller.get("environment"), controller.get("platform"), controller.get("distro")]))
     browser = manifest["browser"]
+    git = manifest.get("git")
+    commit = []
+    if git:
+        label = f"`{git['commit'][:7]}`"
+        if git.get("repository"):
+            label = f"[{label}]({git['repository']}/commit/{git['commit']})"
+        commit = [f"- Commit: {label}{', with uncommitted changes' if git.get('dirty') else ''}"]
     lines = [
         "# WasmGPU benchmark report",
         "",
         "## Environment",
         "",
         f"- Timestamp: {manifest['timestamp']}",
+        *commit,
         f"- Machine: {machine['label']}",
         f"- Host OS: {machine['hostOS']}",
         f"- Environment: {machine['environment']}",
@@ -81,7 +89,7 @@ def write_plots(run_dir, results, artifact_marker):
         import matplotlib.pyplot as plt
         import numpy as np
     except ImportError as error:
-        raise SystemExit(f"Analysis dependencies are unavailable ({error}). Install with: python3 -m pip install numpy matplotlib")
+        raise SystemExit(f"Analysis dependencies are unavailable ({error}). Install with: python -m pip install numpy matplotlib")
     plottable = [result for result in results if len(result["cases"]) > 1]
     if not plottable:
         return

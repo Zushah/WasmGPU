@@ -11,9 +11,7 @@ test-results/
 assets/videos/
 assets/images/website-video-*.png
 benchmarks/machine.local.json
-benchmarks/reports/**/logs/*.bench.local.json
-benchmarks/reports/**/plots/
-benchmarks/reports/**/*.bench.local.md
+benchmarks/reports/
 __pycache__/
 *.py[cod]
 *.log

@@ -265,6 +265,8 @@ The committed `CHANGELOG.md` entry reuses these highlights in the same order and
    - `./website/performance/index.html`
    - `./website/docs/script.js`
 
+   Also set `BENCHMARK_VERSION` in `./website/performance/script.js` to `v<target-version>`. Until the human publishes that release's report on the `benchmarks` branch, the performance page shows the newest earlier release's report with a short note.
+
    Do not rewrite example descriptions, benchmark report data, benchmark dates, documentation prose, or benchmark claims.
 
 8. Update only release-state metadata in `./ARCHITECTURE.md`:
@@ -384,6 +386,7 @@ Repeat the checks in "Check the website visuals" immediately before computing me
     - intentional old-version matches, including documentation-owned version strings left for the human;
     - blockers, uncertainties, and out-of-scope follow-ups;
     - a reminder that the human reviews the renders, runs `npm run videos:publish`, and pushes the `videos` branch with the command it prints before pushing the release commit, because the website deploys the videos from that branch;
+    - the human's next steps after pushing the release commit: run `npm run build && npm run bench -- --tracked --full && npm run restore` on that commit, which registers the report in `releases.json` on the `benchmarks` branch, then commit it there with the commands the harness prints, so that its message is `chore(release): v<target-version>`, and push `benchmarks`;
     - every website-visual warning, repeated in full under a `Website visuals` heading, or a statement that all website-visual checks passed.
 
     State explicitly that the skill did not commit, tag, push, publish, create a GitHub release, run benchmarks, edit or capture the website visuals, or visually approve the website, website visuals, or videos.
@@ -396,7 +399,7 @@ Repeat the checks in "Check the website visuals" immediately before computing me
    - package, lockfile, and Cargo version consistency;
    - changelog structure and style;
    - README release state, its diagram against `./ARCHITECTURE.md`, and its platform-compatibility tables and review date against current first-party sources;
-   - homepage release state, website footers, and CDN pins;
+   - homepage release state, website footers, CDN pins, and `BENCHMARK_VERSION` in `./website/performance/script.js`;
    - architecture release metadata and header lines;
    - weekday and date consistency, computed with Python `datetime`.
 4. Verify that all expected generated files exist.
@@ -435,6 +438,7 @@ For the current repository, expect release preparation to touch some or all of:
 - `./website/home/index.html`
 - `./website/examples/index.html`
 - `./website/performance/index.html`
+- `./website/performance/script.js`
 - `./website/docs/script.js`
 - `./ARCHITECTURE.md`
 - `./wasm/wasm.d.ts`

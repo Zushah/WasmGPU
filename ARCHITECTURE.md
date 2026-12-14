@@ -1,8 +1,8 @@
 # WasmGPU Architecture
 
-Latest commit: Monday, December 7, 2026, [**`current`**](https://github.com/Zushah/WasmGPU/commit/HEAD).
+Latest commit: Monday, December 14, 2026, [**`current`**](https://github.com/Zushah/WasmGPU/commit/HEAD).
 
-Parent commit: Monday, November 30, 2026, [**`6a0387e`**](https://github.com/Zushah/WasmGPU/commit/6a0387e).
+Parent commit: Monday, December 7, 2026, [**`db34e93`**](https://github.com/Zushah/WasmGPU/commit/db34e93).
 
 Latest release: Monday, November 30, 2026, [**`v0.11.0`**](https://github.com/Zushah/WasmGPU/releases/tag/v0.11.0).
 
@@ -1011,12 +1011,15 @@ Architectural role:
 Important files and directories:
 
 - `./benchmarks/harness/`: Node browser orchestration, native-adapter policy, warmup and sample lifecycle, statistics, structured reporting, and shared browser-side execution.
+- `./benchmarks/harness/git.js`: read-only Git provenance for each run, detection of the `benchmarks` checkout, and release registration in `releases.json`.
 - `./benchmarks/manifest.js` and `./benchmarks/**/*.bench.js` files: explicit registration plus self-contained definitions for representative subsystem workloads.
 - `./benchmarks/machine.example.json`: committed template for required manually declared machine facts, as the completed `./benchmarks/machine.local.json` is ignored.
 - `./benchmarks/analysis/`: Python post-processing that creates Markdown summaries by default with only the standard library, and PNG plots with NumPy and Matplotlib when `--plots` or `--plots-only` is passed.
-- `./benchmarks/reports/`: chronological local or opt-in tracked run directories. Each stores its environment manifest and per-benchmark JSON logs under `logs/`, a Markdown summary at the run root, and optional PNG charts under `plots/`. Tracked artifacts use `.bench` before the extension, whereas local artifacts use `.bench.local` and are ignored by Git. `plots/` directories are ignored in every run, because plots can be regenerated from the JSON logs.
+- `./benchmarks/reports/`: a folder that `main` ignores entirely and that is normally the checkout of the `benchmarks` branch, holding chronological local or opt-in tracked run directories at `YYYY/MM/DD/HH-MM-SS/`. Each stores its environment manifest and per-benchmark JSON logs under `logs/`, a Markdown summary at the run root, and optional PNG charts under `plots/`. Tracked artifacts use `.bench` before the extension and are committed on `benchmarks`, whereas local artifacts use `.bench.local` and are ignored by that branch's `.gitignore`. `plots/` directories are ignored in every run, because plots can be regenerated from the JSON logs. `releases.json` at its root maps each release to its official report folder.
 
 Benchmarks import `./release/WasmGPU.js`, use quick workloads by default, and accept `--full` for larger workloads and more samples. Executable files follow `./benchmarks/<subsystem>/<owner>-<operation>-<type>.bench.js`, and `./benchmarks/harness/` defines how samples are warmed up and timed. `--tracked` selects trackable report filenames and cannot be combined with the diagnostic-only fallback override, and `--plots` adds plots to the automatic summary. Native hosts launch local Chromium, while under WSL2 the harness automatically drives native Windows Chrome or Edge over the Chrome DevTools Protocol against the WSL-served bundle, which `--windows-browser` and `--linux-browser` override; adapter validation is identical for either launch path. Reports distinguish controller and browser environments and record the actual WebGPU adapter separately from the physical GPU. Normal and tracked runs reject unidentified, software, and fallback adapters. GPU measurements wait for submitted work where completion is part of the stated metric. Resources owned by a workload are destroyed during teardown.
+
+Every run manifest records Git provenance from `./benchmarks/harness/git.js`: the measured commit, whether the working tree had uncommitted changes outside the `./release/` and `./wasm/` build outputs, whether the commit is on `origin/main` as of the last fetch, which release it is, if any, and the repository URL, or `null` when Git is unavailable. Summaries of runs with provenance link the measured commit in a `Commit:` line, and older reports have none. Tracked runs only warn, at the start and again at the end, about uncommitted changes, a commit that is not yet on `origin/main`, and a `./benchmarks/reports/` that is not the `benchmarks` checkout. A tracked run of the release commit for the version in `./package.json`, recognized by its `chore(release): v<version>` subject or its `v<version>` tag, registers itself in `releases.json`. Every tracked run ends by printing the commands that commit its report on `benchmarks` with the measured commit's full message and push it. `./benchmarks/README.md` describes the setup and workflow.
 
 ### 2.14. Documentation and website
 
@@ -1033,7 +1036,7 @@ Important files and directories:
 - `./website/docs/`: MkDocs documentation source.
 - `./website/home/`: homepage source copied to the website root during generation.
 - `./website/examples/`: examples page source copied beside the generated example pages.
-- `./website/performance/`: performance page source with benchmark data and charts fetched dynamically from the newest benchmark report at the release tag named by `BENCHMARK_REF` in `./website/performance/script.js`.
+- `./website/performance/`: performance page source with benchmark data and charts fetched dynamically from the `benchmarks` branch.
 - `./website/build/`: generated website output.
 - `./mkdocs.yaml`: MkDocs configuration for documentation pages.
 - `./scripts/build_website.py`: website build script. It copies website files, assets without `./assets/videos/`, examples, performance, and `./release/WasmGPU.min.js`, rewrites the copied examples from local `./release/` imports to the pinned `./release/` URLs, runs MkDocs, and copies the assets including `./assets/videos/` only into the documentation output. It refuses to build when a video, caption, or poster that the documentation references is missing.
@@ -1093,12 +1096,13 @@ Important files and directories:
 - `./.gitattributes`: line endings, linguist options, and generated files.
 - `./.github/`: workflow configuration.
 
-The repository has two long-lived branches:
+The repository has three long-lived branches:
 
-- `main` is the source of everything except the overview media.
-- `videos` holds the current overview videos, captions, and poster title cards at the same paths as in the `main` working tree, plus a short `README.md`. It is always exactly one commit with no parent, which `npm run videos:publish` replaces and the human pushes with `--force-with-lease`. It is never tagged, merged, or branched from, so replaced renders do not accumulate in clones.
+- `main` is the source of everything except the overview media and the tracked benchmark reports.
+- `videos` holds the current overview videos, captions, and poster title cards at the same paths as in the `main` working tree, plus a short `README.md`. It is always exactly one commit with no parent, which `npm run videos:publish` replaces and is pushed to the remote with `--force-with-lease`. It is never tagged, merged, or branched from, so replaced renders do not accumulate in clones.
+- `benchmarks` holds the tracked benchmark reports at `./YYYY/MM/DD/HH-MM-SS/`, plus a short `README.md`, a `.gitignore` for local artifacts and plots, and `releases.json`. It is checked out at `./benchmarks/reports/` as a worktree inside the `main` working tree. It is add-only: each commit adds one report and reuses the full commit message of the `main` commit that the report measured, and the branch is never force-pushed, rebased, tagged, or merged.
 
-The history of `main` before December 7, 2026 contains small text stubs in place of past MP4 renders and benchmark plot PNGs. Each stub names its path, original blob, and original size.
+The history of `main` before the commit on December 7, 2026 contains small text stubs in place of past MP4 renders and benchmark plot PNGs. Each stub names its path, original blob, and original size. Up to the commit on December 14, 2026 that moved them to the `benchmarks` branch, the history of `main` also holds the tracked benchmark reports at their old `./benchmarks/reports/YYYY-MM-DD/HH-MM-SS/` paths.
 
 These files are not part of the runtime architecture, but they affect packaging, website output, and repository maintenance.
 
@@ -1197,6 +1201,7 @@ Release-update convention:
 - `./CHANGELOG.md` is usually updated significantly only when a new version is released.
 - `./README.md` is usually updated significantly only when a new version is released.
 - The generated documentation videos, captions, and title cards are release-facing website assets, usually regenerated only when a new version is released. They are published on the `videos` branch and never committed to `main`.
+- The release commit sets `BENCHMARK_VERSION` in `./website/performance/script.js` to the new version. After it is pushed, a tracked full benchmark of that commit should be run, which registers itself in `releases.json`, and the report should be committed on the `benchmarks` branch with the message `chore(release): v<version>`.
 - Small fixes to those files may happen outside a release, such as typo fixes or small bug and documentation corrections.
 - `./ARCHITECTURE.md` is different: update it whenever there is a significant source-code architecture change, not only when preparing a release.
 
@@ -1220,7 +1225,7 @@ Release preparation makes sure the overview videos are current so that the human
 
 `npm run videos` regenerates the documentation videos, captions, and title cards under `./assets/` from `./scripts/website_videos.py`, which keeps each video's narration, on-screen content, and `# Sources:` comment in its own banner-delimited section. Intermediate media, the voice cache, the text-to-speech model, and the virtual environment stay in the gitignored `./tools/videos/` directory. Generated video outputs should not be edited by hand. The title and end cards read the version from `./package.json`, so every release re-renders the videos after the version is bumped; both skills record renders in the gitignored `./.cache/videos-v<version>.json` and re-render only videos that are stale for the current version.
 
-Generated media and benchmark plots never go into `main`. After reviewing a render, a human developer publishes it with `npm run videos:publish`, which replaces the local `videos` commit and prints the push command. Push `videos` before the `main` commit that depends on it, or run the website workflow manually after updating `videos` alone. Benchmark plots stay local and are regenerated with `python benchmarks/analysis/report.py <run-directory> --plots-only`.
+Generated media, benchmark reports, and benchmark plots never go into `main`. After reviewing a render, it is published with `npm run videos:publish`, which replaces the local `videos` commit and prints the push command. Push `videos` before the `main` commit that depends on it, or run the website workflow manually after updating `videos` alone. Tracked benchmark reports are committed on the `benchmarks` branch, and benchmark plots stay local and are regenerated with `python benchmarks/analysis/report.py <run-directory> --plots-only`.
 
 Website generation uses `npm run website`, which runs `./scripts/build_website.py`. Fresh clones need `npm run videos:fetch` first, because the overview media are not on `main`. That script reads `./release/WasmGPU.min.js`, copies assets and examples, rewrites the copied examples from their local `./release/` imports to the pinned v0.11.0 CDN `./release/` URLs, and writes output under `./website/build/`. The repository examples therefore exercise the current local bundles, while the generated website examples continue to exercise the documented v0.11.0 release.
 

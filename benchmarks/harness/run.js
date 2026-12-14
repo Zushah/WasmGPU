@@ -9,9 +9,11 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { controllerMetadata, createBenchmarkPage, launchBenchmarkBrowser } from "./browser-launcher.js";
+import { isReportsCheckout, readProvenance, registerRelease } from "./git.js";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const MACHINE_PATH = resolve(ROOT, "benchmarks/machine.local.json");
+const REPORTS_DIR = resolve(ROOT, "benchmarks/reports");
 const validSubsystems = new Set(["math", "objects", "compute", "scaling", "gltf", "interop", "render", "interact"]);
 const args = process.argv.slice(2);
 const unknown = args.filter((arg) => arg.startsWith("--") && arg !== "--full" && arg !== "--tracked" && arg !== "--plots" && arg !== "--allow-fallback" && arg !== "--linux-browser" && !arg.startsWith("--subsystem=") && !arg.startsWith("--windows-browser="));
@@ -32,10 +34,22 @@ const machine = JSON.parse(readFileSync(MACHINE_PATH, "utf8"));
 for (const field of ["label", "hostOS", "environment", "cpu", "gpu", "ram", "storage"]) if (typeof machine[field] !== "string" || !machine[field].trim()) throw new Error(`benchmarks/machine.local.json is incomplete: '${field}' must be a non-empty string.`);
 if (!existsSync(resolve(ROOT, "release/WasmGPU.js"))) throw new Error("Missing release/WasmGPU.js. Run 'npm run build' before benchmarking.");
 
+const provenance = readProvenance(ROOT);
+const warnings = [];
+if (tracked) {
+    if (!provenance) warnings.push("Git is unavailable, so this report will not record the measured commit.");
+    if (provenance?.dirty) warnings.push(`The working tree has uncommitted changes outside ./release/ and ./wasm/, so this report does not exactly measure ${provenance.commit.slice(0, 7)}.`);
+    if (provenance?.onOriginMain === false) warnings.push(`${provenance.commit.slice(0, 7)} is not on origin/main as of the last fetch, so the report's commit link will not resolve until it is pushed.`);
+    if (!isReportsCheckout(REPORTS_DIR)) warnings.push("./benchmarks/reports/ is not the benchmarks branch checkout, so this report cannot be committed there. See benchmarks/README.md to set it up.");
+}
+const warn = () => { for (const warning of warnings) console.warn(`Warning: ${warning}`); };
+warn();
+
 const stamp = new Date();
 const date = stamp.toLocaleDateString("en-CA");
 const time = stamp.toLocaleTimeString("en-GB", { hour12: false }).replaceAll(":", "-");
-const runDir = resolve(ROOT, "benchmarks/reports", date, time);
+const folder = `${date.replaceAll("-", "/")}/${time}`;
+const runDir = resolve(REPORTS_DIR, folder);
 const logsDir = resolve(runDir, "logs");
 const artifactMarker = tracked ? ".bench" : ".bench.local";
 const port = 4280 + Math.floor(Math.random() * 500);
@@ -75,6 +89,7 @@ try {
         mode,
         subsystems: selected,
         tracked,
+        git: provenance,
         machine,
         node: process.version,
         controller: controllerMetadata(),
@@ -86,8 +101,17 @@ try {
     console.log(`WasmGPU ${mode} benchmarks (${output.results.length} benchmarks)`);
     for (const result of output.results) for (const benchmarkCase of result.cases) console.log(`${result.subsystem}/${result.name} n=${benchmarkCase.size}: ${benchmarkCase.statistics.median.toFixed(3)} ${result.unit}`);
     console.log(`Logs: ${logsDir}`);
-    const analysis = spawn("python3", [resolve(ROOT, "benchmarks/analysis/report.py"), runDir, ...(plots ? ["--plots"] : [])], { cwd: ROOT, stdio: "inherit" });
+    const analysis = spawn("python", [resolve(ROOT, "benchmarks/analysis/report.py"), runDir, ...(plots ? ["--plots"] : [])], { cwd: ROOT, stdio: "inherit" });
     const analysisCode = await new Promise((resolveCode) => analysis.on("exit", resolveCode));
-    const analysisCommand = `python benchmarks/analysis/report.py benchmarks/reports/${date}/${time}${plots ? " --plots" : ""}`;
+    const analysisCommand = `python benchmarks/analysis/report.py benchmarks/reports/${folder}${plots ? " --plots" : ""}`;
     if (analysisCode !== 0) console.warn(plots ? `Benchmark JSON is complete, but Python summary/plot generation failed. The summary needs only Python, and plots also need NumPy and Matplotlib. Run 'python -m pip install numpy matplotlib' and run '${analysisCommand}'.` : `Benchmark JSON is complete, but Python summary generation failed. The summary needs only Python. Run '${analysisCommand}'.`);
+    if (tracked && provenance?.release) {
+        const { path, previous } = registerRelease(REPORTS_DIR, provenance.release, folder);
+        console.log(`Registered ${provenance.release} as ${folder} in ${path}.`);
+        if (previous) console.log(`Note: ${provenance.release} was registered as ${previous} before, and that entry was overwritten.`);
+    }
+    if (tracked) {
+        warn();
+        if (provenance) console.log(`Commit and push this report on the benchmarks branch:\n\ngit -C benchmarks/reports add -A\ngit log -1 --format=%B ${provenance.commit} | git -C benchmarks/reports commit -F -\ngit -C benchmarks/reports push origin benchmarks\n`);
+    }
 } finally { try { await browserSession?.close(); } finally { server.kill("SIGTERM"); } }

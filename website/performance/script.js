@@ -13,16 +13,30 @@
     const tableBody = document.getElementById("bench-table-body");
     const catButtons = document.querySelectorAll(".cat-btn");
     const tableTitle = document.getElementById("benchmark-table-title");
-    const BENCHMARK_REF = "v0.11.0";
+    const reportCopy = document.getElementById("benchmark-report-copy");
+    const BENCHMARK_VERSION = "v0.11.0";
     const GITHUB_REPOSITORY = "Zushah/WasmGPU";
-    const GITHUB_API_ROOT = `https://api.github.com/repos/${GITHUB_REPOSITORY}`;
-    const BENCHMARK_SOURCE_ROOT = `https://github.com/${GITHUB_REPOSITORY}/blob/${BENCHMARK_REF}/benchmarks/`;
+    const BENCHMARK_REPORTS_ROOT = `https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/benchmarks/`;
+    let benchmarkSourceRoot = `https://github.com/${GITHUB_REPOSITORY}/blob/${BENCHMARK_VERSION}/benchmarks/`;
     let benchmarkData = [];
     let benchmarkGroups = [];
-    const fetchJson = async (url) => {
-        const response = await fetch(url, { headers: { Accept: "application/vnd.github+json" } });
-        if (!response.ok) throw new Error(`GitHub returned ${response.status} for ${url}`);
-        return response.json();
+    const fetchText = async (path) => {
+        const response = await fetch(`${BENCHMARK_REPORTS_ROOT}${path}`);
+        if (!response.ok) throw new Error(`GitHub returned ${response.status} for ${path} on the benchmarks branch`);
+        return response.text();
+    };
+    const parseVersion = (version) => {
+        const match = /^v(\d+)\.(\d+)\.(\d+)$/.exec(version);
+        return match ? match.slice(1).map(Number) : null;
+    };
+    const compareVersions = (a, b) => {
+        const left = parseVersion(a), right = parseVersion(b);
+        for (let i = 0; i < 3; i++) if (left[i] !== right[i]) return left[i] - right[i];
+        return 0;
+    };
+    const formatReportDate = (folder) => {
+        const [year, month, day] = folder.split("/").map(Number);
+        return new Date(Date.UTC(year, month - 1, day)).toLocaleDateString("en-US", { timeZone: "UTC", year: "numeric", month: "long", day: "numeric" });
     };
     const parseBenchmarkSummary = (markdown) => {
         const rows = [];
@@ -46,15 +60,16 @@
         return rows;
     };
     const loadBenchmarkData = async () => {
-        const commit = await fetchJson(`${GITHUB_API_ROOT}/commits/${BENCHMARK_REF}`);
-        const tree = await fetchJson(`${GITHUB_API_ROOT}/git/trees/${commit.commit.tree.sha}?recursive=1`);
-        const reports = tree.tree.filter((entry) => entry.type === "blob" && /^benchmarks\/reports\/[^/]+\/[^/]+\/SUMMARY\.bench\.md$/.test(entry.path)).map((entry) => entry.path).sort((a, b) => a.localeCompare(b));
-        const reportPath = reports.at(-1);
-        if (!reportPath) throw new Error("The selected ref contains no benchmark summary report.");
-        const reportUrl = `https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/${BENCHMARK_REF}/${reportPath}`;
-        const response = await fetch(reportUrl);
-        if (!response.ok) throw new Error(`GitHub returned ${response.status} for ${reportPath}`);
-        return parseBenchmarkSummary(await response.text());
+        const releases = JSON.parse(await fetchText("releases.json"));
+        const shownVersion = Object.hasOwn(releases, BENCHMARK_VERSION) ? BENCHMARK_VERSION : Object.keys(releases).filter((version) => parseVersion(version) && compareVersions(version, BENCHMARK_VERSION) < 0).sort(compareVersions).at(-1);
+        if (!shownVersion) throw new Error(`The benchmarks branch has no report for ${BENCHMARK_VERSION} or an earlier release.`);
+        const folder = releases[shownVersion];
+        const summary = await fetchText(`${folder}/SUMMARY.bench.md`);
+        const commit = /^- Commit: \[`[0-9a-f]+`\]\(\S+\/commit\/([0-9a-f]{40})\)/m.exec(summary);
+        benchmarkSourceRoot = `https://github.com/${GITHUB_REPOSITORY}/blob/${commit ? commit[1] : shownVersion}/benchmarks/`;
+        const date = formatReportDate(folder);
+        if (reportCopy) reportCopy.textContent = shownVersion === BENCHMARK_VERSION ? `Official report from ${date}.` : `The ${BENCHMARK_VERSION} report isn't published yet, so this is the ${shownVersion} report from ${date}.`;
+        return parseBenchmarkSummary(summary);
     };
     const CHART_PALETTE = {
         mean: "#005a9c",
@@ -77,7 +92,7 @@
         filtered.forEach((row) => {
             const tr = document.createElement("tr");
             tr.innerHTML = `
-                <td><a class="benchmark-source-link" href="${BENCHMARK_SOURCE_ROOT}${row.name}.bench.js" target="_blank" rel="noreferrer">${row.name}</a></td>
+                <td><a class="benchmark-source-link" href="${benchmarkSourceRoot}${row.name}.bench.js" target="_blank" rel="noreferrer">${row.name}</a></td>
                 <td>${row.size}</td>
                 <td>${row.median}</td>
                 <td>${row.mean}</td>
@@ -210,7 +225,8 @@
     body.setAttribute("data-theme", savedTheme === "light" ? "light" : "dark");
     if (themeToggleIcon) themeToggleIcon.textContent = savedTheme === "light" ? "dark_mode" : "light_mode";
     const showBenchmarkLoadError = (error) => {
-        if (chartsContainer) chartsContainer.innerHTML = `<div class="benchmark-load-state">Unable to load benchmark results for <code>${BENCHMARK_REF}</code>.</div>`;
+        if (reportCopy) reportCopy.textContent = `Unable to load the ${BENCHMARK_VERSION} report.`;
+        if (chartsContainer) chartsContainer.innerHTML = `<div class="benchmark-load-state">Unable to load benchmark results for <code>${BENCHMARK_VERSION}</code>.</div>`;
         if (tableBody) tableBody.innerHTML = `<tr><td colspan="6" class="benchmark-load-cell">${error.message}</td></tr>`;
     };
     const initializeBenchmarks = async () => {
