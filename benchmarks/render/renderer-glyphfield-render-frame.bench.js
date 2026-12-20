@@ -11,7 +11,7 @@ export default {
     subsystem: "render",
     type: "frame",
     unit: "ms/frame",
-    description: "Complete Renderer frame latency for one static opaque GlyphField, including command submission and GPU completion.",
+    description: "Sustained complete Renderer frame time for one static opaque GlyphField, including command submission. Frames are submitted back to back, and GPU completion is awaited once per sample.",
     sizes: { quick: [4_096, 32_768], full: [16_384, 131_072, 524_288] },
     warmup: { quick: 8, full: 12 },
     gpu: false,
@@ -43,9 +43,11 @@ export default {
         await engine.gpu.queue.onSubmittedWorkDone();
         return { engine, scene, camera };
     },
-    async run(state) {
+    run(state) {
         state.engine.render(state.scene, state.camera);
-        await state.engine.gpu.queue.onSubmittedWorkDone();
+    },
+    complete(state) {
+        return state.engine.gpu.queue.onSubmittedWorkDone();
     },
     operations() { return 1; },
     workload(size) { return { renderedGlyphFields: 1, glyphs: size, shape: "arrow", viewport: [800, 600] }; },

@@ -11,6 +11,7 @@ import { basename, join } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 
 const WINDOWS_POWERSHELL = "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe";
+const ANTI_THROTTLING_ARGUMENTS = ["--disable-background-timer-throttling", "--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding", "--disable-ipc-flooding-protection"];
 
 const CDP_RELAY = (listenAddress, listenPort, targetPort) => String.raw`
 $source = @"
@@ -172,17 +173,16 @@ const launchWindowsBrowser = async (override) => {
     const profile = mkdtempSync(join(resolveWindowsTemp(), "wasmgpu-bench-"));
     const port = 9223 + Math.floor(Math.random() * 500);
     const relayPort = 10223 + Math.floor(Math.random() * 500);
-    const launchArgs = [
-        `--remote-debugging-port=${port}`,
-        `--user-data-dir=${wslToWindowsPath(profile)}`,
+    const browserArgs = [
         "--no-first-run",
         "--no-default-browser-check",
         "--disable-background-networking",
+        ...ANTI_THROTTLING_ARGUMENTS,
         "--enable-unsafe-webgpu",
         "--enable-features=WebGPU",
-        "--window-size=800,600",
-        "about:blank"
+        "--window-size=800,600"
     ];
+    const launchArgs = [`--remote-debugging-port=${port}`, `--user-data-dir=${wslToWindowsPath(profile)}`, ...browserArgs, "about:blank"];
     const child = spawn(executable, launchArgs, { stdio: "ignore", windowsHide: false });
     child.benchmarkSpawnError = null;
     child.on("error", (error) => { child.benchmarkSpawnError = error; });
@@ -209,19 +209,19 @@ const launchWindowsBrowser = async (override) => {
     return {
         browser,
         connection: "cdp",
-        metadata: { name: basename(executable).toLowerCase().startsWith("msedge") ? "edge" : "chrome", connection: "cdp", hostPlatform: "windows" },
+        metadata: { name: basename(executable).toLowerCase().startsWith("msedge") ? "edge" : "chrome", connection: "cdp", hostPlatform: "windows", arguments: ["--remote-debugging-port=<port>", "--user-data-dir=<temporary profile>", ...browserArgs] },
         async close() { await browser.close().catch(() => {}); await stopChild(relay); await stopWindowsBrowser(profile); await stopChild(child); await removeProfile(profile); }
     };
 };
 
 const launchLocalBrowser = async () => {
-    const launchArgs = ["--enable-unsafe-webgpu", "--use-gpu-in-tests", "--enable-accelerated-2d-canvas"];
+    const launchArgs = [...ANTI_THROTTLING_ARGUMENTS, "--enable-unsafe-webgpu", "--use-gpu-in-tests", "--enable-accelerated-2d-canvas"];
     if (process.platform === "linux") launchArgs.push("--enable-features=Vulkan", "--use-angle=vulkan");
     const browser = await chromium.launch({ channel: "chromium", headless: true, args: launchArgs });
     return {
         browser,
         connection: "launch",
-        metadata: { name: "chromium", connection: "launch", hostPlatform: process.platform },
+        metadata: { name: "chromium", connection: "launch", hostPlatform: process.platform, arguments: launchArgs },
         async close() { await browser.close(); }
     };
 };

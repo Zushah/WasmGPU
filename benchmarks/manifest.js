@@ -22,6 +22,7 @@ import computeAddF32 from "./compute/kernels-add-f32-throughput.bench.js";
 import computeDotF32 from "./compute/kernels-dot-f32-throughput.bench.js";
 import computeAxpyF32 from "./compute/kernels-axpy-f32-throughput.bench.js";
 import computeMatmulF32 from "./compute/kernels-matmul-f32-throughput.bench.js";
+import computeMatmulEncodedF32 from "./compute/kernels-matmul-encoded-f32-throughput.bench.js";
 import computeMatmulU32 from "./compute/kernels-matmul-u32-throughput.bench.js";
 import computeMatmulC64 from "./compute/kernels-matmul-c64-throughput.bench.js";
 import computeLuFactorF32N from "./compute/kernels-lu-factor-f32-n-throughput.bench.js";
@@ -121,6 +122,7 @@ export const benchmarks = [
     computeDotF32,
     computeAxpyF32,
     computeMatmulF32,
+    computeMatmulEncodedF32,
     computeMatmulU32,
     computeMatmulC64,
     computeLuFactorF32N,

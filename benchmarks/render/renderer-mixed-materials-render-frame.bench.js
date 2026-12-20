@@ -11,7 +11,7 @@ export default {
     subsystem: "render",
     type: "frame",
     unit: "ms/frame",
-    description: "Complete Renderer frame latency for many simple Mesh objects across four distinct material pipeline configurations, including GPU completion.",
+    description: "Sustained complete Renderer frame time for many simple Mesh objects across four distinct material pipeline configurations. Frames are submitted back to back, and GPU completion is awaited once per sample.",
     sizes: { quick: [64, 512], full: [64, 1_024, 4_096] },
     warmup: { quick: 8, full: 12 },
     gpu: false,
@@ -48,9 +48,11 @@ export default {
         await engine.gpu.queue.onSubmittedWorkDone();
         return { engine, scene, camera };
     },
-    async run(state) {
+    run(state) {
         state.engine.render(state.scene, state.camera);
-        await state.engine.gpu.queue.onSubmittedWorkDone();
+    },
+    complete(state) {
+        return state.engine.gpu.queue.onSubmittedWorkDone();
     },
     operations() { return 1; },
     workload(size) { return { renderedMeshes: size, materials: MATERIAL_COUNT, pipelineConfigurations: MATERIAL_COUNT, aggregateTriangles: size * 12, viewport: [800, 600] }; },

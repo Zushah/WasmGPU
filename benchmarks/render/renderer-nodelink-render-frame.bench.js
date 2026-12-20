@@ -11,7 +11,7 @@ export default {
     subsystem: "render",
     type: "frame",
     unit: "ms/frame",
-    description: "Complete Renderer frame latency for one static opaque NodeLink graph, including command submission and GPU completion.",
+    description: "Sustained complete Renderer frame time for one static opaque NodeLink graph, including command submission. Frames are submitted back to back, and GPU completion is awaited once per sample.",
     sizes: { quick: [1_024, 8_192], full: [1_024, 16_384, 65_536] },
     warmup: { quick: 8, full: 12 },
     gpu: false,
@@ -44,9 +44,11 @@ export default {
         await engine.gpu.queue.onSubmittedWorkDone();
         return { engine, scene, camera, edgeCount: data.edgeCount };
     },
-    async run(state) {
+    run(state) {
         state.engine.render(state.scene, state.camera);
-        await state.engine.gpu.queue.onSubmittedWorkDone();
+    },
+    complete(state) {
+        return state.engine.gpu.queue.onSubmittedWorkDone();
     },
     operations() { return 1; },
     workload(size, state) { return { renderedNodeLinks: 1, nodes: size, edges: state.edgeCount, nodeMode: "spheres", edgeMode: "cylinders", viewport: [800, 600] }; },

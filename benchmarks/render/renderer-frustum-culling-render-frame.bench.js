@@ -9,7 +9,7 @@ export default {
     subsystem: "render",
     type: "frame",
     unit: "ms/frame",
-    description: "Complete Renderer frame latency with frustum culling active over visible and out-of-frustum Mesh candidates, including GPU completion.",
+    description: "Sustained complete Renderer frame time with frustum culling active over visible and out-of-frustum Mesh candidates. Frames are submitted back to back, and GPU completion is awaited once per sample.",
     sizes: { quick: [128, 1_024], full: [128, 2_048, 8_192] },
     warmup: { quick: 8, full: 12 },
     gpu: false,
@@ -47,9 +47,11 @@ export default {
             frustum: { ...stats }
         };
     },
-    async run(state) {
+    run(state) {
         state.engine.render(state.scene, state.camera);
-        await state.engine.gpu.queue.onSubmittedWorkDone();
+    },
+    complete(state) {
+        return state.engine.gpu.queue.onSubmittedWorkDone();
     },
     operations() { return 1; },
     workload(size, state) { return { candidateMeshes: size, intendedVisible: Math.floor(size / 2), intendedCulled: size - Math.floor(size / 2), verifiedVisible: state.frustum.visible, verifiedCulled: state.frustum.tested - state.frustum.visible, viewport: [800, 600] }; },

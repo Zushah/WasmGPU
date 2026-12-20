@@ -9,7 +9,7 @@ export default {
     subsystem: "render",
     type: "frame",
     unit: "ms/frame",
-    description: "Steady-state complete Renderer frame latency with previous-frame occlusion filtering verified active, including GPU completion.",
+    description: "Sustained complete Renderer frame time with previous-frame occlusion filtering verified active. Frames are submitted back to back, and GPU completion is awaited once per sample.",
     sizes: { quick: [64, 256], full: [64, 512, 2_048] },
     warmup: { quick: 8, full: 12 },
     gpu: false,
@@ -48,9 +48,11 @@ export default {
             occlusion: { ...stats }
         };
     },
-    async run(state) {
+    run(state) {
         state.engine.render(state.scene, state.camera);
-        await state.engine.gpu.queue.onSubmittedWorkDone();
+    },
+    complete(state) {
+        return state.engine.gpu.queue.onSubmittedWorkDone();
     },
     operations() { return 1; },
     workload(size, state) { return { occluders: 1, occludedCandidateMeshes: size, verifiedTested: state.occlusion.tested, verifiedOccluded: state.occlusion.occluded, viewport: [800, 600] }; },

@@ -11,7 +11,7 @@ export default {
     subsystem: "render",
     type: "frame",
     unit: "ms/frame",
-    description: "Complete Renderer frame latency with recurring directional shadow-map rendering, submission, and GPU completion.",
+    description: "Sustained complete Renderer frame time with recurring directional shadow-map rendering and submission. Frames are submitted back to back, and GPU completion is awaited once per sample.",
     sizes: { quick: [8, 64], full: [8, 128, 512] },
     warmup: { quick: 8, full: 12 },
     gpu: false,
@@ -46,9 +46,11 @@ export default {
         await engine.gpu.queue.onSubmittedWorkDone();
         return { engine, scene, camera };
     },
-    async run(state) {
+    run(state) {
         state.engine.render(state.scene, state.camera);
-        await state.engine.gpu.queue.onSubmittedWorkDone();
+    },
+    complete(state) {
+        return state.engine.gpu.queue.onSubmittedWorkDone();
     },
     operations() { return 1; },
     workload(size) { return { renderedMeshes: size + 1, shadowViews: 1, shadowMapSize: SHADOW_MAP_SIZE, updateMode: "always", viewport: [800, 600] }; },

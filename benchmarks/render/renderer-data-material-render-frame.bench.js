@@ -9,7 +9,7 @@ export default {
     subsystem: "render",
     type: "frame",
     unit: "ms/frame",
-    description: "Complete Renderer frame latency for static scalar geometry through the public DataMaterial shader path, including GPU completion.",
+    description: "Sustained complete Renderer frame time for static scalar geometry through the public DataMaterial shader path. Frames are submitted back to back, and GPU completion is awaited once per sample.",
     sizes: { quick: [32_768, 262_144], full: [262_144, 2_097_152, 8_388_608] },
     warmup: { quick: 8, full: 12 },
     gpu: false,
@@ -54,9 +54,11 @@ export default {
             triangles: segments * segments * 2
         };
     },
-    async run(state) {
+    run(state) {
         state.engine.render(state.scene, state.camera);
-        await state.engine.gpu.queue.onSubmittedWorkDone();
+    },
+    complete(state) {
+        return state.engine.gpu.queue.onSubmittedWorkDone();
     },
     operations() { return 1; },
     workload(_size, state) { return { dataMaterialMeshes: 1, scalarElements: state.vertices, vertices: state.vertices, triangles: state.triangles, colormap: "viridis", viewport: [800, 600] }; },

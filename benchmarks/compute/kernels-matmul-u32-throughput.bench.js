@@ -12,7 +12,7 @@ export default {
     type: "throughput",
     unit: "Gops/s",
     description: "Steady-state tiled square matmul throughput for u32 with caller-provided output.",
-    sizes: { quick: [128, 256], full: [128, 256, 512, 1024] },
+    sizes: { quick: [128, 256], full: [128, 256, 512, 1024, 2048, 4096] },
     gpu: true,
     setup({ compute }, size) {
         return {

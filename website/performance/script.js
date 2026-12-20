@@ -40,8 +40,11 @@
     };
     const parseBenchmarkSummary = (markdown) => {
         const rows = [];
+        let inResults = false;
         for (const line of markdown.split(/\r?\n/)) {
-            if (!line.startsWith("| ") || line.startsWith("| Benchmark ") || line.startsWith("|---")) continue;
+            if (line === "## Results") { inResults = true; continue; }
+            if (line.startsWith("## ")) { inResults = false; continue; }
+            if (!inResults || !line.startsWith("| ") || line.startsWith("| Benchmark ") || line.startsWith("|---")) continue;
             const columns = line.split("|").slice(1, -1).map((column) => column.trim());
             if (columns.length !== 5) continue;
             const [name, size, medianWithUnit, mean, p95] = columns;

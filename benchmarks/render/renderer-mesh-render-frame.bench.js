@@ -9,7 +9,7 @@ export default {
     subsystem: "render",
     type: "frame",
     unit: "ms/frame",
-    description: "Complete Renderer frame latency for one opaque indexed Mesh, including command submission and GPU completion.",
+    description: "Sustained complete Renderer frame time for one opaque indexed Mesh, including command submission. Frames are submitted back to back, and GPU completion is awaited once per sample.",
     sizes: { quick: [32_768, 262_144], full: [262_144, 2_097_152, 8_388_608] },
     warmup: { quick: 8, full: 12 },
     gpu: false,
@@ -38,9 +38,11 @@ export default {
             vertices: geometry.vertexCount
         };
     },
-    async run(state) {
+    run(state) {
         state.engine.render(state.scene, state.camera);
-        await state.engine.gpu.queue.onSubmittedWorkDone();
+    },
+    complete(state) {
+        return state.engine.gpu.queue.onSubmittedWorkDone();
     },
     operations() { return 1; },
     workload(_size, state) { return { renderedMeshes: 1, vertices: state.vertices, triangles: state.triangles, viewport: [800, 600] }; },

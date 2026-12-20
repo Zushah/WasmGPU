@@ -13,7 +13,7 @@ export default {
     subsystem: "render",
     type: "frame",
     unit: "ms/frame",
-    description: "Complete Renderer frame latency for many static opaque PointCloud objects with constant points per cloud, including GPU completion.",
+    description: "Sustained complete Renderer frame time for many static opaque PointCloud objects with constant points per cloud. Frames are submitted back to back, and GPU completion is awaited once per sample.",
     sizes: { quick: [16, 128], full: [16, 256, 1_024] },
     warmup: { quick: 8, full: 12 },
     gpu: false,
@@ -51,9 +51,11 @@ export default {
         await engine.gpu.queue.onSubmittedWorkDone();
         return { engine, scene, camera };
     },
-    async run(state) {
+    run(state) {
         state.engine.render(state.scene, state.camera);
-        await state.engine.gpu.queue.onSubmittedWorkDone();
+    },
+    complete(state) {
+        return state.engine.gpu.queue.onSubmittedWorkDone();
     },
     operations() { return 1; },
     workload(size) { return { renderedPointClouds: size, pointsPerCloud: POINTS_PER_CLOUD, totalPoints: size * POINTS_PER_CLOUD, viewport: [800, 600] }; },

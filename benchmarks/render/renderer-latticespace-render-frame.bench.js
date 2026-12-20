@@ -9,7 +9,7 @@ export default {
     subsystem: "render",
     type: "frame",
     unit: "ms/frame",
-    description: "Complete Renderer frame latency for one static transparent scalar LatticeSpace volume, including sorting, submission, and GPU completion.",
+    description: "Sustained complete Renderer frame time for one static transparent scalar LatticeSpace volume, including sorting and submission. Frames are submitted back to back, and GPU completion is awaited once per sample.",
     sizes: { quick: [4_096, 32_768], full: [32_768, 262_144, 1_000_000] },
     warmup: { quick: 8, full: 12 },
     gpu: false,
@@ -45,9 +45,11 @@ export default {
         await engine.gpu.queue.onSubmittedWorkDone();
         return { engine, scene, camera, cells: data.length, side };
     },
-    async run(state) {
+    run(state) {
         state.engine.render(state.scene, state.camera);
-        await state.engine.gpu.queue.onSubmittedWorkDone();
+    },
+    complete(state) {
+        return state.engine.gpu.queue.onSubmittedWorkDone();
     },
     operations() { return 1; },
     workload(_size, state) { return { renderedLatticeSpaces: 1, dimensions: [state.side, state.side, state.side], cells: state.cells, viewport: [800, 600] }; },

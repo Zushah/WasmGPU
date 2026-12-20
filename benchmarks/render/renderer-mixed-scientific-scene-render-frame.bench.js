@@ -11,7 +11,7 @@ export default {
     subsystem: "render",
     type: "frame",
     unit: "ms/frame",
-    description: "Complete heterogeneous scientific Renderer frame across Mesh, PointCloud, GlyphField, NodeLink, and LatticeSpace paths, including GPU completion.",
+    description: "Sustained complete heterogeneous scientific Renderer frame time across Mesh, PointCloud, GlyphField, NodeLink, and LatticeSpace paths. Frames are submitted back to back, and GPU completion is awaited once per sample.",
     sizes: { quick: [1, 4], full: [4, 16, 64] },
     warmup: { quick: 8, full: 12 },
     gpu: false,
@@ -99,9 +99,11 @@ export default {
             }
         };
     },
-    async run(state) {
+    run(state) {
         state.engine.render(state.scene, state.camera);
-        await state.engine.gpu.queue.onSubmittedWorkDone();
+    },
+    complete(state) {
+        return state.engine.gpu.queue.onSubmittedWorkDone();
     },
     operations() { return 1; },
     workload(size, state) { return { scaleFactor: size, families: 5, points: state.counts.pointCount, glyphs: state.counts.glyphCount, nodes: state.counts.nodeCount, edges: state.counts.edgeCount, latticeCells: state.counts.latticeCells, meshes: state.counts.meshCount, viewport: [800, 600] }; },

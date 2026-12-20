@@ -12,7 +12,7 @@ export default {
     type: "throughput",
     unit: "GFLOP/s",
     description: "Steady-state tiled square matmul throughput for c64 arrays with caller-provided output.",
-    sizes: { quick: [128, 256], full: [128, 256, 512] },
+    sizes: { quick: [128, 256], full: [128, 256, 512, 1024, 2048] },
     gpu: true,
     setup({ compute }, size) {
         return {

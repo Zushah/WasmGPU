@@ -9,7 +9,7 @@ export default {
     subsystem: "render",
     type: "frame",
     unit: "ms/frame",
-    description: "Renderer frame latency for one opaque PointCloud workload, including command submission and GPU completion.",
+    description: "Sustained Renderer frame time for one opaque PointCloud workload, including command submission. Frames are submitted back to back, and GPU completion is awaited once per sample.",
     sizes: { quick: [4_096, 65_536], full: [65_536, 262_144, 1_048_576] },
     warmup: { quick: 8, full: 12 },
     gpu: false,
@@ -23,9 +23,11 @@ export default {
         engine.render(scene, camera); await engine.gpu.queue.onSubmittedWorkDone();
         return { engine, scene, camera };
     },
-    async run(state) {
+    run(state) {
         state.engine.render(state.scene, state.camera);
-        await state.engine.gpu.queue.onSubmittedWorkDone();
+    },
+    complete(state) {
+        return state.engine.gpu.queue.onSubmittedWorkDone();
     },
     operations() { return 1; },
     workload(size) { return { renderedPointClouds: 1, points: size, viewport: [800, 600] }; },

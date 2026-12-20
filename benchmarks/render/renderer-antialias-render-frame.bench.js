@@ -9,7 +9,7 @@ export default {
     subsystem: "render",
     type: "frame",
     unit: "ms/frame",
-    description: "Complete Renderer frame latency with SMAA antialias post-processing over a fixed scene, including GPU completion.",
+    description: "Sustained complete Renderer frame time with SMAA antialias post-processing over a fixed scene. Frames are submitted back to back, and GPU completion is awaited once per sample.",
     sizes: { quick: [800, 1_280], full: [1_280, 2_400, 3_200] },
     warmup: { quick: 8, full: 12 },
     gpu: false,
@@ -30,9 +30,11 @@ export default {
         await engine.gpu.queue.onSubmittedWorkDone();
         return { engine, scene, camera, viewport };
     },
-    async run(state) {
+    run(state) {
         state.engine.render(state.scene, state.camera);
-        await state.engine.gpu.queue.onSubmittedWorkDone();
+    },
+    complete(state) {
+        return state.engine.gpu.queue.onSubmittedWorkDone();
     },
     operations() { return 1; },
     workload(_size, state) { return { antialias: true, postprocess: "SMAA", renderedMeshes: 1, viewport: state.viewport, pixels: state.viewport[0] * state.viewport[1] }; },

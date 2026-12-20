@@ -20,6 +20,8 @@ export const summarize = (samples) => {
         count: samples.length,
         median: percentile(sorted, 0.5),
         mean,
+        p25: percentile(sorted, 0.25),
+        p75: percentile(sorted, 0.75),
         p95: percentile(sorted, 0.95),
         standardDeviation: Math.sqrt(variance),
         min: sorted[0],

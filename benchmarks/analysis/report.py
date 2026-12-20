@@ -7,6 +7,11 @@ import json
 import os
 from pathlib import Path
 
+QUALITY_IQR = 0.10
+QUALITY_ROUND_SPREAD = 0.10
+QUALITY_DRIFT = 0.10
+QUALITY_OUTLIERS = 0.10
+
 def load_run(run_dir):
     logs_dir = run_dir / "logs"
     manifests = [
@@ -33,6 +38,77 @@ def load_run(run_dir):
             raise ValueError(f"Malformed benchmark result: {path.name}")
         results.append(result)
     return manifest, results, local
+
+def percentile(values, p):
+    ordered = sorted(values)
+    if len(ordered) == 1:
+        return ordered[0]
+    index = (len(ordered) - 1) * p
+    lower = int(index)
+    upper = min(lower + 1, len(ordered) - 1)
+    return ordered[lower] + (ordered[upper] - ordered[lower]) * (index - lower)
+
+def plural(count, noun):
+    return f"{count} {noun}{'' if count == 1 else 's'}"
+
+def environment_details(manifest):
+    lines = []
+    timing = manifest.get("timing")
+    if timing:
+        lines.append(f"- Cross-origin isolated: {timing.get('crossOriginIsolated')}")
+        lines.append(f"- Clock resolution: {timing['clockResolutionMilliseconds'] * 1000:.3g} µs")
+    sampling = manifest.get("sampling")
+    if sampling:
+        lines.append(f"- Sampling: {plural(sampling['rounds'], 'round')} × {plural(sampling['samplesPerRound'], 'sample')}, warm-up ≥ {sampling['warmupMinimumMilliseconds']:g} ms, batches ≥ {sampling['minimumMeasurementMilliseconds']:g} ms")
+        lines.append(f"- Frame timing: {sampling['frameTiming']}")
+    gpu_timing = manifest.get("gpuTiming")
+    if gpu_timing:
+        resolution = gpu_timing.get("inferredResolutionMilliseconds")
+        lines.append(f"- GPU timing: {('timestamp queries, ' + (f'{resolution:g} ms resolution' if resolution else 'finer than 0.1 ms')) if gpu_timing.get('available') else 'unavailable'}")
+    probes = manifest.get("completionProbe")
+    if probes and all("samples" in probe[phase] for probe in probes for phase in ("start", "end")):
+        samples = [sample for probe in probes for phase in ("start", "end") for sample in probe[phase]["samples"]]
+        over = sum(1 for sample in samples if sample > 1) / len(samples)
+        lines.append(f"- GPU completion probe: median {percentile(samples, 0.5):.2f} ms, p95 {percentile(samples, 0.95):.2f} ms, {100 * over:.0f}% over 1 ms")
+    if manifest.get("durationSeconds") is not None:
+        lines.append(f"- Duration: {manifest['durationSeconds'] / 60:.1f} min")
+    return lines
+
+def quality_lines(results):
+    cases = [(result, case) for result in results for case in result["cases"] if case.get("noise")]
+    if not cases:
+        return []
+    lines = ["", "## Measurement quality", "", f"Cases are listed when the interquartile range exceeds {100 * QUALITY_IQR:g}% of the median, the spread of round medians exceeds {100 * QUALITY_ROUND_SPREAD:g}%, the drift within a round exceeds {100 * QUALITY_DRIFT:g}%, or more than {100 * QUALITY_OUTLIERS:g}% of the samples are outliers.", ""]
+    flagged = 0
+    for result, case in cases:
+        noise = case["noise"]
+        if noise["relativeIQR"] > QUALITY_IQR or noise["roundSpread"] > QUALITY_ROUND_SPREAD or noise["maximumDrift"] > QUALITY_DRIFT or len(noise["outliers"]) > QUALITY_OUTLIERS * case["statistics"]["count"]:
+            flagged += 1
+            lines.append(f"- {result['subsystem']}/{result['name']} ({case['size']:,}): IQR {100 * noise['relativeIQR']:.1f}%, round spread {100 * noise['roundSpread']:.1f}%, drift {100 * noise['maximumDrift']:.1f}%, {plural(len(noise['outliers']), 'outlier')}")
+    if not flagged:
+        lines.append("- No case was flagged.")
+    return lines
+
+def gpu_timing_lines(results):
+    cases = [(result, case) for result in results for case in result["cases"] if case.get("gpuStatistics")]
+    if not cases:
+        return []
+    lines = ["", "## GPU timing", "", "| Benchmark | Size | Wall median | GPU median | GPU ÷ wall | GPU IQR |", "|---|---:|---:|---:|---:|---:|"]
+    for result, case in cases:
+        wall, gpu = case["statistics"]["median"], case["gpuStatistics"]["median"]
+        lines.append(f"| {result['subsystem']}/{result['name']} | {case['size']:,} | {wall:.4g} {result['unit']} | {gpu:.4g} {result['unit']} | {gpu / wall:.3g} | {100 * case['noise']['gpuRelativeIQR']:.1f}% |")
+    return lines
+
+def operation_lines(results):
+    cases = [(result, case) for result in results for case in result["cases"] if case.get("operationStatistics")]
+    if not cases:
+        return []
+    lines = ["", "## Operation detail", "", "| Benchmark | Size | Operation median | Operation p95 | Submit median | Submit p95 |", "|---|---:|---:|---:|---:|---:|"]
+    for result, case in cases:
+        operation, submit = case["operationStatistics"], case.get("submitStatistics")
+        submitted = f"{submit['median']:.4g} ms | {submit['p95']:.4g} ms" if submit else "— | —"
+        lines.append(f"| {result['subsystem']}/{result['name']} | {case['size']:,} | {operation['median']:.4g} ms | {operation['p95']:.4g} ms | {submitted} |")
+    return lines
 
 def write_summary(run_dir, manifest, results, artifact_marker):
     adapter = manifest["adapter"]
@@ -70,6 +146,7 @@ def write_summary(run_dir, manifest, results, artifact_marker):
         f"- Native adapter: {adapter.get('isNativeAdapter')}",
         f"- Fallback adapter: {adapter.get('isFallbackAdapter')}",
         f"- Mode: {manifest['mode']}",
+        *environment_details(manifest),
         "",
         "## Results",
         "",
@@ -79,6 +156,7 @@ def write_summary(run_dir, manifest, results, artifact_marker):
         for case in result["cases"]:
             stats = case["statistics"]
             lines.append(f"| {result['subsystem']}/{result['name']} | {case['size']:,} | {stats['median']:.4g} {result['unit']} | {stats['mean']:.4g} | {stats['p95']:.4g} |")
+    lines += quality_lines(results) + gpu_timing_lines(results) + operation_lines(results)
     summary = run_dir / f"SUMMARY{artifact_marker}.md"
     summary.write_text("\n".join(lines) + "\n")
     print(f"Summary: {summary}")

@@ -12,6 +12,7 @@ import { fileURLToPath } from "node:url";
 const ROOT = resolve(fileURLToPath(new URL("../", import.meta.url)));
 const portIndex = process.argv.indexOf("--port");
 const port = portIndex >= 0 ? Number(process.argv[portIndex + 1]) : 4173;
+const crossOriginIsolated = process.argv.includes("--cross-origin-isolated");
 
 if (!Number.isSafeInteger(port) || port < 1 || port > 65535) throw new Error(`Invalid port: ${process.argv[portIndex + 1] ?? port}`);
 
@@ -38,7 +39,8 @@ const server = createServer((request, response) => {
         response.writeHead(200, {
             "Cache-Control": "no-store",
             "Content-Type": contentType(filePath),
-            "Cross-Origin-Opener-Policy": "same-origin"
+            "Cross-Origin-Opener-Policy": "same-origin",
+            ...(crossOriginIsolated ? { "Cross-Origin-Embedder-Policy": "require-corp" } : {})
         });
         createReadStream(filePath).pipe(response);
     } catch { response.writeHead(404).end("Not Found"); }
