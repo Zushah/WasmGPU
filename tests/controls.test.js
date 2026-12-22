@@ -15,6 +15,7 @@ const makeEventTarget = () => { const listeners = new Map(); return { addEventLi
 const dispatch = (target, type, event = {}) => target.listeners.get(type)?.({ preventDefault() {}, stopPropagation() {}, target: null, ...event });
 const cameraForward = (camera) => { const m = camera.transform.worldMatrix; return [-m[8], -m[9], -m[10]]; };
 const cameraUp = (camera) => { const m = camera.transform.worldMatrix; return [m[4], m[5], m[6]]; };
+const angleBetween = (a, b) => { const dot = (a[0] * b[0]) + (a[1] * b[1]) + (a[2] * b[2]); return Math.atan2(Math.hypot((a[1] * b[2]) - (a[2] * b[1]), (a[2] * b[0]) - (a[0] * b[2]), (a[0] * b[1]) - (a[1] * b[0])), dot); };
 const { device } = await setupTest({ initWebAssembly: WasmGPU.initWebAssembly, webgpu: true });
 const { NavigationControls, OrbitControls, TrackballControls, FlyControls, PerspectiveCamera, OrthographicCamera, Geometry, Mesh, PointCloud, GlyphField, Scene, UnlitMaterial, AxisConventions } = WasmGPU;
 assert.ok(NavigationControls, "Missing export: NavigationControls");
@@ -349,7 +350,99 @@ const glyphScaleTransform = { componentCount: 4, componentIndex: 0, stride: 4, o
     controls.dispose();
 }
 
-// 10) Cleanup removes real canvases and waits for shared GPU work before destroying the browser device.
+// 10) Global-yaw fly pitch stops at the poles without flipping the view or losing its heading.
+{
+    const step = 0.02;
+    for (const axisConvention of ["y-up-rh", "z-up-rh", "x-up-rh"]) {
+        const camera = new PerspectiveCamera({ fov: 60, aspect: 4 / 3, near: 0.1, far: 200 });
+        const controls = new FlyControls(camera, makeCanvas(), { keyboardTarget: null, axisConvention, enableDamping: false });
+        const { right, up: worldUp, forward: axisForward } = controls.axisConvention;
+        const start = axisForward.map((value, i) => (-0.8 * value) + (0.6 * right[i]));
+        camera.transform.setPosition(0, 0, 0);
+        camera.lookAtWithUp(start, worldUp);
+        const pitchBy = (delta, count) => {
+            for (let i = 0; i < count; i++) {
+                const before = cameraUp(camera);
+                controls._flyPitchDelta = delta;
+                controls.update(1 / 60);
+                const moved = angleBetween(before, cameraUp(camera));
+                assert.ok(moved <= (Math.abs(delta) * 1.05) + 1e-3, `${axisConvention}: pitching by ${delta} moved the up vector by ${moved}`);
+            }
+        };
+        pitchBy(step, 120);
+        assert.ok(angleBetween(cameraForward(camera), worldUp) < 0.01, `${axisConvention}: pitching up should stop just short of straight up`);
+        pitchBy(-step, 240);
+        assert.ok(angleBetween(cameraForward(camera), worldUp) > Math.PI - 0.01, `${axisConvention}: pitching down should stop just short of straight down`);
+        pitchBy((Math.PI * 0.5 - 1e-3) / 80, 80);
+        arraysApproxEqual(cameraForward(camera), start, 2e-3, `${axisConvention}: pitching back should return to the original heading`);
+        for (const view of ["top", "bottom"]) {
+            controls.setView(view, { animate: false });
+            pitchBy(view === "top" ? step : -step, 10);
+        }
+        controls.dispose();
+    }
+}
+
+// 11) Interrupted transitions keep the interpolated pose and projection.
+{
+    const bounds = { empty: false, boxMin: [-3, -1, -2], boxMax: [5, 2, 4], sphereCenter: [1, 0.5, 1], sphereRadius: Math.hypot(4, 1.5, 3) };
+    const interrupts = { cancelTransition: (controls) => controls.cancelTransition(), pointerdown: (_controls, canvas) => dispatch(canvas, "pointerdown", { pointerId: 1, button: 0, clientX: 400, clientY: 300 }) };
+    const projection = (camera) => camera.type === "orthographic" ? [camera.left, camera.right, camera.top, camera.bottom, camera.near, camera.far] : [camera.near, camera.far];
+    for (const mode of ["orbit", "trackball"]) for (const type of ["perspective", "orthographic"]) for (const [name, interrupt] of Object.entries(interrupts)) {
+        const label = `${mode} ${type} ${name}`;
+        const canvas = makeCanvas();
+        const camera = type === "perspective" ? new PerspectiveCamera({ fov: 60, aspect: 4 / 3, near: 0.1, far: 200 }) : new OrthographicCamera({ left: -4, right: 4, top: 3, bottom: -3, near: 0.1, far: 100 });
+        camera.transform.setPosition(0, 0, 10);
+        camera.lookAt(0, 0, 0);
+        const controls = new NavigationControls(camera, canvas, { mode, enableDamping: false });
+        controls.update(1 / 60);
+        if (type === "perspective") controls.setView("right", { duration: 1 });
+        else controls.fitToBounds(bounds, { view: "right", duration: 1 });
+        controls.update(0.5);
+        const position = Array.from(camera.position);
+        const up = cameraUp(camera);
+        const target = Array.from(controls.target);
+        const planes = projection(camera);
+        assert.ok(position[0] > 1 && position[2] > 1, `${label}: the camera should be partway between the views`);
+        interrupt(controls, canvas);
+        assert.strictEqual(controls.hasActiveTransition, false, `${label}: the transition should stop`);
+        controls.update(1 / 60);
+        arraysApproxEqual(camera.position, position, 1e-4, `${label}: position`);
+        arraysApproxEqual(cameraUp(camera), up, 1e-4, `${label}: up`);
+        arraysApproxEqual(controls.target, target, 1e-4, `${label}: target`);
+        arraysApproxEqual(projection(camera), planes, 1e-4, `${label}: projection`);
+        controls._thetaDelta = 0.5;
+        controls.cancelTransition();
+        assert.strictEqual(controls._thetaDelta, 0.5, `${label}: cancelling without a transition should keep pending input`);
+        controls.dispose();
+    }
+}
+
+// 12) Azimuth limits past 180 degrees keep a camera in place on a limit and move an outside camera to the nearest one.
+{
+    const degrees = Math.PI / 180;
+    const makeControls = (azimuth, min, max) => { const camera = new PerspectiveCamera({ fov: 60, aspect: 4 / 3, near: 0.1, far: 200 }); camera.transform.setPosition(10 * Math.sin(azimuth * degrees), 0, 10 * Math.cos(azimuth * degrees)); camera.lookAt(0, 0, 0); return new OrbitControls(camera, makeCanvas(), { minAzimuthAngle: min * degrees, maxAzimuthAngle: max * degrees, enableDamping: false }); };
+    const assertStays = (azimuth, min, max) => {
+        const controls = makeControls(azimuth, min, max);
+        controls.azimuthAngle = azimuth * degrees;
+        controls.update(1 / 60);
+        const position = Array.from(controls.camera.position);
+        controls.syncFromCamera();
+        controls.update(1 / 60);
+        arraysApproxEqual(controls.camera.position, position, 1e-4, `Azimuth ${azimuth} within ${min} to ${max}`);
+        controls.dispose();
+    };
+    for (let i = 0; i < 200; i++) assertStays(200 + (i * 0.01), 200 + (i * 0.01), 260);
+    for (const azimuth of [135, 170, 180, 190, 203, 225]) assertStays(azimuth, 135, 225);
+    for (const [azimuth, min, max, nearest] of [[100, 135, 225, 135], [-100, 135, 225, 225], [190, 200, 260, 200], [-90, 200, 260, 260], [-170, -45, 45, -45], [170, -45, 45, 45]]) {
+        const controls = makeControls(azimuth, min, max);
+        controls.update(1 / 60);
+        arraysApproxEqual(controls.camera.position, [10 * Math.sin(nearest * degrees), 0, 10 * Math.cos(nearest * degrees)], 1e-4, `Azimuth ${azimuth} should move to ${nearest} within ${min} to ${max}`);
+        controls.dispose();
+    }
+}
+
+// 13) Cleanup removes real canvases and waits for shared GPU work before destroying the browser device.
 {
     browserCanvases.restore();
     await destroyTestDevice(device);

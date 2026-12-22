@@ -105,6 +105,7 @@ export const warmInstancedRunResources = (ctx: RendererContext, items: DrawItem[
     const bytes = driver.bytes();
     ctx.queue.writeBuffer(ctx.instanceBuffer!, dstOffset, bytes, outPtr, outBytes);
     ctx.instanceBufferOffset = dstEnd;
+    ctx.instanceRunCache.length = 0;
 };
 
 export const warmPointCloudDrawList = (ctx: RendererContext, items: PointCloudDrawItem[]): void => {
@@ -185,17 +186,7 @@ export const executeDrawList = (ctx: RendererContext, pass: GPURenderPassEncoder
                 pass.setVertexBuffer(4, geometry.tangentBuffer);
                 pass.setVertexBuffer(5, buffers.colorBuffer);
             } else pass.setVertexBuffer(4, buffers.colorBuffer);
-            if (first.skinned) {
-                if (standardMaterial) pass.setVertexBuffer(6, geometry.skinInfluenceBuffer!);
-                else {
-                    pass.setVertexBuffer(5, geometry.jointsBuffer!);
-                    pass.setVertexBuffer(6, geometry.weightsBuffer!);
-                    if (first.skinned8) {
-                        pass.setVertexBuffer(7, geometry.joints1Buffer!);
-                        pass.setVertexBuffer(8, geometry.weights1Buffer!);
-                    }
-                }
-            }
+            if (first.skinned) pass.setVertexBuffer(standardMaterial ? 6 : 5, geometry.skinInfluenceBuffer!);
             if (geometry.isIndexed) pass.setIndexBuffer(geometry.indexBuffer!, "uint32");
             lastGeometry = geometry;
             lastVertexSourceId = vertexSourceId;
@@ -1343,13 +1334,7 @@ export const getOrCreatePointCloudPipeline = (ctx: RendererContext, cloud: Point
             topology: "triangle-list",
             cullMode: "none"
         },
-        depthStencil: cloud.depthTest
-            ? {
-                format: "depth24plus",
-                depthWriteEnabled: cloud.depthWrite,
-                depthCompare: "less"
-            }
-            : undefined
+        depthStencil: { format: "depth24plus", depthWriteEnabled: cloud.depthWrite, depthCompare: cloud.depthTest ? "less" : "always" }
     });
     ctx.pipelineCache.set(key, pipeline);
     ctx.pointCloudPipelines.set(variant, pipeline);
@@ -1486,13 +1471,7 @@ export const getOrCreateGlyphFieldPipeline = (ctx: RendererContext, field: Glyph
             topology: "triangle-list",
             cullMode: getCullMode(ctx, field.cullMode)
         },
-        depthStencil: (field.depthTest || field.depthWrite)
-            ? {
-                format: "depth24plus",
-                depthWriteEnabled: field.depthWrite,
-                depthCompare: field.depthTest ? "less" : "always"
-            }
-            : undefined
+        depthStencil: { format: "depth24plus", depthWriteEnabled: field.depthWrite, depthCompare: field.depthTest ? "less" : "always" }
     });
     ctx.pipelineCache.set(key, pipeline);
     return pipeline;
@@ -1628,7 +1607,7 @@ export const getOrCreateNodeLinkPipeline = (ctx: RendererContext, link: NodeLink
         vertex: { module: shaderModule, entryPoint: vertexEntry, buffers },
         fragment: { module: shaderModule, entryPoint: fragmentEntry, targets: [{ format: ctx.format, blend: getBlendState(ctx, link.blendMode) }] },
         primitive: { topology, cullMode },
-        depthStencil: (link.depthTest || link.depthWrite) ? { format: "depth24plus", depthWriteEnabled: link.depthWrite, depthCompare: link.depthTest ? "less" : "always" } : undefined
+        depthStencil: { format: "depth24plus", depthWriteEnabled: link.depthWrite, depthCompare: link.depthTest ? "less" : "always" }
     });
     ctx.pipelineCache.set(key, pipeline);
     return pipeline;

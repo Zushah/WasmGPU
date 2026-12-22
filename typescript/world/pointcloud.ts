@@ -717,8 +717,8 @@ export class PointCloud {
                 if (!data) this._pointsDirty = false;
                 else {
                     const usage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST;
-                    if (!this.pointsBuffer || !this._pointsOwned) this.replacePointsBuffer(createBuffer(device, data, usage), true);
-                    else try { queue.writeBuffer(this.pointsBuffer, 0, data.buffer, data.byteOffset, data.byteLength); } catch { this.replacePointsBuffer(createBuffer(device, data, usage), true); }
+                    if (!this.pointsBuffer || !this._pointsOwned || this.pointsBuffer.size < data.byteLength) this.replacePointsBuffer(createBuffer(device, data, usage), true);
+                    else queue.writeBuffer(this.pointsBuffer, 0, data.buffer, data.byteOffset, data.byteLength);
                     this._pointsWasmManaged = false;
                     this._wasmPointCapacity = 0;
                     if (!this._keepCPUData) this._CPUData = null;
@@ -732,8 +732,8 @@ export class PointCloud {
             const colors = this._colorsCPU;
             if (!colors) { this._colorsDirty = false; return; }
             const usage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST;
-            if (!this.colorsBuffer || !this._colorsOwned) this.replaceColorsBuffer(createBuffer(device, colors, usage), true);
-            else try { queue.writeBuffer(this.colorsBuffer, 0, colors.buffer, colors.byteOffset, colors.byteLength); } catch { this.replaceColorsBuffer(createBuffer(device, colors, usage), true); }
+            if (!this.colorsBuffer || !this._colorsOwned || this.colorsBuffer.size < colors.byteLength) this.replaceColorsBuffer(createBuffer(device, colors, usage), true);
+            else queue.writeBuffer(this.colorsBuffer, 0, colors.buffer, colors.byteOffset, colors.byteLength);
             this._colorsWasmManaged = false;
             this._wasmColorCapacity = 0;
             if (!this._keepCPUData) this._colorsCPU = null;

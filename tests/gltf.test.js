@@ -6,7 +6,7 @@
 
 import assert from "./utils/assert.js";
 import { createApproxHelpers, setupTest } from "./utils/helpers.js";
-import { initWebAssembly, readAccessor, readAccessorAsFloat32, readAccessorAsUint16, readIndicesAsUint32, parseGLB, loadGltf, importGltf, isDataUri, decodeDataUri, dirnameUrl, resolveUri, Scene, Transform, TransformStore, Geometry, Material, Texture2D, AnimationClip, Skin, SkinInstance, Camera, Mesh, PointLight, UnlitMaterial, StandardMaterial, SplatField, wasm } from "../release/WasmGPU.js";
+import { initWebAssembly, readAccessor, readAccessorAsFloat32, readAccessorAsUint16, readIndicesAsUint32, parseGLB, loadGltf, importGltf, isDataUri, decodeDataUri, dirnameUrl, resolveUri, Scene, Transform, TransformStore, Geometry, Material, Texture2D, AnimationClip, Skin, SkinInstance, Camera, PerspectiveCamera, Mesh, PointLight, UnlitMaterial, StandardMaterial, SplatField, wasm } from "../release/WasmGPU.js";
 
 const pad4 = (n) => (n + 3) & ~3;
 const makeGLB = (gltfJson, binBytes) => {
@@ -1446,4 +1446,43 @@ await setupTest({ initWebAssembly });
     const requiredDocument = { ...document, json: { ...document.json, extensionsRequired: ["KHR_materials_transmission"] } };
     const requiredError = assert.throws(() => importGltf(requiredDocument, { addToScene: false }), /KHR_materials_transmission/);
     assert.ok(requiredError.message.includes("material 0 combines textures requiring 20 sampled textures"), requiredError.message);
+}
+
+// 20) Animated node rotations reach transform getters, composed world rotations, and imported camera views.
+{
+    const times = new Float32Array([0, 1]);
+    const half = Math.SQRT1_2;
+    const rotations = new Float32Array([0, 0, 0, 1, 0, half, 0, half]);
+    const bin = new Uint8Array(times.byteLength + rotations.byteLength);
+    copyBytes(bin, 0, times);
+    copyBytes(bin, times.byteLength, rotations);
+    const gltfJson = {
+        asset: { version: "2.0" },
+        buffers: [{ byteLength: bin.byteLength }],
+        bufferViews: [{ buffer: 0, byteOffset: 0, byteLength: times.byteLength }, { buffer: 0, byteOffset: times.byteLength, byteLength: rotations.byteLength }],
+        accessors: [{ bufferView: 0, componentType: 5126, count: 2, type: "SCALAR", min: [0], max: [1] }, { bufferView: 1, componentType: 5126, count: 2, type: "VEC4" }],
+        cameras: [{ type: "perspective", perspective: { yfov: 1, znear: 0.1, zfar: 100 } }],
+        nodes: [{ name: "CameraNode", camera: 0, translation: [1, 2, 3] }],
+        animations: [{ name: "Turn", samplers: [{ input: 0, output: 1 }], channels: [{ sampler: 0, target: { node: 0, path: "rotation" } }] }],
+        scenes: [{ nodes: [0] }],
+        scene: 0
+    };
+    const res = importGltf(await loadGltf(makeGLB(gltfJson, bin.buffer)), { addToScene: false, importCameras: true });
+    const node = res.nodes[0].transform;
+    const camera = res.cameras[0];
+    const expected = new PerspectiveCamera();
+    expected.transform.setPosition(1, 2, 3).setRotation(0, half, 0, half);
+    const rotation = node.rotation;
+    arraysApproxEqual(rotation, [0, 0, 0, 1], 1e-6, "Unanimated node rotation");
+
+    res.clips[0].sample(1);
+    arraysApproxEqual(node.rotation, [0, half, 0, half], 1e-6, "Animated node rotation");
+    assert.equal(node.rotation, rotation, "The rotation getter should keep returning the same array");
+    arraysApproxEqual(node.getWorldRotation(), [0, half, 0, half], 1e-6, "Animated node world rotation");
+    arraysApproxEqual(camera.transform.getWorldRotation(), [0, half, 0, half], 1e-6, "Animated camera world rotation");
+    arraysApproxEqual(camera.viewMatrix, expected.viewMatrix, 1e-5, "Animated camera view matrix");
+    node.setPosition(0.1, 0, 0);
+    assert.deepEqual(node.position, [0.1, 0, 0], "Positions set from JavaScript must keep full precision");
+    expected.destroy();
+    res.destroy();
 }

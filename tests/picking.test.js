@@ -365,7 +365,33 @@ const makePickHit = (kind, object, objectId, elementIndex, worldPosition) => ({ 
     pickScene.destroy();
 }
 
-// 3) Selection stores implement replace, add, toggle, remove, apply, and clear semantics.
+// 3) World positions come from the camera that was drawn, even when it moves before the pick resolves.
+{
+    const pickScene = wgpu.createScene([0, 0, 0]);
+    const pickCamera = wgpu.createCamera.perspective({ fov: 50, near: 0.1, far: 200 });
+    pickCamera.transform.setPosition(0, 0, 8);
+    pickCamera.lookAt(0, 0, 0);
+    const pickCloud = wgpu.createPointCloud({ data: new Float32Array([0, 0, 1, 0.5]), basePointSize: 32, minPointSize: 32, maxPointSize: 32, blendMode: "opaque", depthWrite: true, scaleTransform: pointScaleTransform });
+    pickScene.add(pickCloud);
+    const pickCenter = () => wgpu.pick(pickScene, pickCamera, canvas.clientWidth * 0.5, canvas.clientHeight * 0.5);
+    const still = await pickCenter();
+    assert.ok(still, "Expected a pointcloud pick hit");
+    assert.strictEqual(still.object, pickCloud);
+    numberApproxEqual(still.worldPosition[2], 1, 1e-2, "Pointcloud pick depth mismatch");
+
+    const { queue } = wgpu.gpu;
+    const originalSubmit = queue.submit;
+    let submissions = 0;
+    queue.submit = (...args) => { originalSubmit.apply(queue, args); submissions++; pickCamera.transform.setPosition(30, -20, 60); };
+    let moved;
+    try { moved = await pickCenter(); } finally { queue.submit = originalSubmit; }
+    assert.strictEqual(submissions, 1, "The camera should move after exactly one pick submission");
+    assert.ok(moved, "Expected a pointcloud pick hit while the camera moves");
+    arraysApproxEqual(moved.worldPosition, still.worldPosition, 1e-6, "Moving the camera after submission must not change the picked position");
+    pickScene.destroy();
+}
+
+// 4) Selection stores implement replace, add, toggle, remove, apply, and clear semantics.
 {
     const store = wgpu.createSelectionStore();
     assert.ok(store instanceof SelectionStore, "createSelectionStore() should return SelectionStore");
@@ -451,13 +477,13 @@ const makePickHit = (kind, object, objectId, elementIndex, worldPosition) => ({ 
     assert.strictEqual(store.size, 0, "clear() should empty selection state");
 }
 
-// 4) The static selection-store factory returns the public store type.
+// 5) The static selection-store factory returns the public store type.
 {
     const staticStore = Engine.createSelectionStore();
     assert.ok(staticStore instanceof SelectionStore, "WasmGPU.createSelectionStore() static helper should return SelectionStore");
 }
 
-// 5) Cleanup releases the engine and removes its real canvas before destroying the independently requested browser GPU device.
+// 6) Cleanup releases the engine and removes its real canvas before destroying the independently requested browser GPU device.
 {
     await runIntentionalWebGPUTeardown(() => wgpu.destroy());
     browserCanvases.restore();

@@ -140,12 +140,16 @@ const resolveLassoPickQuery = (ctx: RendererContext, points: PickLassoPoint[], m
     };
 };
 
-const preparePickFrame = (ctx: RendererContext, scene: Scene, camera: Camera): void => { ctx.prepareSceneFrameBase(scene, camera, false, true); if (!ctx.pickIdView || !ctx.pickDepthView || !ctx.pickDepthPayloadView) resizePickTargets(ctx); };
+const preparePickFrame = (ctx: RendererContext, scene: Scene, camera: Camera): void => {
+    ctx.objectsById.clear();
+    ctx.prepareSceneFrameBase(scene, camera, false, true);
+    if (!ctx.pickIdView || !ctx.pickDepthView || !ctx.pickDepthPayloadView) resizePickTargets(ctx);
+};
 
-const resolveRendererPickHit = (ctx: RendererContext, camera: Camera, sample: DecodedPickSample): RendererPickHit | null => {
+const resolveRendererPickHit = (ctx: RendererContext, invViewProjection: readonly number[], frameWidth: number, frameHeight: number, sample: DecodedPickSample): RendererPickHit | null => {
     const obj = ctx.objectsById.get(sample.objectId);
     if (!obj) return null;
-    const worldPosition = ctx.unprojectDepth(camera, sample.px, sample.py, sample.depth);
+    const worldPosition = ctx.unprojectDepth(invViewProjection, frameWidth, frameHeight, sample.px, sample.py, sample.depth);
     if (obj instanceof Mesh) return { kind: "mesh", object: obj, objectId: sample.objectId, elementIndex: sample.elementIndex, worldPosition };
     if (obj instanceof PointCloud) return { kind: "pointcloud", object: obj, objectId: sample.objectId, elementIndex: sample.elementIndex, worldPosition };
     if (obj instanceof GlyphField) return { kind: "glyphfield", object: obj, objectId: sample.objectId, elementIndex: sample.elementIndex, worldPosition };
@@ -170,6 +174,8 @@ const executePickRegion = async (ctx: RendererContext, scene: Scene, camera: Cam
     if (query.width <= 0 || query.height <= 0) return { mode: query.mode, hits: [], truncated: false, bounds: query.bounds, sampledPixels: 0 };
     preparePickFrame(ctx, scene, camera);
     if (!ctx.pickIdView || !ctx.pickDepthView || !ctx.pickDepthPayloadView) return { mode: query.mode, hits: [], truncated: false, bounds: query.bounds, sampledPixels: 0 };
+    const invViewProjection = mat4.invert(camera.viewProjectionMatrix);
+    const frameWidth = ctx.width, frameHeight = ctx.height;
     const readback = ensurePickReadbackBuffers(ctx, query.width, query.height);
     if (!ctx.pickIdTexture || !ctx.pickDepthPayloadTexture || !ctx.pickIdReadbackBuffer || !ctx.pickDepthReadbackBuffer) return { mode: query.mode, hits: [], truncated: false, bounds: query.bounds, sampledPixels: 0 };
     if (ctx.pickIdReadbackBuffer.mapState !== "unmapped") try { ctx.pickIdReadbackBuffer.unmap(); } catch { /* ignore */ }
@@ -254,9 +260,10 @@ const executePickRegion = async (ctx: RendererContext, scene: Scene, camera: Cam
     } finally { try { ctx.pickIdReadbackBuffer.unmap(); } catch { /* ignore */ } try { ctx.pickDepthReadbackBuffer.unmap(); } catch { /* ignore */ } }
     const hits: RendererPickHit[] = [];
     for (const sample of samples.values()) {
-        const hit = resolveRendererPickHit(ctx, camera, sample);
+        const hit = resolveRendererPickHit(ctx, invViewProjection, frameWidth, frameHeight, sample);
         if (hit) hits.push(hit);
     }
+    ctx.objectsById.clear();
     return { mode: query.mode, hits, truncated, bounds: query.bounds, sampledPixels };
 };
 
@@ -357,14 +364,15 @@ const ensurePickReadbackBuffers = (ctx: RendererContext, copyWidth: number, copy
     return { idBytesPerRow, depthBytesPerRow, idSizeBytes, depthSizeBytes };
 };
 
-const writePickUniform = (ctx: RendererContext, slot: number, objectId: number, elementBase: number = 0): void => {
+const writePickUniform = (ctx: RendererContext, slot: number, object: object, elementBase: number = 0): void => {
+    const objectId = getObjectId(ctx, object);
+    ctx.objectsById.set(objectId, object);
     if (slot >= ctx.pickUniformBuffers.length) ensurePickUniformPool(ctx, slot + 1);
     const data = new Uint32Array([objectId >>> 0, elementBase >>> 0, 0, 0]);
     ctx.queue.writeBuffer(ctx.pickUniformBuffers[slot], 0, data.buffer, data.byteOffset, data.byteLength);
 };
 
 const executeMeshPickDrawList = (ctx: RendererContext, pass: GPURenderPassEncoder, items: DrawItem[]): void => {
-    const bytes = driver.bytes();
     let lastPipeline: GPURenderPipeline | null = null;
     let lastGeometry: Geometry | null = null;
     let lastVertexSourceId = -1;
@@ -390,11 +398,11 @@ const executeMeshPickDrawList = (ctx: RendererContext, pass: GPURenderPassEncode
             const buffers = getMeshVertexBuffers(mesh, ctx.device, ctx.queue);
             pass.setVertexBuffer(0, buffers.positionBuffer);
             if (item.skinned) {
-                pass.setVertexBuffer(3, geometry.jointsBuffer!);
-                pass.setVertexBuffer(4, geometry.weightsBuffer!);
+                pass.setVertexBuffer(1, geometry.jointsBuffer!);
+                pass.setVertexBuffer(2, geometry.weightsBuffer!);
                 if (item.skinned8) {
-                    pass.setVertexBuffer(5, geometry.joints1Buffer!);
-                    pass.setVertexBuffer(6, geometry.weights1Buffer!);
+                    pass.setVertexBuffer(3, geometry.joints1Buffer!);
+                    pass.setVertexBuffer(4, geometry.weights1Buffer!);
                 }
             }
             if (geometry.isIndexed) pass.setIndexBuffer(geometry.indexBuffer!, "uint32");
@@ -405,7 +413,7 @@ const executeMeshPickDrawList = (ctx: RendererContext, pass: GPURenderPassEncode
         } else if (hasMeshMorphRuntime(mesh)) getMeshVertexBuffers(mesh, ctx.device, ctx.queue);
         const slot = ctx.pickUniformIndex++;
         ensurePickUniformPool(ctx, slot + 1);
-        writePickUniform(ctx, slot, getObjectId(ctx, mesh), 0);
+        writePickUniform(ctx, slot, mesh, 0);
         bindModelUniform(ctx, pass, mesh.transform.worldMatrixPtr as WasmPtr);
         pass.setBindGroup(1, ctx.pickBindGroups[slot]);
         if (item.skinned) {
@@ -422,7 +430,7 @@ const executeMeshPickDrawList = (ctx: RendererContext, pass: GPURenderPassEncode
                     TransformStore.global().worldPtr as WasmPtr,
                     skin.meshWorldMatrixPtr
                 );
-                ctx.queue.writeBuffer(skin.boneBuffer!, 0, bytes, jointMatPtr, jointCount * 64);
+                ctx.queue.writeBuffer(skin.boneBuffer!, 0, driver.bytes(), jointMatPtr, jointCount * 64);
                 pass.setBindGroup(2, skin.bindGroup!);
             }
         }
@@ -447,7 +455,7 @@ const executePointCloudPickDrawList = (ctx: RendererContext, pass: GPURenderPass
         }
         const slot = ctx.pickUniformIndex++;
         ensurePickUniformPool(ctx, slot + 1);
-        writePickUniform(ctx, slot, getObjectId(ctx, cloud), 0);
+        writePickUniform(ctx, slot, cloud, 0);
         bindModelUniform(ctx, pass, cloud.transform.worldMatrixPtr as WasmPtr);
         if (cloud !== lastCloud) {
             pass.setBindGroup(1, cloud.bindGroup);
@@ -484,7 +492,7 @@ const executeGlyphPickDrawList = (ctx: RendererContext, pass: GPURenderPassEncod
         }
         const slot = ctx.pickUniformIndex++;
         ensurePickUniformPool(ctx, slot + 1);
-        writePickUniform(ctx, slot, getObjectId(ctx, field), 0);
+        writePickUniform(ctx, slot, field, 0);
         bindModelUniform(ctx, pass, field.transform.worldMatrixPtr as WasmPtr);
         if (field !== lastField) {
             pass.setBindGroup(1, field.bindGroup);
@@ -521,7 +529,7 @@ const executeNodeLinkPickDrawList = (ctx: RendererContext, pass: GPURenderPassEn
         const slot = ctx.pickUniformIndex++;
         ensurePickUniformPool(ctx, slot + 1);
         const elementBase = (item.passKind === "edge-lines" || item.passKind === "edge-cylinders") ? link.nodeCount : 0;
-        writePickUniform(ctx, slot, getObjectId(ctx, link), elementBase);
+        writePickUniform(ctx, slot, link, elementBase);
         bindModelUniform(ctx, pass, link.transform.worldMatrixPtr as WasmPtr);
         if (link !== lastLink) {
             pass.setBindGroup(1, link.bindGroup);
@@ -560,7 +568,7 @@ const executeSplatFieldPickDrawList = (ctx: RendererContext, pass: GPURenderPass
         }
         const slot = ctx.pickUniformIndex++;
         ensurePickUniformPool(ctx, slot + 1);
-        writePickUniform(ctx, slot, getObjectId(ctx, field), 0);
+        writePickUniform(ctx, slot, field, 0);
         bindModelUniform(ctx, pass, field.transform.worldMatrixPtr as WasmPtr);
         if (field !== lastField) {
             pass.setBindGroup(1, field.bindGroup);
@@ -587,7 +595,7 @@ const executeLatticeSpacePickDrawList = (ctx: RendererContext, pass: GPURenderPa
         }
         const slot = ctx.pickUniformIndex++;
         ensurePickUniformPool(ctx, slot + 1);
-        writePickUniform(ctx, slot, getObjectId(ctx, space), 0);
+        writePickUniform(ctx, slot, space, 0);
         bindModelUniform(ctx, pass, space.transform.worldMatrixPtr as WasmPtr);
         if (space !== lastSpace) {
             pass.setBindGroup(1, space.bindGroup);

@@ -441,6 +441,12 @@ export class Transform {
         for (let i = 0; i < 16; i++) out[i] = f32[ptrBaseF32 + i];
     }
 
+    private pullFromStore(ptrBaseF32: number, out: number[]): number[] {
+        const f32 = TransformStore.global().f32();
+        for (let i = 0; i < out.length; i++) { const value = f32[ptrBaseF32 + i]!; if (Math.fround(out[i]!) !== value) out[i] = value; }
+        return out;
+    }
+
     get positionPtr(): WasmPtr {
         this.assertAlive();
         const T = TransformStore.global();
@@ -472,7 +478,7 @@ export class Transform {
     }
 
     get position(): number[] {
-        return this._position;
+        return this._disposed ? this._position : this.pullFromStore(this.positionPtr >>> 2, this._position);
     }
 
     setPosition(x: number, y: number, z: number): this {
@@ -492,11 +498,12 @@ export class Transform {
 
     translate(x: number, y: number, z: number): this {
         this.assertAlive();
-        return this.setPosition(this._position[0] + x, this._position[1] + y, this._position[2] + z);
+        const position = this.position;
+        return this.setPosition(position[0] + x, position[1] + y, position[2] + z);
     }
 
     get rotation(): number[] {
-        return this._rotation;
+        return this._disposed ? this._rotation : this.pullFromStore(this.rotationPtr >>> 2, this._rotation);
     }
 
     setRotation(x: number, y: number, z: number, w: number): this {
@@ -624,7 +631,7 @@ export class Transform {
     }
 
     get scale(): number[] {
-        return this._scale;
+        return this._disposed ? this._scale : this.pullFromStore(this.scalePtr >>> 2, this._scale);
     }
 
     setScale(x: number, y: number, z: number): this {
@@ -693,7 +700,7 @@ export class Transform {
         let x = 0, y = 0, z = 0, w = 1;
         for (let i = Transform._chainScratch.length - 1; i >= 0; i--) {
             const t = Transform._chainScratch[i]!;
-            const r = t._rotation;
+            const r = t.rotation;
             let rx = r[0] ?? 0;
             let ry = r[1] ?? 0;
             let rz = r[2] ?? 0;
@@ -758,9 +765,8 @@ export class Transform {
 
     reset(): this {
         this.assertAlive();
-        this._parent = null;
-        this._children.length = 0;
-        TransformStore.global().setParent(this.index, null);
+        for (const child of this._children.slice()) child.setParent(null);
+        this.removeFromParent();
         this.setPosition(0, 0, 0);
         this.setRotation(0, 0, 0, 1);
         this.setScale(1, 1, 1);
@@ -769,9 +775,10 @@ export class Transform {
 
     copyFrom(other: Transform): this {
         this.assertAlive();
-        this.setPosition(other._position[0], other._position[1], other._position[2]);
-        this.setRotation(other._rotation[0], other._rotation[1], other._rotation[2], other._rotation[3]);
-        this.setScale(other._scale[0], other._scale[1], other._scale[2]);
+        const { position, rotation, scale } = other;
+        this.setPosition(position[0], position[1], position[2]);
+        this.setRotation(rotation[0], rotation[1], rotation[2], rotation[3]);
+        this.setScale(scale[0], scale[1], scale[2]);
         return this;
     }
 

@@ -309,7 +309,24 @@ const makeWasmF32ViewWithLengthGlobal = (length, ptr = 0, name = "pointcloud-was
     pc.destroy?.();
 }
 
-// 6) Cleanup releases the shared compute context before its browser GPU device.
+// 6) CPU data that grows after the first upload reallocates point and color buffers.
+{
+    const pc = new PointCloud({ scaleTransform: baseScaleTransform });
+    for (const count of [1, 5, 3]) {
+        const data = Float32Array.from({ length: count * 4 }, (_, i) => count * 100 + i);
+        const colors = Float32Array.from({ length: count * 4 }, (_, i) => (count * 10 + i) / 100);
+        pc.setData(data);
+        pc.setColors(colors);
+        pc.upload(device, device.queue);
+        assert.ok(pc.pointsBuffer.size >= data.byteLength, `pointsBuffer must cover ${count} points`);
+        assert.ok(pc.colorsBuffer.size >= colors.byteLength, `colorsBuffer must cover ${count} points`);
+        arraysApproxEqual(await readBufferAsF32(pc.pointsBuffer, data.length), data, 0, `pointsBuffer contents mismatch for ${count} points`);
+        arraysApproxEqual(await readBufferAsF32(pc.colorsBuffer, colors.length), colors, 0, `colorsBuffer contents mismatch for ${count} points`);
+    }
+    pc.destroy();
+}
+
+// 7) Cleanup releases the shared compute context before its browser GPU device.
 {
     compute.destroy();
     await destroyTestDevice(device);

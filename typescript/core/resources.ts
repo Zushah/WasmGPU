@@ -28,7 +28,6 @@ export const getObjectId = (ctx: RendererContext, obj: object): number => {
     if (id !== undefined) return id;
     id = ctx.nextObjectId++;
     ctx.objectIds.set(obj, id);
-    ctx.objectsById.set(id, obj);
     return id;
 };
 

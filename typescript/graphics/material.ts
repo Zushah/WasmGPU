@@ -1357,14 +1357,10 @@ export class DataMaterial extends Material {
         if (!this.dataBuffer || !this._ownsDataBuffer) {
             this.dataBuffer = createBuffer(device, data, usage);
             this._ownsDataBuffer = true;
-        } else {
-            try {
-                queue.writeBuffer(this.dataBuffer, 0, data.buffer, data.byteOffset, data.byteLength);
-            } catch {
-                this.dataBuffer.destroy();
-                this.dataBuffer = createBuffer(device, data, usage);
-            }
-        }
+        } else if (this.dataBuffer.size < data.byteLength) {
+            this.dataBuffer.destroy();
+            this.dataBuffer = createBuffer(device, data, usage);
+        } else queue.writeBuffer(this.dataBuffer, 0, data.buffer, data.byteOffset, data.byteLength);
         this._elementCount = this.computeElementCountFromFloatLength(data.length);
         if (!this._keepCPUData) this._CPUData = null;
         this._dataDirty = false;

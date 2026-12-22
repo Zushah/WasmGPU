@@ -63,6 +63,7 @@ type TransitionState = {
     toTarget: Vec3;
     fromUp: Vec3;
     toUp: Vec3;
+    rotation: [number, number, number, number];
     fromProjection: ProjectionState;
     toProjection: ProjectionState;
 };
@@ -181,6 +182,13 @@ const quatnormalize = (x: number, y: number, z: number, w: number): [number, num
 const quatrotvec = (vx: number, vy: number, vz: number, qx: number, qy: number, qz: number, qw: number): Vec3 => { const tx = 2 * ((qy * vz) - (qz * vy)); const ty = 2 * ((qz * vx) - (qx * vz)); const tz = 2 * ((qx * vy) - (qy * vx)); return [vx + (qw * tx) + ((qy * tz) - (qz * ty)), vy + (qw * ty) + ((qz * tx) - (qx * tz)), vz + (qw * tz) + ((qx * ty) - (qy * tx))]; };
 const quatisid = (x: number, y: number, z: number, w: number): boolean => Math.abs(x) < EPSILON && Math.abs(y) < EPSILON && Math.abs(z) < EPSILON && Math.abs(1 - w) < EPSILON;
 const quatslerpid = (x: number, y: number, z: number, w: number, t: number): [number, number, number, number] => { const tt = clamp01(t); let cosHalfTheta = clamp(w, -1, 1); let qx = x; let qy = y; let qz = z; let qw = w; if (cosHalfTheta < 0) { cosHalfTheta = -cosHalfTheta; qx = -qx; qy = -qy; qz = -qz; qw = -qw; } if (cosHalfTheta >= 0.9995) return quatnormalize(qx * tt, qy * tt, qz * tt, (1 - tt) + (qw * tt)); const halfTheta = Math.acos(cosHalfTheta); const sinHalfTheta = Math.sqrt(1 - (cosHalfTheta * cosHalfTheta)); if (sinHalfTheta <= EPSILON) return [0, 0, 0, 1]; const a = Math.sin((1 - tt) * halfTheta) / sinHalfTheta; const b = Math.sin(tt * halfTheta) / sinHalfTheta; return [qx * b, qy * b, qz * b, a + (qw * b)]; };
+
+const rotationBetweenBases = (from: Basis3, to: Basis3): [number, number, number, number] => {
+    const align = (a: Vec3, b: Vec3, fallback: Vec3): [number, number, number, number] => { const w = 1 + vec3dot(a, b); if (w <= EPSILON) return [fallback[0], fallback[1], fallback[2], 0]; const axis = vec3cross(a, b); return quatnormalize(axis[0], axis[1], axis[2], w); };
+    const swing = align(from.forward, to.forward, from.up);
+    const twist = align(quatrotvec(...from.up, ...swing), to.up, to.forward);
+    return quatnormalize(...quatmul(...twist, ...swing));
+};
 
 const resolveAxisConvention = (input: AxisConventionInput | undefined): AxisConventionResolved => {
     if (!input || input === "y-up-rh") return { right: [1, 0, 0], up: [0, 1, 0], forward: [0, 0, 1] };
@@ -309,6 +317,7 @@ export class NavigationControls {
     private _flyMappedKeys: Set<string> = collectFlyKeyCodes(this.keyMap);
     private _flyPointerLocked: boolean = false;
     private _flyPointerLockRequested: boolean = false;
+    private _flyPointerLockAbandoned: boolean = false;
     private _pointerLockDocument: Document | null = null;
     private _documentMouseMoveAttached: boolean = false;
     private _keyboardTargetExplicit: boolean = false;
@@ -537,7 +546,7 @@ export class NavigationControls {
             const hz = vec3dot(horizontalDirection, this._axisConvention.forward);
             if (Math.hypot(hx, hz) > EPSILON) theta = Math.atan2(hx, hz);
         }
-        this._theta = theta;
+        this._theta = this.wrapAzimuth(theta);
         this._phi = spherical.phi;
         this._thetaDelta = 0;
         this._phiDelta = 0;
@@ -554,7 +563,7 @@ export class NavigationControls {
     saveState(): void {
         const position = vec3clone(this.camera.position);
         this._savedPosition = position;
-        this._savedTarget = this._mode === "fly" ? vec3add(position, this.computeFlyBasis().forward) : vec3clone(this.target);
+        this._savedTarget = this._mode === "fly" ? vec3add(position, vec3scl(this.computeFlyBasis().forward, this._radius)) : vec3clone(this.target);
         this._savedUp = vec3normalize(this.camera.up, this._axisConvention.up);
         this._savedProjection = this.captureProjectionState();
     }
@@ -576,7 +585,9 @@ export class NavigationControls {
     }
 
     cancelTransition(): this {
+        if (!this._transition) return this;
         this._transition = null;
+        this.syncFromCamera();
         return this;
     }
 
@@ -626,10 +637,14 @@ export class NavigationControls {
         transition.elapsed += dt;
         const rawT = clamp01(transition.elapsed / Math.max(EPSILON, transition.duration));
         const t = easeInOutCubic(rawT);
-        const position = vec3lerp(transition.fromPosition, transition.toPosition, t);
-        const target = vec3lerp(transition.fromTarget, transition.toTarget, t);
-        const up = vec3normalize(vec3lerp(transition.fromUp, transition.toUp, t), transition.toUp);
-        this.applyPose(position, target, up);
+        if (rawT >= 1) this.applyPose(transition.toPosition, transition.toTarget, transition.toUp);
+        else {
+            const target = vec3lerp(transition.fromTarget, transition.toTarget, t);
+            const step = quatslerpid(...transition.rotation, t);
+            const direction = quatrotvec(...vec3normalize(vec3sub(transition.fromPosition, transition.fromTarget), this._axisConvention.forward), ...step);
+            const distance = lerp(vec3mag(vec3sub(transition.fromPosition, transition.fromTarget)), vec3mag(vec3sub(transition.toPosition, transition.toTarget)), t);
+            this.applyPose(vec3add(target, vec3scl(direction, distance)), target, quatrotvec(...transition.fromUp, ...step));
+        }
         this.applyProjectionState(this.lerpProjectionState(transition.fromProjection, transition.toProjection, t));
         if (rawT >= 1) {
             this._transition = null;
@@ -729,7 +744,7 @@ export class NavigationControls {
 
     private onFlyPointerMove(event: PointerEvent): void {
         if (!this.enabled || !this.enablePointer) return;
-        if (!this._flyPointerLocked && (this._pointerId === null || event.pointerId !== this._pointerId)) return;
+        if (this._pointerId === null || event.pointerId !== this._pointerId) return;
         const dx = this._flyPointerLocked ? (event.movementX ?? 0) : event.clientX - this._pointerX;
         const dy = this._flyPointerLocked ? (event.movementY ?? 0) : event.clientY - this._pointerY;
         this._pointerX = event.clientX;
@@ -746,7 +761,7 @@ export class NavigationControls {
         const keepLocked = this.pointerLock === "on-click" && (this._flyPointerLocked || this._flyPointerLockRequested);
         if (!keepLocked) {
             this._state = "none";
-            this.setInteractionState(false);
+            this.endInteractionWhenIdle();
         }
         event.preventDefault();
     }
@@ -776,19 +791,26 @@ export class NavigationControls {
     private onKeyUp = (event: KeyboardEvent): void => {
         if (!this._flyMappedKeys.has(event.code)) return;
         this._flyPressedKeys.delete(event.code);
-        if (this._flyPressedKeys.size === 0 && this._pointerId === null && this._state === "none") this.setInteractionState(false);
+        this.endInteractionWhenIdle();
         if (this.enabled && this._mode === "fly" && this.enableKeyboard && this.preventDefaultKeys && !isEditableEventTarget(event.target)) event.preventDefault();
     };
 
+    private onKeyboardFocusLost = (event: FocusEvent): void => {
+        const target = this._keyboardListenerTarget as Node | null;
+        if (event.type === "focusout" && (target?.nodeType !== 1 || target.contains(event.relatedTarget as Node | null))) return;
+        this._flyPressedKeys.clear();
+        this.endInteractionWhenIdle();
+    };
+
     private onDocumentMouseMove = (event: MouseEvent): void => {
-        if (!this.enabled || this._mode !== "fly" || !this.enablePointer || !this._flyPointerLocked) return;
+        if (!this.enabled || this._mode !== "fly" || !this.enablePointer || !this._flyPointerLocked || this._pointerId !== null) return;
         this.queueFlyLook(event.movementX ?? 0, event.movementY ?? 0);
         event.preventDefault();
     };
 
     private onPointerLockChange = (): void => {
         const doc = this._pointerLockDocument;
-        const locked = !!doc && doc.pointerLockElement === this.domElement;
+        const locked = !!doc && doc.pointerLockElement === this.domElement && !this._flyPointerLockAbandoned;
         this._flyPointerLocked = locked;
         this._flyPointerLockRequested = false;
         if (locked) {
@@ -800,7 +822,7 @@ export class NavigationControls {
         this.detachPointerLockMouseMove();
         if (this._state === "fly" && this._pointerId === null) {
             this._state = "none";
-            this.setInteractionState(false);
+            this.endInteractionWhenIdle();
         }
     };
 
@@ -808,7 +830,7 @@ export class NavigationControls {
         this._flyPointerLockRequested = false;
         if (this._state === "fly" && this._pointerId === null) {
             this._state = "none";
-            this.setInteractionState(false);
+            this.endInteractionWhenIdle();
         }
     };
 
@@ -822,6 +844,7 @@ export class NavigationControls {
         const request = this.domElement.requestPointerLock;
         if (typeof request !== "function") return;
         this._flyPointerLockRequested = true;
+        this._flyPointerLockAbandoned = false;
         try {
             const result = request.call(this.domElement) as Promise<void> | void;
             if (result && typeof (result as Promise<void>).catch === "function") (result as Promise<void>).catch(() => { this.onPointerLockError(); });
@@ -831,10 +854,24 @@ export class NavigationControls {
     private exitFlyPointerLock(): void {
         if (!this._flyPointerLocked && !this._flyPointerLockRequested) return;
         const doc = this._pointerLockDocument;
+        if (doc && this._flyPointerLockRequested && doc.pointerLockElement !== this.domElement) this.abandonFlyPointerLockRequest(doc);
         this._flyPointerLockRequested = false;
         if (doc?.pointerLockElement === this.domElement && typeof doc.exitPointerLock === "function") try { doc.exitPointerLock(); } catch { /* ignore */ }
         this._flyPointerLocked = false;
         this.detachPointerLockMouseMove();
+    }
+
+    private abandonFlyPointerLockRequest(doc: Document): void {
+        this._flyPointerLockAbandoned = true;
+        const settle = (): void => {
+            doc.removeEventListener("pointerlockchange", settle);
+            doc.removeEventListener("pointerlockerror", settle);
+            if (!this._flyPointerLockAbandoned) return;
+            this._flyPointerLockAbandoned = false;
+            if (doc.pointerLockElement === this.domElement) doc.exitPointerLock();
+        };
+        doc.addEventListener("pointerlockchange", settle);
+        doc.addEventListener("pointerlockerror", settle);
     }
 
     private attachPointerLockMouseMove(): void {
@@ -860,6 +897,8 @@ export class NavigationControls {
         if (!target) return;
         target.addEventListener("keydown", this.onKeyDown as EventListener);
         target.addEventListener("keyup", this.onKeyUp as EventListener);
+        target.addEventListener("focusout", this.onKeyboardFocusLost as EventListener);
+        this._pointerLockDocument?.defaultView?.addEventListener("blur", this.onKeyboardFocusLost);
         this._keyboardListenerTarget = target;
     }
 
@@ -867,6 +906,8 @@ export class NavigationControls {
         if (!this._keyboardListenerTarget) return;
         this._keyboardListenerTarget.removeEventListener("keydown", this.onKeyDown as EventListener);
         this._keyboardListenerTarget.removeEventListener("keyup", this.onKeyUp as EventListener);
+        this._keyboardListenerTarget.removeEventListener("focusout", this.onKeyboardFocusLost as EventListener);
+        this._pointerLockDocument?.defaultView?.removeEventListener("blur", this.onKeyboardFocusLost);
         this._keyboardListenerTarget = null;
     }
 
@@ -974,6 +1015,8 @@ export class NavigationControls {
             this.emitChange();
             return;
         }
+        const from = this.computeLookBasis(vec3sub(this.target, this.camera.position), this.camera.up);
+        const to = this.computeLookBasis(vec3sub(target, position), up);
         this._transition = {
             elapsed: 0,
             duration: duration ?? DEFAULT_TRANSITION_SECONDS,
@@ -981,8 +1024,9 @@ export class NavigationControls {
             toPosition: vec3clone(position),
             fromTarget: vec3clone(this.target),
             toTarget: vec3clone(target),
-            fromUp: vec3normalize(this.camera.up, this._axisConvention.up),
-            toUp: vec3normalize(up, this._axisConvention.up),
+            fromUp: from.up,
+            toUp: to.up,
+            rotation: rotationBetweenBases(from, to),
             fromProjection: this.captureProjectionState(),
             toProjection: projection
         };
@@ -1091,6 +1135,10 @@ export class NavigationControls {
         for (const listener of this._interactionListeners) try { listener(active); } catch { /* ignore */ }
     }
 
+    private endInteractionWhenIdle(): void {
+        if (this._pointerId === null && this._state === "none" && this._flyPressedKeys.size === 0 && this._wheelInteractionTimer === null) this.setInteractionState(false);
+    }
+
     private clearWheelInteractionTimer(): void {
         if (this._wheelInteractionTimer === null) return;
         clearTimeout(this._wheelInteractionTimer);
@@ -1101,7 +1149,7 @@ export class NavigationControls {
         this.clearWheelInteractionTimer();
         this._wheelInteractionTimer = setTimeout(() => {
             this._wheelInteractionTimer = null;
-            if (this._pointerId === null && this._state === "none") this.setInteractionState(false);
+            this.endInteractionWhenIdle();
         }, 120);
     }
 
@@ -1217,6 +1265,15 @@ export class NavigationControls {
         }
     }
 
+    private wrapAzimuth(theta: number): number {
+        const min = this.minAzimuthAngle;
+        const max = this.maxAzimuthAngle;
+        if (theta >= min && theta <= max) return theta;
+        const turn = 2 * Math.PI;
+        const center = !Number.isFinite(max) ? min + Math.PI : !Number.isFinite(min) ? max - Math.PI : (min + max) * 0.5;
+        return theta + (Math.round((center - theta) / turn) * turn);
+    }
+
     private offsetToSpherical(offset: readonly number[]): { theta: number; phi: number; } {
         const localX = vec3dot(offset, this._axisConvention.right);
         const localY = vec3dot(offset, this._axisConvention.up);
@@ -1263,28 +1320,23 @@ export class NavigationControls {
     }
 
     private applyFlyRotation(yaw: number, pitch: number, roll: number): void {
-        let basis = this.computeFlyBasis();
-        let { right, up, forward } = basis;
-        const globalYaw = this.yawMode === "global";
-        if (Math.abs(yaw) > EPSILON) {
-            const yawAxis = globalYaw ? this._axisConvention.up : up;
-            forward = vec3rotate(forward, yawAxis, yaw);
-            basis = this.computeLookBasis(forward, yawAxis);
-            right = basis.right;
-            up = basis.up;
+        let { right, up, forward } = this.computeFlyBasis();
+        if (Math.abs(yaw) > EPSILON || Math.abs(pitch) > EPSILON) {
+            if (this.yawMode === "global") {
+                const worldUp = this._axisConvention.up;
+                const level = vec3cross(forward, worldUp);
+                if (vec3mag(level) > ORBIT_POLE_EPS * 0.5) right = vec3normalize(level);
+                right = vec3rotate(right, worldUp, yaw);
+                const polar = clamp(Math.acos(clamp(vec3dot(forward, worldUp), -1, 1)) - pitch, ORBIT_POLE_EPS, Math.PI - ORBIT_POLE_EPS);
+                forward = vec3add(vec3scl(worldUp, Math.cos(polar)), vec3scl(vec3cross(worldUp, right), Math.sin(polar)));
+            } else {
+                right = vec3rotate(right, up, yaw);
+                forward = vec3rotate(vec3rotate(forward, up, yaw), right, pitch);
+            }
+            up = vec3cross(right, forward);
         }
-        if (Math.abs(pitch) > EPSILON) {
-            forward = vec3rotate(forward, right, pitch);
-            up = vec3rotate(up, right, pitch);
-            basis = this.computeLookBasis(forward, globalYaw ? this._axisConvention.up : up);
-            right = basis.right;
-            up = basis.up;
-        }
-        if (Math.abs(roll) > EPSILON) {
-            right = vec3rotate(right, forward, roll);
-            up = vec3rotate(up, forward, roll);
-        }
-        basis = this.computeLookBasis(forward, up);
+        if (Math.abs(roll) > EPSILON) up = vec3rotate(up, forward, roll);
+        const basis = this.computeLookBasis(forward, up);
         this.applyFlyPose(vec3clone(this.camera.position), basis.forward, basis.up);
     }
 

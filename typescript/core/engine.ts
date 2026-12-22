@@ -71,7 +71,7 @@ export class WasmGPU {
     private _performanceStats: PerformanceStats | null = null;
     private _isRunning: boolean = false;
     private _lastTime: number = 0;
-    private _frameCallback: ((dt: number, time: number, wgpu: WasmGPU) => void) | null = null;
+    private _frameLoop: ((now: number) => void) | null = null;
     private _animationFrameId: number | null = null;
 
     private constructor(renderer: Renderer, desc: WasmGPUDescriptor | ComputeDescriptor) {
@@ -92,24 +92,25 @@ export class WasmGPU {
     run(callback: (dt: number, time: number, wgpu: WasmGPU) => void): void {
         if (this._isRunning) return;
         this._isRunning = true;
-        this._frameCallback = callback;
         this._lastTime = performance.now();
         const loop = (now: number) => {
-            if (!this._isRunning) return;
+            if (this._frameLoop !== loop) return;
             frameArena.reset();
             const dt = (now - this._lastTime) / 1000;
             this._lastTime = now;
             const cpuStart = performance.now();
-            this._frameCallback?.(dt, now / 1000, this);
+            try { callback(dt, now / 1000, this); } catch (error) { if (this._frameLoop === loop) this.stop(); throw error; }
             const cpuMs = performance.now() - cpuStart;
             this._performanceStats?.update(dt, cpuMs);
-            this._animationFrameId = requestAnimationFrame(loop);
+            if (this._frameLoop === loop) this._animationFrameId = requestAnimationFrame(loop);
         };
+        this._frameLoop = loop;
         this._animationFrameId = requestAnimationFrame(loop);
     }
 
     stop(): void {
         this._isRunning = false;
+        this._frameLoop = null;
         if (this._animationFrameId !== null) {
             cancelAnimationFrame(this._animationFrameId);
             this._animationFrameId = null;

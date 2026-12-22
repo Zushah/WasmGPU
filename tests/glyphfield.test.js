@@ -330,7 +330,25 @@ const setExternalGlyphBuffers = (field, buffers, opts) => { field.setBuffers(buf
     gf.destroy?.();
 }
 
-// 6) Cleanup releases the shared compute context before its browser GPU device.
+// 6) CPU data that grows after the first upload reallocates every buffer, including attributes that replace the dummy buffer.
+{
+    const gf = new GlyphField({ scaleTransform: baseScaleTransform });
+    for (const { count, hasAttributes } of [{ count: 2, hasAttributes: false }, { count: 2, hasAttributes: true }, { count: 5, hasAttributes: true }, { count: 3, hasAttributes: true }]) {
+        const makeChannel = (base) => Float32Array.from({ length: count * 4 }, (_, i) => count * 100 + base + i);
+        const channels = { positions: makeChannel(0), rotations: makeChannel(1000), scales: makeChannel(2000), attributes: hasAttributes ? makeChannel(3000) : null };
+        gf.setCPUData(channels.positions, channels.rotations, channels.scales, channels.attributes);
+        gf.upload(device, device.queue);
+        for (const [name, data] of Object.entries(channels)) {
+            if (!data) continue;
+            const buffer = gf[`${name}Buffer`];
+            assert.ok(buffer.size >= data.byteLength, `${name}Buffer must cover ${count} instances`);
+            arraysApproxEqual(await readBufferAsF32(compute, buffer, data.length), data, 0, `${name}Buffer contents mismatch for ${count} instances`);
+        }
+    }
+    gf.destroy();
+}
+
+// 7) Cleanup releases the shared compute context before its browser GPU device.
 {
     compute.destroy();
     await destroyTestDevice(device);

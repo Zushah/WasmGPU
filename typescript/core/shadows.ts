@@ -337,10 +337,10 @@ export class RendererShadows {
                 if (lightY < minY) minY = lightY; if (lightY > maxY) maxY = lightY;
                 if (lightZ < minZ) minZ = lightZ; if (lightZ > maxZ) maxZ = lightZ;
             }
-            const storeF32 = TransformStore.global().f32();
             for (const mesh of scene.meshes) {
                 if (mesh.destroyed || !mesh.visible || !mesh.castShadow) continue;
                 const bounds = getMeshLocalBoundsSource(mesh);
+                const storeF32 = TransformStore.global().f32();
                 const matrixBase = mesh.transform.worldMatrixPtr >>> 2;
                 const localCenter = bounds.boundsCenter;
                 const worldX = storeF32[matrixBase] * localCenter[0] + storeF32[matrixBase + 4] * localCenter[1] + storeF32[matrixBase + 8] * localCenter[2] + storeF32[matrixBase + 12], worldY = storeF32[matrixBase + 1] * localCenter[0] + storeF32[matrixBase + 5] * localCenter[1] + storeF32[matrixBase + 9] * localCenter[2] + storeF32[matrixBase + 13], worldZ = storeF32[matrixBase + 2] * localCenter[0] + storeF32[matrixBase + 6] * localCenter[1] + storeF32[matrixBase + 10] * localCenter[2] + storeF32[matrixBase + 14];

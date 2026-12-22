@@ -5,8 +5,8 @@
  */
 
 import assert from "./utils/assert.js";
-import { createApproxHelpers, destroyTestDevice, setupTest } from "./utils/helpers.js";
-import { UnlitMaterial, StandardMaterial, CustomMaterial, DataMaterial, Colormap, Texture2D, BlendMode, CullMode, webgpuInterop, SCALE_UNIFORM_FLOAT_COUNT } from "../release/WasmGPU.js";
+import { createApproxHelpers, destroyTestDevice, readBufferAsF32, setupTest } from "./utils/helpers.js";
+import { UnlitMaterial, StandardMaterial, CustomMaterial, DataMaterial, Colormap, Texture2D, BlendMode, CullMode, Compute, webgpuInterop, SCALE_UNIFORM_FLOAT_COUNT } from "../release/WasmGPU.js";
 
 const { arraysApproxEqual, numberApproxEqual } = createApproxHelpers();
 const expectPackedTextureTransform = (uniforms, offset, expected, msg) => {
@@ -868,7 +868,23 @@ let cleanupPipeline = null;
     bitmap.close();
 }
 
-// 12) Cleanup releases shared textures before their browser GPU device.
+// 12) DataMaterial data that grows after the first upload reallocates its buffer.
+{
+    const compute = new Compute(device, device.queue);
+    const material = new DataMaterial({ data: new Float32Array([1, 2]), scaleTransform: { componentCount: 1, stride: 1, offset: 0 } });
+    material.upload(device, device.queue);
+    for (const length of [9, 4]) {
+        const data = Float32Array.from({ length }, (_, i) => length * 10 + i);
+        material.setData(data);
+        material.upload(device, device.queue);
+        assert.ok(material.dataBuffer.size >= data.byteLength, `dataBuffer must cover ${length} values`);
+        arraysApproxEqual(await readBufferAsF32(compute, material.dataBuffer, length), data, 0, `dataBuffer contents mismatch for ${length} values`);
+    }
+    material.destroy();
+    compute.destroy();
+}
+
+// 13) Cleanup releases shared textures before their browser GPU device.
 {
     white.texture.destroy();
     normal.texture.destroy();

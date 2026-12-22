@@ -105,10 +105,15 @@ export const getOrCreatePipeline = (ctx: RendererContext, material: Material, in
             { arrayStride: 8, attributes: [{ shaderLocation: 2, offset: 0, format: "float32x2" }] },
             { arrayStride: 8, attributes: [{ shaderLocation: 11, offset: 0, format: "float32x2" }] },
             { arrayStride: 16, attributes: [{ shaderLocation: 13, offset: 0, format: "float32x4" }] },
-            { arrayStride: 8, attributes: [{ shaderLocation: 3, offset: 0, format: "uint16x4" }] },
-            { arrayStride: 16, attributes: [{ shaderLocation: 4, offset: 0, format: "float32x4" }] },
-            { arrayStride: 8, attributes: [{ shaderLocation: 5, offset: 0, format: "uint16x4" }] },
-            { arrayStride: 16, attributes: [{ shaderLocation: 6, offset: 0, format: "float32x4" }] }
+            {
+                arrayStride: 48,
+                attributes: [
+                    { shaderLocation: 3, offset: 0, format: "uint16x4" },
+                    { shaderLocation: 4, offset: 8, format: "float32x4" },
+                    { shaderLocation: 5, offset: 24, format: "uint16x4" },
+                    { shaderLocation: 6, offset: 32, format: "float32x4" }
+                ]
+            }
         ];
     } else if (skinned && standardMaterial) {
         buffers = [
@@ -133,8 +138,13 @@ export const getOrCreatePipeline = (ctx: RendererContext, material: Material, in
             { arrayStride: 8, attributes: [{ shaderLocation: 2, offset: 0, format: "float32x2" }] },
             { arrayStride: 8, attributes: [{ shaderLocation: 11, offset: 0, format: "float32x2" }] },
             { arrayStride: 16, attributes: [{ shaderLocation: 13, offset: 0, format: "float32x4" }] },
-            { arrayStride: 8, attributes: [{ shaderLocation: 3, offset: 0, format: "uint16x4" }] },
-            { arrayStride: 16, attributes: [{ shaderLocation: 4, offset: 0, format: "float32x4" }] }
+            {
+                arrayStride: 24,
+                attributes: [
+                    { shaderLocation: 3, offset: 0, format: "uint16x4" },
+                    { shaderLocation: 4, offset: 8, format: "float32x4" }
+                ]
+            }
         ];
     } else if (standardMaterial) {
         buffers = [

@@ -226,7 +226,7 @@ export const buildOcclusionFrameState = (ctx: RendererContext): OcclusionFrameSt
 
 const tryPushMeshOcclusionCandidate = (ctx: RendererContext, item: DrawItem, out: OcclusionCandidate[]): boolean => {
     const mesh = item.mesh;
-    if (item.skinned) return false;
+    if (item.skinned || !item.material.depthTest) return false;
     const bounds = getMeshLocalBoundsSource(mesh);
     if (!(bounds.boundsRadius > 0) || !Number.isFinite(bounds.boundsRadius)) return false;
     const center = bounds.boundsCenter;
@@ -241,7 +241,7 @@ const tryPushMeshOcclusionCandidate = (ctx: RendererContext, item: DrawItem, out
 };
 
 const tryPushPointCloudOcclusionCandidate = (ctx: RendererContext, cloud: PointCloud, out: OcclusionCandidate[]): boolean => {
-    if (!(cloud.boundsRadius > 0) || !Number.isFinite(cloud.boundsRadius)) return false;
+    if (!cloud.depthTest || !(cloud.boundsRadius > 0) || !Number.isFinite(cloud.boundsRadius)) return false;
     const center = cloud.boundsCenter;
     if (!Number.isFinite(center[0]) || !Number.isFinite(center[1]) || !Number.isFinite(center[2])) return false;
     out.push({
@@ -254,7 +254,7 @@ const tryPushPointCloudOcclusionCandidate = (ctx: RendererContext, cloud: PointC
 };
 
 const tryPushGlyphOcclusionCandidate = (ctx: RendererContext, field: GlyphField, out: OcclusionCandidate[]): boolean => {
-    if (!(field.boundsRadius > 0) || !Number.isFinite(field.boundsRadius)) return false;
+    if (!field.depthTest || !(field.boundsRadius > 0) || !Number.isFinite(field.boundsRadius)) return false;
     const center = field.boundsCenter;
     if (!Number.isFinite(center[0]) || !Number.isFinite(center[1]) || !Number.isFinite(center[2])) return false;
     out.push({
@@ -267,7 +267,7 @@ const tryPushGlyphOcclusionCandidate = (ctx: RendererContext, field: GlyphField,
 };
 
 const tryPushNodeLinkOcclusionCandidate = (ctx: RendererContext, link: NodeLink, out: OcclusionCandidate[]): boolean => {
-    if (!(link.boundsRadius > 0) || !Number.isFinite(link.boundsRadius)) return false;
+    if (!link.depthTest || !(link.boundsRadius > 0) || !Number.isFinite(link.boundsRadius)) return false;
     const center = link.boundsCenter;
     if (!Number.isFinite(center[0]) || !Number.isFinite(center[1]) || !Number.isFinite(center[2])) return false;
     out.push({
@@ -280,6 +280,7 @@ const tryPushNodeLinkOcclusionCandidate = (ctx: RendererContext, link: NodeLink,
 };
 
 const tryPushLatticeSpaceOcclusionCandidate = (ctx: RendererContext, space: LatticeSpace, out: OcclusionCandidate[]): boolean => {
+    if (!space.depthTest) return false;
     const bounds = space.getLocalBounds();
     if (!(bounds.sphereRadius > 0) || !Number.isFinite(bounds.sphereRadius)) return false;
     out.push({

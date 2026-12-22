@@ -6,7 +6,7 @@
 
 import assert from "./utils/assert.js";
 import { createApproxHelpers, createBrowserCanvasScope, createWebGPUCanvasDouble as createMockCanvas, runIntentionalWebGPUTeardown, setupTest } from "./utils/helpers.js";
-import { initWebAssembly, WasmGPU, Renderer, Scene, PerspectiveCamera, Geometry, Mesh, UnlitMaterial, StandardMaterial, CustomMaterial, DataMaterial, Texture2D, StorageBuffer, Skin, Transform, BlendMode, CullMode, PointCloud, GlyphField, NodeLink, AmbientLight, DirectionalLight, wasm, webassemblyInterop, webgpuInterop } from "../release/WasmGPU.js";
+import { initWebAssembly, WasmGPU, Renderer, Scene, PerspectiveCamera, Geometry, Mesh, UnlitMaterial, StandardMaterial, CustomMaterial, DataMaterial, Texture2D, StorageBuffer, Skin, Transform, BlendMode, CullMode, PointCloud, GlyphField, NodeLink, LatticeSpace, AmbientLight, DirectionalLight, importGltf, wasm, webassemblyInterop, webgpuInterop } from "../release/WasmGPU.js";
 
 const baseGpu = navigator.gpu;
 const originalRequestAdapter = baseGpu.requestAdapter.bind(baseGpu);
@@ -794,7 +794,145 @@ await setupTest({ initWebAssembly });
     await runIntentionalWebGPUTeardown(() => renderer.destroy());
 }
 
-// 17) Cleanup removes every real canvas element created by renderer integration themes.
+// 17) WebAssembly growth between culling allocations and lazy morph bounds never leaves draw lists on detached views.
+{
+    const renderer = await Renderer.create(browserCanvases.createCanvas(96, 96), { antialias: false, frustumCulling: true });
+    const rendererAny = renderer;
+    const scene = new Scene();
+    const camera = createCamera();
+    const makeCloud = (z) => { const cloud = new PointCloud({ data: new Float32Array([0, 0, 0, 1]), blendMode: BlendMode.Transparent, depthWrite: false, boundsCenter: [0, 0, 0], boundsRadius: 0.5, scaleTransform: { componentCount: 4, componentIndex: 3, stride: 4, offset: 0 } }); cloud.transform.setPosition(0, 0, z); return cloud; };
+    const nearCloud = makeCloud(0);
+    const farCloud = makeCloud(-4);
+    const morphData = new Float32Array([-1, -1, 0, 1, -1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0.5, 0]);
+    const morph = importGltf({
+        json: {
+            asset: { version: "2.0" },
+            buffers: [{ byteLength: 72 }],
+            bufferViews: [{ buffer: 0, byteOffset: 0, byteLength: 36 }, { buffer: 0, byteOffset: 36, byteLength: 36 }],
+            accessors: [{ bufferView: 0, componentType: 5126, count: 3, type: "VEC3" }, { bufferView: 1, componentType: 5126, count: 3, type: "VEC3" }],
+            meshes: [{ primitives: [{ attributes: { POSITION: 0 }, targets: [{ POSITION: 1 }] }], weights: [1] }],
+            nodes: [{ mesh: 0 }],
+            scenes: [{ nodes: [0] }],
+            scene: 0
+        },
+        buffers: [morphData.buffer], resourceBaseUrl: ""
+    }, { addToScene: false, computeMissingNormals: true });
+    scene.add(new Mesh(Geometry.box(), new UnlitMaterial())).add(nearCloud).add(farCloud);
+    const assertSortedClouds = (label) => {
+        const items = rendererAny.transparentPointCloudDrawList;
+        assert.deepEqual(items.map((item) => item.cloud), [farCloud, nearCloud], `${label}: transparent pointclouds must stay back-to-front`);
+        numberApproxEqual(items[0].sortKey, 81, 1e-4, `${label}: far sort key`);
+        numberApproxEqual(items[1].sortKey, 25, 1e-4, `${label}: near sort key`);
+    };
+    const originalAllocF32 = wasm.allocF32;
+    let detachments = 0;
+    wasm.allocF32 = (len) => { const ptr = originalAllocF32(len); wasm.memory().grow(0); detachments++; return ptr; };
+    try {
+        assert.doesNotThrow(() => renderer.render(scene, camera));
+        assert.ok(detachments > 0, "Culling growth should allocate during the frame");
+        assert.equal(rendererAny.opaqueDrawList.length, 1);
+        assertSortedClouds("Culling growth");
+
+        scene.add(morph.meshes[0]);
+        detachments = 0;
+        assert.doesNotThrow(() => renderer.render(scene, camera));
+        assert.ok(detachments > 0, "Lazy morph bounds should allocate during the frame");
+        assert.equal(rendererAny.opaqueDrawList.length, 2);
+        assertSortedClouds("Lazy morph bounds");
+    } finally { wasm.allocF32 = originalAllocF32; }
+
+    morph.destroy();
+    scene.destroy();
+    await runIntentionalWebGPUTeardown(() => renderer.destroy());
+}
+
+// 18) Object pipelines match the depth attachment when depth testing and writing are off, and such objects are never occlusion culled.
+{
+    const renderer = await Renderer.create(browserCanvases.createCanvas(160, 160), { antialias: false, frustumCulling: false, occlusionCulling: true, occlusionCullingStats: true });
+    const rendererAny = renderer;
+    const { device, queue } = renderer.gpu;
+    const scene = new Scene();
+    const camera = createCamera();
+    const overlay = { blendMode: BlendMode.Opaque, depthTest: false, depthWrite: false };
+    const cloud = new PointCloud({ ...overlay, data: new Float32Array([-0.05, 0, 0, 1, 0.05, 0, 0, 1]), boundsCenter: [0, 0, 0], boundsRadius: 0.1, scaleTransform: { componentCount: 4, componentIndex: 3, stride: 4, offset: 0 } });
+    const field = new GlyphField({
+        ...overlay,
+        geometry: Geometry.box(0.1, 0.1, 0.1),
+        instanceCount: 1,
+        positions: new Float32Array([0, 0, 0, 0]),
+        rotations: new Float32Array([0, 0, 0, 1]),
+        scales: new Float32Array([1, 1, 1, 0]),
+        boundsCenter: [0, 0, 0],
+        boundsRadius: 0.1,
+        scaleTransform: { componentCount: 4, componentIndex: 0, stride: 4, offset: 0 }
+    });
+    const graph = new NodeLink({ ...overlay, nodePositions: new Float32Array([-0.05, 0, 0, 0.05, 0, 0]), edges: new Uint16Array([0, 1]), boundsCenter: [0, 0, 0], boundsRadius: 0.1 });
+    const lattice = new LatticeSpace({ ...overlay, dimensions: [2, 2], spacing: [0.05, 0.05, 0.05], data: new Float32Array([0, 1, 2, 3]) });
+    const overlays = [cloud, field, graph, lattice];
+    for (const object of overlays) {
+        const single = new Scene();
+        single.add(object);
+        device.pushErrorScope("validation");
+        renderer.render(single, camera);
+        assert.equal((await device.popErrorScope())?.message, undefined, `${object.constructor.name} without depth testing or writing must render in the shared pass`);
+    }
+
+    const occluder = new Mesh(Geometry.box(4, 4, 0.25), new UnlitMaterial());
+    const hidden = new Mesh(Geometry.box(0.2, 0.2, 0.2), new UnlitMaterial());
+    const onTop = new Mesh(Geometry.box(0.2, 0.2, 0.2), new UnlitMaterial({ depthTest: false }));
+    occluder.transform.setPosition(0, 0, 1);
+    scene.add(occluder).add(hidden).add(onTop);
+    for (const object of overlays) scene.add(object);
+    for (const object of [hidden, onTop, ...overlays]) object.transform.setPosition(0, 0, -2);
+    let occludedFrames = 0;
+    for (let frame = 0; frame < 4; frame++) {
+        renderer.render(scene, camera);
+        const drawn = new Set([...rendererAny.opaqueDrawList.map((item) => item.mesh), ...rendererAny.opaquePointCloudDrawList.map((item) => item.cloud), ...rendererAny.opaqueGlyphFieldDrawList.map((item) => item.field), ...rendererAny.opaqueNodeLinkDrawList.map((item) => item.link), ...rendererAny.opaqueLatticeSpaceDrawList.map((item) => item.space)]);
+        if (!drawn.has(hidden)) occludedFrames++;
+        for (const object of [onTop, ...overlays]) assert.ok(drawn.has(object), `${object.constructor.name} without depth testing must survive occlusion culling on frame ${frame}`);
+        assert.ok(renderer.cullingStats.occlusion.occluded <= 1, "Only the depth-tested mesh may be counted as occluded");
+        await queue.onSubmittedWorkDone();
+        await Promise.all(rendererAny.occlusionReadbackSlots.map((slot) => slot.pending).filter(Boolean));
+    }
+    assert.ok(occludedFrames > 0, "The depth-tested control mesh should be occluded once the hierarchy is ready");
+
+    scene.destroy();
+    for (const object of overlays) object.destroy();
+    await runIntentionalWebGPUTeardown(() => renderer.destroy());
+}
+
+// 19) Skinned meshes are frustum culled by their posed joints instead of their bind pose.
+{
+    const renderer = await Renderer.create(browserCanvases.createCanvas(96, 96), { antialias: false, frustumCulling: true, frustumCullingStats: true });
+    const camera = createCamera();
+    const countVisible = (bindX, jointX) => {
+        const scene = new Scene();
+        const mesh = new Mesh(new Geometry({
+            positions: new Float32Array([bindX - 0.5, -0.5, 0, bindX + 0.5, -0.5, 0, bindX, 0.5, 0]),
+            normals: new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1]),
+            joints: new Uint16Array(12),
+            weights: new Float32Array([1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0])
+        }), new UnlitMaterial());
+        const joint = new Transform();
+        const skin = new Skin("renderer-skinned-culling", [joint], null);
+        mesh.skin = skin.createInstance(mesh.transform);
+        joint.setPosition(jointX, 0, 0);
+        scene.add(mesh);
+        renderer.render(scene, camera);
+        const { tested, visible } = renderer.cullingStats.frustum;
+        assert.equal(tested, 1);
+        scene.destroy();
+        skin.dispose();
+        joint.dispose();
+        return visible;
+    };
+    assert.equal(countVisible(0, 0), 1, "An unposed on-screen skinned mesh should be visible");
+    assert.equal(countVisible(1000, -1000), 1, "A joint that moves an off-screen bind pose into view should keep the mesh visible");
+    assert.equal(countVisible(0, 1000), 0, "A joint that moves an on-screen bind pose out of view should cull the mesh");
+    await runIntentionalWebGPUTeardown(() => renderer.destroy());
+}
+
+// 20) Cleanup removes every real canvas element created by renderer integration themes.
 {
     browserCanvases.restore();
 }

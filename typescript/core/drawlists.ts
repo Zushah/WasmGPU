@@ -15,12 +15,12 @@ import { SplatField } from "../world/splatfield";
 import { GlyphField } from "../world/glyphfield";
 import { NodeLink } from "../world/nodelink";
 import { LatticeSpace } from "../world/latticespace";
-import { animf, cullf, driver, frameArena, frustumf, mat4f, wasm } from "../wasm";
+import { cullf, frameArena, frustumf, wasm } from "../wasm";
 import type { WasmPtr } from "../wasm";
 import type { RendererContext } from "./context";
 import type { DrawItem, GlyphFieldDrawItem, LatticeSpaceDrawItem, NodeLinkDrawItem, PointCloudDrawItem, SplatFieldDrawItem, TransparentDrawItem } from "./types";
 import { bindModelUniform, getObjectId } from "./resources";
-import { destroyLatticeSpaceSortState, destroySplatFieldSortState, ensureGlyphFieldBindGroup, ensureLatticeSpaceBindGroup, ensureNodeLinkBindGroup, ensurePointCloudBindGroup, ensureSplatFieldBindGroup, getOrCreateGlyphFieldPipeline, getOrCreateLatticeSpacePipeline, getOrCreateNodeLinkPipeline, getOrCreatePointCloudPipeline, getOrCreateSplatFieldPipeline } from "./objects";
+import { destroyLatticeSpaceSortState, destroySplatFieldSortState, ensureGlyphFieldBindGroup, ensureLatticeSpaceBindGroup, ensureNodeLinkBindGroup, ensurePointCloudBindGroup, ensureSplatFieldBindGroup, getOrCreateGlyphFieldPipeline, getOrCreateLatticeSpacePipeline, getOrCreateNodeLinkPipeline, getOrCreatePointCloudPipeline, getOrCreateSplatFieldPipeline, warmSkinResources } from "./objects";
 import { ensureMaterialBindGroup, getOrCreatePipeline, isMirroredWorldMatrix, materialSupportsSkinning } from "./materials";
 import { isOpticallyTransmissiveMaterial } from "./transmission";
 
@@ -152,6 +152,34 @@ export const recordFrustumCounts = (ctx: RendererContext, tested: number, visibl
     ctx.frameFrustumVisible += visible;
 };
 
+const isSkinnedMesh = (ctx: RendererContext, mesh: Mesh): boolean => mesh.skin !== null && mesh.geometry.hasSkinAttributes && materialSupportsSkinning(ctx, mesh.material);
+
+const isSkinnedMeshInFrustum = (f32: Float32Array, planesPtr: WasmPtr, mesh: Mesh): boolean => {
+    const { skin } = mesh.skin!;
+    const { boundsCenter, boundsRadius } = getMeshLocalBoundsSource(mesh);
+    if (skin.jointCount === 0 || skin.joints.some((joint) => joint.disposed)) return true;
+    const invBindBase = skin.invBindPtr >>> 2;
+    for (let plane = planesPtr >>> 2, end = plane + 24; plane < end; plane += 4) {
+        const nx = f32[plane], ny = f32[plane + 1], nz = f32[plane + 2], nw = f32[plane + 3];
+        let inside = false;
+        for (let i = 0; i < skin.jointCount && !inside; i++) {
+            const w = skin.joints[i].worldMatrixPtr >>> 2;
+            const b = invBindBase + i * 16;
+            const jx = nx * f32[w] + ny * f32[w + 1] + nz * f32[w + 2];
+            const jy = nx * f32[w + 4] + ny * f32[w + 5] + nz * f32[w + 6];
+            const jz = nx * f32[w + 8] + ny * f32[w + 9] + nz * f32[w + 10];
+            const jw = nx * f32[w + 12] + ny * f32[w + 13] + nz * f32[w + 14] + nw;
+            const x = jx * f32[b] + jy * f32[b + 1] + jz * f32[b + 2];
+            const y = jx * f32[b + 4] + jy * f32[b + 5] + jz * f32[b + 6];
+            const z = jx * f32[b + 8] + jy * f32[b + 9] + jz * f32[b + 10];
+            const distance = x * boundsCenter[0] + y * boundsCenter[1] + z * boundsCenter[2] + jx * f32[b + 12] + jy * f32[b + 13] + jz * f32[b + 14] + jw;
+            inside = !(distance < -boundsRadius * Math.hypot(x, y, z));
+        }
+        if (!inside) return false;
+    }
+    return true;
+};
+
 export const buildDrawLists = (ctx: RendererContext, scene: Scene, camera: Camera): void => {
     ctx.drawItemPoolUsed = 0;
     ctx.opaqueDrawList.length = 0;
@@ -161,10 +189,12 @@ export const buildDrawLists = (ctx: RendererContext, scene: Scene, camera: Camer
     for (const mesh of scene.meshes) {
         if (mesh.destroyed) continue;
         if (!mesh.visible) continue;
+        if (ctx.frustumCullingEnabled) getMeshLocalBoundsSource(mesh);
         candidates.push(mesh);
     }
     const count = candidates.length;
     if (count === 0) return;
+    if (ctx.frustumCullingEnabled) ensureCullingCapacity(ctx, count);
     let visibleIndicesBase = 0;
     let visibleCount = count;
     const store = TransformStore.global();
@@ -175,7 +205,6 @@ export const buildDrawLists = (ctx: RendererContext, scene: Scene, camera: Camer
     const camY = storeF32[camWb + 13];
     const camZ = storeF32[camWb + 14];
     if (ctx.frustumCullingEnabled) {
-        ensureCullingCapacity(ctx, count);
         const worldPtrsPtr = frameArena.alloc(count * 4, 4) as WasmPtr;
         const localCentersPtr = frameArena.allocF32(count * 3) as WasmPtr;
         const localRadiiPtr = frameArena.allocF32(count) as WasmPtr;
@@ -196,6 +225,7 @@ export const buildDrawLists = (ctx: RendererContext, scene: Scene, camera: Camer
         cullf.prepareWorldSpheresFromPtrs(ctx.cullCentersPtr, ctx.cullRadiiPtr, worldPtrsPtr, localCentersPtr, localRadiiPtr, count);
         const frustumPtr = frameArena.allocF32(24) as WasmPtr;
         frustumf.writePlanesFromViewProjection(frustumPtr, ctx.cameraUniformStagingPtr);
+        for (let i = 0; i < count; i++) if (isSkinnedMesh(ctx, candidates[i])) storeF32[(ctx.cullRadiiPtr >>> 2) + i] = isSkinnedMeshInFrustum(storeF32, frustumPtr, candidates[i]) ? Infinity : -1;
         const outPtr = frameArena.alloc(count * 4, 4) as WasmPtr;
         visibleCount = cullf.spheresFrustum(outPtr, ctx.cullCentersPtr, ctx.cullRadiiPtr, count, frustumPtr);
         visibleIndicesBase = outPtr >>> 2;
@@ -204,7 +234,7 @@ export const buildDrawLists = (ctx: RendererContext, scene: Scene, camera: Camer
     const pushMesh = (mesh: Mesh): void => {
         const geometry = mesh.geometry;
         const material = mesh.material;
-        const skinned = mesh.skin !== null && geometry.hasSkinAttributes && materialSupportsSkinning(ctx, material);
+        const skinned = isSkinnedMesh(ctx, mesh);
         const skinned8 = skinned && geometry.hasSkin8Attributes;
         const wb = mesh.transform.worldMatrixPtr >>> 2;
         const mirrored = isMirroredWorldMatrix(ctx, storeF32, wb);
@@ -256,13 +286,14 @@ export const buildPointCloudDrawLists = (ctx: RendererContext, scene: Scene): vo
         ctx.cullPointCloudScratch.push(pc);
     }
     if (ctx.cullPointCloudScratch.length === 0) return;
+    if (ctx.frustumCullingEnabled) ensureCullingCapacity(ctx, ctx.cullPointCloudScratch.length);
     const ts = TransformStore.global();
     const storeF32 = ts.f32();
     const storeU32 = ts.u32();
-    const m = ctx.cameraUniformStagingView;
-    const camX = m[16];
-    const camY = m[17];
-    const camZ = m[18];
+    const camBase = ctx.cameraUniformStagingPtr >>> 2;
+    const camX = storeF32[camBase + 16];
+    const camY = storeF32[camBase + 17];
+    const camZ = storeF32[camBase + 18];
     const visible: PointCloud[] = [];
     if (ctx.frustumCullingEnabled) {
         const bounded: PointCloud[] = [];
@@ -272,7 +303,6 @@ export const buildPointCloudDrawLists = (ctx: RendererContext, scene: Scene): vo
             else unbounded.push(pc);
         }
         if (bounded.length > 0) {
-            ensureCullingCapacity(ctx, bounded.length);
             const bcount = bounded.length;
             const worldPtrsPtr = frameArena.alloc(bcount * 4, 4) as WasmPtr;
             const localCentersPtr = frameArena.allocF32(bcount * 3) as WasmPtr;
@@ -350,6 +380,7 @@ export const buildSplatFieldDrawLists = (ctx: RendererContext, scene: Scene, cam
         ctx.cullSplatFieldScratch.push(field);
     }
     if (ctx.cullSplatFieldScratch.length === 0) return;
+    if (ctx.frustumCullingEnabled) ensureCullingCapacity(ctx, ctx.cullSplatFieldScratch.length);
     const ts = TransformStore.global();
     const f32 = ts.f32();
     const camX = camera.position[0];
@@ -364,7 +395,6 @@ export const buildSplatFieldDrawLists = (ctx: RendererContext, scene: Scene, cam
             else unbounded.push(field);
         }
         if (bounded.length > 0) {
-            ensureCullingCapacity(ctx, bounded.length);
             const bcount = bounded.length;
             const worldPtrsPtr = frameArena.alloc(bcount * 4, 4) as WasmPtr;
             const localCentersPtr = frameArena.allocF32(bcount * 3) as WasmPtr;
@@ -427,6 +457,7 @@ export const buildGlyphFieldDrawLists = (ctx: RendererContext, scene: Scene, cam
         ctx.cullGlyphFieldScratch.push(gf);
     }
     if (ctx.cullGlyphFieldScratch.length === 0) return;
+    if (ctx.frustumCullingEnabled) ensureCullingCapacity(ctx, ctx.cullGlyphFieldScratch.length);
     const store = TransformStore.global();
     const f32 = store.f32();
     const camX = camera.position[0];
@@ -441,7 +472,6 @@ export const buildGlyphFieldDrawLists = (ctx: RendererContext, scene: Scene, cam
             else unbounded.push(gf);
         }
         if (bounded.length > 0) {
-            ensureCullingCapacity(ctx, bounded.length);
             const bcount = bounded.length;
             const worldPtrsPtr = frameArena.alloc(bcount * 4, 4) as WasmPtr;
             const localCentersPtr = frameArena.allocF32(bcount * 3) as WasmPtr;
@@ -523,7 +553,6 @@ export const buildNodeLinkDrawLists = (ctx: RendererContext, scene: Scene, camer
     }
     if (ctx.cullNodeLinkScratch.length === 0) return;
     const ts = TransformStore.global();
-    const f32 = ts.f32();
     const camX = camera.position[0];
     const camY = camera.position[1];
     const camZ = camera.position[2];
@@ -574,6 +603,7 @@ export const buildNodeLinkDrawLists = (ctx: RendererContext, scene: Scene, camer
         item.passKind = passKind;
         item.geometry = geometry;
         item.geometryId = geometry ? getObjectId(ctx, geometry) : 0;
+        const f32 = ts.f32();
         const worldBase = link.transform.worldMatrixPtr >>> 2;
         const cx = link.boundsCenter[0];
         const cy = link.boundsCenter[1];
@@ -687,7 +717,6 @@ export const executeTransparentMergedDrawList = (ctx: RendererContext, pass: GPU
         }
         executionList = merged;
     }
-    const bytes = driver.bytes();
     let lastPipeline: GPURenderPipeline | null = null;
     let lastMaterial: Material | null = null;
     let lastGeometry: Geometry | null = null;
@@ -760,17 +789,7 @@ export const executeTransparentMergedDrawList = (ctx: RendererContext, pass: GPU
                     pass.setVertexBuffer(4, geometry.tangentBuffer);
                     pass.setVertexBuffer(5, buffers.colorBuffer);
                 } else pass.setVertexBuffer(4, buffers.colorBuffer);
-                if (drawItem.skinned) {
-                    if (standardMaterial) pass.setVertexBuffer(6, geometry.skinInfluenceBuffer!);
-                    else {
-                        pass.setVertexBuffer(5, geometry.jointsBuffer!);
-                        pass.setVertexBuffer(6, geometry.weightsBuffer!);
-                        if (drawItem.skinned8) {
-                            pass.setVertexBuffer(7, geometry.joints1Buffer!);
-                            pass.setVertexBuffer(8, geometry.weights1Buffer!);
-                        }
-                    }
-                }
+                if (drawItem.skinned) pass.setVertexBuffer(standardMaterial ? 6 : 5, geometry.skinInfluenceBuffer!);
                 if (geometry.isIndexed) pass.setIndexBuffer(geometry.indexBuffer!, "uint32");
                 lastGeometry = geometry;
                 lastVertexSourceId = drawItem.vertexSourceId;
@@ -780,14 +799,11 @@ export const executeTransparentMergedDrawList = (ctx: RendererContext, pass: GPU
             if (drawItem.skinned) {
                 const skin = mesh.skin;
                 if (skin) {
-                    skin.ensureGpuResources(ctx.device, ctx.skinBindGroupLayout);
-                    const jointCount = skin.jointCount | 0;
-                    const jointMatPtr = frameArena.allocF32(jointCount * 16) as WasmPtr;
-                    animf.computeJointMatricesTo(jointMatPtr, skin.skin.jointIndicesPtr, jointCount, skin.skin.invBindPtr, TransformStore.global().worldPtr as WasmPtr, skin.meshWorldMatrixPtr);
-                    ctx.queue.writeBuffer(skin.boneBuffer!, 0, bytes, jointMatPtr, jointCount * 64);
+                    warmSkinResources(ctx, skin);
                     pass.setBindGroup(2, skin.bindGroup!);
                 }
             }
+            if (drawItem.receiveShadow) ctx.shadowRenderer.bindReceiver(pass, drawItem.skinned);
             bindModelUniform(ctx, pass, mesh.transform.worldMatrixPtr as WasmPtr);
             if (geometry.isIndexed) pass.drawIndexed(geometry.indexCount);
             else pass.draw(geometry.vertexCount);

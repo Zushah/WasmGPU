@@ -8,7 +8,7 @@ import { createDepthTexture } from "../utils";
 import { Transform } from "./transform";
 import { Geometry } from "../graphics/geometry";
 import { Material, BlendMode, CullMode } from "../graphics/material";
-import { frameArena, mat4, wasm, WasmPtr } from "../wasm";
+import { frameArena, wasm, WasmPtr } from "../wasm";
 import { Scene } from "../world/scene";
 import { Camera, PerspectiveCamera } from "../world/camera";
 import { Mesh, hasMeshMorphRuntime } from "../world/mesh";
@@ -952,6 +952,7 @@ export class Renderer {
     private prepareFrameModelUniforms(prepareAllModels: boolean = false): void {
         const ptrs = this.modelUniformPtrScratch;
         ptrs.length = 0;
+        let instanceBytes = 0;
         for (let i = 0; i < this.opaqueDrawList.length; ) {
             const first = this.opaqueDrawList[i];
             let end = i + 1;
@@ -960,10 +961,12 @@ export class Renderer {
                 if (item.pipeline !== first.pipeline || item.material !== first.material || item.vertexSourceId !== first.vertexSourceId) break;
                 end++;
             }
-            const instanced = !prepareAllModels && !this.occlusionCullingEnabled && end - i > 1 && !first.skinned && !hasMeshMorphRuntime(first.mesh) && this.materialSupportsInstancing(first.material);
-            if (!instanced) for (let j = i; j < end; j++) ptrs.push(this.opaqueDrawList[j].mesh.transform.worldMatrixPtr as WasmPtr);
+            const instanced = !prepareAllModels && end - i > 1 && !first.skinned && !hasMeshMorphRuntime(first.mesh) && this.materialSupportsInstancing(first.material);
+            if (instanced) instanceBytes += (end - i) * this.INSTANCE_STRIDE_BYTES;
+            if (!instanced || this.occlusionCullingEnabled) for (let j = i; j < end; j++) ptrs.push(this.opaqueDrawList[j].mesh.transform.worldMatrixPtr as WasmPtr);
             i = end;
         }
+        if (instanceBytes > 0) ensureInstanceBufferImpl(this, instanceBytes);
         for (const item of this.transparentDrawList) ptrs.push(item.mesh.transform.worldMatrixPtr as WasmPtr);
         for (const item of this.opaquePointCloudDrawList) ptrs.push(item.cloud.transform.worldMatrixPtr as WasmPtr);
         for (const item of this.transparentPointCloudDrawList) ptrs.push(item.cloud.transform.worldMatrixPtr as WasmPtr);
@@ -997,11 +1000,10 @@ export class Renderer {
         resizeTransmissionTargetsImpl(this, needSceneTarget);
     }
 
-    unprojectDepth(camera: Camera, px: number, py: number, depth: number): [number, number, number] {
-        const x = ((px + 0.5) / Math.max(1, this.width)) * 2.0 - 1.0;
-        const y = 1.0 - ((py + 0.5) / Math.max(1, this.height)) * 2.0;
+    unprojectDepth(inv: readonly number[], width: number, height: number, px: number, py: number, depth: number): [number, number, number] {
+        const x = ((px + 0.5) / Math.max(1, width)) * 2.0 - 1.0;
+        const y = 1.0 - ((py + 0.5) / Math.max(1, height)) * 2.0;
         const z = depth;
-        const inv = mat4.invert(camera.viewProjectionMatrix);
         const wx = inv[0] * x + inv[4] * y + inv[8] * z + inv[12];
         const wy = inv[1] * x + inv[5] * y + inv[9] * z + inv[13];
         const wz = inv[2] * x + inv[6] * y + inv[10] * z + inv[14];

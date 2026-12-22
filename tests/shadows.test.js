@@ -6,7 +6,7 @@
 
 import assert from "./utils/assert.js";
 import { createWebGPUCanvasDouble as createMockCanvas, runIntentionalWebGPUTeardown, setupTest } from "./utils/helpers.js";
-import { AmbientLight, DirectionalLight, Geometry, Mesh, OrthographicCamera, PerspectiveCamera, PointLight, RenderEffects, Renderer, Scene, Skin, StandardMaterial, Transform, UnlitMaterial, WasmGPU, importGltf, initWebAssembly, loadGltf } from "../release/WasmGPU.js";
+import { AmbientLight, BlendMode, DirectionalLight, Geometry, Mesh, OrthographicCamera, PerspectiveCamera, PointLight, RenderEffects, Renderer, Scene, Skin, StandardMaterial, Transform, UnlitMaterial, WasmGPU, importGltf, initWebAssembly, loadGltf } from "../release/WasmGPU.js";
 
 await setupTest({ initWebAssembly });
 
@@ -409,5 +409,35 @@ const makeGLB = (json, binary) => { const jsonBytes = new TextEncoder().encode(J
     assert.throws(() => { renderer.effects.shadows.maxViews = renderer.gpu.device.limits.maxTextureArrayLayers + 1; }, /device limit/);
     assert.throws(() => { renderer.effects.shadows.maxViews = 1.5; }, /positive integer/);
     scene.destroy(); camera.destroy();
+    await runIntentionalWebGPUTeardown(() => renderer.destroy());
+}
+
+// 10) Transparent and transmissive receivers bind their shadow resources in the merged transparent pass.
+{
+    const renderer = await Renderer.create(createMockCanvas(64, 64), { antialias: false, frustumCulling: false, canvasFormat: "rgba8unorm" });
+    const camera = new PerspectiveCamera({ fov: 45, aspect: 1, autoAspect: false, near: 0.1, far: 20 });
+    camera.transform.setPosition(0, 0, 5); camera.lookAt(0, 0, 0);
+    const sun = new DirectionalLight({ direction: [-1, -2, -1] });
+    renderer.effects.shadows.enable(sun);
+    const joint = new Transform();
+    const skin = new Skin("shadow-transparent-receiver", [joint], null);
+    const receivers = [
+        { name: "transparent", material: { opacity: 0.5, blendMode: BlendMode.Transparent } },
+        { name: "transmissive", material: { extensions: { transmission: { factor: 0.5 } } } },
+        { name: "skinned transparent", material: { opacity: 0.5, blendMode: BlendMode.Transparent }, skinned: true }
+    ];
+    for (const { name, material, skinned } of receivers) {
+        const scene = new Scene().addLight(sun);
+        const geometry = new Geometry({ positions: new Float32Array([-1, -1, 0, 1, -1, 0, 0, 1, 0]), normals: new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1]), joints: new Uint16Array(12), weights: new Float32Array([1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0]) });
+        const mesh = new Mesh(geometry, new StandardMaterial(material));
+        if (skinned) mesh.skin = skin.createInstance(mesh.transform);
+        scene.add(mesh);
+        renderer.gpu.device.pushErrorScope("validation");
+        renderer.render(scene, camera);
+        assert.equal((await renderer.gpu.device.popErrorScope())?.message, undefined, `${name} shadow receiver must render without a validation error`);
+        assert.equal(renderer.transparentDrawList.find((item) => item.mesh === mesh)?.receiveShadow, true);
+        scene.destroy();
+    }
+    skin.dispose(); joint.dispose(); camera.destroy();
     await runIntentionalWebGPUTeardown(() => renderer.destroy());
 }

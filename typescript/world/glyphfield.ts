@@ -1347,11 +1347,9 @@ export class GlyphField {
             const usage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST;
             const byteLength = requiredBytes;
             const source = cpu ?? new Uint8Array(bytes.buffer, ptr >>> 0, byteLength);
-            if (!buf || !owned) return { buffer: createBuffer(device, source, usage, label), owned: true };
-            try {
-                queue.writeBuffer(buf, 0, source.buffer, source.byteOffset, Math.min(source.byteLength, byteLength));
-                return { buffer: buf, owned: true };
-            } catch { return { buffer: createBuffer(device, source, usage, label), owned: true }; }
+            if (!buf || !owned || buf.size < byteLength) return { buffer: createBuffer(device, source, usage, label), owned: true };
+            queue.writeBuffer(buf, 0, source.buffer, source.byteOffset, Math.min(source.byteLength, byteLength));
+            return { buffer: buf, owned: true };
         };
         const positions = this._wasmPositionsSource ? { buffer: this.positionsBuffer, owned: this._positionsOwned } : uploadSoA(this.positionsBuffer, this._positionsOwned, this._positionsCPU, this._positionsPtr, "GlyphField.positions");
         const rotations = this._wasmRotationsSource ? { buffer: this.rotationsBuffer, owned: this._rotationsOwned } : uploadSoA(this.rotationsBuffer, this._rotationsOwned, this._rotationsCPU, this._rotationsPtr, "GlyphField.rotations");

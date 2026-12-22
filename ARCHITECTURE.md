@@ -1,8 +1,8 @@
 # WasmGPU Architecture
 
-Latest commit: Sunday, December 20, 2026, [**`current`**](https://github.com/Zushah/WasmGPU/commit/HEAD).
+Latest commit: Tuesday, December 22, 2026, [**`current`**](https://github.com/Zushah/WasmGPU/commit/HEAD).
 
-Parent commit: Monday, December 14, 2026, [**`d65a18f`**](https://github.com/Zushah/WasmGPU/commit/d65a18f).
+Parent commit: Sunday, December 20, 2026, [**`e861913`**](https://github.com/Zushah/WasmGPU/commit/e861913).
 
 Latest release: Monday, November 30, 2026, [**`v0.11.0`**](https://github.com/Zushah/WasmGPU/releases/tag/v0.11.0).
 
