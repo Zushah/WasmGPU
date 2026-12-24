@@ -28,7 +28,7 @@ await setupTest({ initWebAssembly });
         frustumCulling: false,
         canvasFormat: "rgba8unorm",
         powerPreference: "low-power",
-        maxUniformBufferBindingSize: 16384
+        limits: { maxUniformBufferBindingSize: 16384 }
     });
 
     assert.equal(renderer.canvas, canvas);
@@ -55,6 +55,39 @@ await setupTest({ initWebAssembly });
     assert.equal(renderer.gpuTimeNs === null || Number.isFinite(renderer.gpuTimeNs), true);
     renderer.enableGpuTiming(false);
     await runIntentionalWebGPUTeardown(() => renderer.destroy());
+
+    const { limits: supported } = await originalRequestAdapter({ powerPreference: "high-performance" });
+    const createWithLimits = async (limits) => {
+        const limited = await Renderer.create(createMockCanvas(64, 64), { limits });
+        const required = capturedDeviceDescriptors.at(-1).requiredLimits, granted = limited.gpu.device.limits;
+        await runIntentionalWebGPUTeardown(() => limited.destroy());
+        return { required, granted };
+    };
+    const { required: omitted, granted: defaults } = await createWithLimits(undefined);
+    assert.equal(omitted, undefined);
+    const { required, granted } = await createWithLimits({
+        maxBufferSize: "max",
+        maxStorageBufferBindingSize: { prefer: Infinity },
+        maxUniformBufferBindingSize: undefined,
+        maxStorageBuffersPerShaderStage: { prefer: 1 },
+        maxTextureDimension2D: defaults.maxTextureDimension2D,
+        minStorageBufferOffsetAlignment: "max",
+        minUniformBufferOffsetAlignment: { prefer: 1 }
+    });
+    assert.deepEqual(required, {
+        maxBufferSize: supported.maxBufferSize,
+        maxStorageBufferBindingSize: supported.maxStorageBufferBindingSize,
+        maxStorageBuffersPerShaderStage: 1,
+        maxTextureDimension2D: defaults.maxTextureDimension2D,
+        minStorageBufferOffsetAlignment: supported.minStorageBufferOffsetAlignment,
+        minUniformBufferOffsetAlignment: supported.minUniformBufferOffsetAlignment
+    });
+    for (const name of ["maxBufferSize", "maxStorageBufferBindingSize", "minStorageBufferOffsetAlignment", "minUniformBufferOffsetAlignment"]) assert.equal(granted[name], supported[name]);
+    assert.equal(granted.maxStorageBuffersPerShaderStage, defaults.maxStorageBuffersPerShaderStage);
+    const deviceRequests = capturedDeviceDescriptors.length;
+    await assert.rejects(() => createWithLimits({ maxBufferSizes: "max" }), /limits\.maxBufferSizes is not a WebGPU limit/);
+    await assert.rejects(() => createWithLimits({ maxBufferSize: "MAX" }), /limits\.maxBufferSize must be a number, "max", or \{ prefer: number \}/);
+    assert.equal(capturedDeviceDescriptors.length, deviceRequests);
     baseGpu.requestAdapter = originalRequestAdapter;
 }
 

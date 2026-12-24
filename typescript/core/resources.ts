@@ -11,6 +11,21 @@ import { TransformStore } from "./transform";
 import { driver, frameArena, mat4f, transformf, wasm } from "../wasm";
 import type { WasmPtr } from "../wasm";
 import type { RendererContext } from "./context";
+import type { DeviceLimitsDescriptor } from "./types";
+
+export const resolveDeviceLimits = (requests: DeviceLimitsDescriptor, supported: GPUSupportedLimits): Record<string, number> => {
+    const limits: Record<string, number> = {};
+    for (const name of Object.keys(requests) as Array<keyof DeviceLimitsDescriptor>) {
+        const request = requests[name], best = supported[name];
+        if (request === undefined) continue;
+        if (typeof best !== "number") throw new Error(`Renderer limits.${name} is not a WebGPU limit in this browser.`);
+        if (typeof request === "number") limits[name] = request;
+        else if (request === "max") limits[name] = best;
+        else if (typeof request?.prefer === "number") limits[name] = name.startsWith("min") ? Math.max(request.prefer, best) : Math.min(request.prefer, best);
+        else throw new Error(`Renderer limits.${name} must be a number, "max", or { prefer: number }.`);
+    }
+    return limits;
+};
 
 export const refreshWasmStagingViews = (ctx: RendererContext): void => {
     const buf = wasm.memory().buffer as ArrayBuffer;

@@ -54,6 +54,7 @@ import {
     getObjectId as getObjectIdImpl,
     prepareModelUniforms as prepareModelUniformsImpl,
     refreshWasmStagingViews as refreshWasmStagingViewsImpl,
+    resolveDeviceLimits as resolveDeviceLimitsImpl,
     writeCameraUniforms as writeCameraUniformsImpl,
     writeLightingUniforms as writeLightingUniformsImpl
 } from "./resources";
@@ -177,6 +178,8 @@ import {
 } from "./occlusion";
 
 export type {
+    DeviceLimitRequest,
+    DeviceLimitsDescriptor,
     RendererCullingStats,
     RendererDescriptor,
     RendererPickHit,
@@ -428,11 +431,7 @@ export class Renderer {
         if (adapter.features.has("primitive-index")) requiredFeatures.push("primitive-index");
         const deviceDesc: GPUDeviceDescriptor = {};
         if (requiredFeatures.length > 0) deviceDesc.requiredFeatures = requiredFeatures;
-        const requiredLimits: GPUDeviceDescriptor["requiredLimits"] = {};
-        if (descriptor.maxBufferSize !== undefined) requiredLimits.maxBufferSize = descriptor.maxBufferSize;
-        if (descriptor.maxStorageBufferBindingSize !== undefined) requiredLimits.maxStorageBufferBindingSize = descriptor.maxStorageBufferBindingSize;
-        if (descriptor.maxUniformBufferBindingSize !== undefined) requiredLimits.maxUniformBufferBindingSize = descriptor.maxUniformBufferBindingSize;
-        if (Object.keys(requiredLimits).length > 0) deviceDesc.requiredLimits = requiredLimits;
+        if (descriptor.limits) deviceDesc.requiredLimits = resolveDeviceLimitsImpl(descriptor.limits, adapter.limits);
         this.device = await adapter.requestDevice(deviceDesc);
         setShadowDeviceLimits(this.effects.shadows, this.device.limits.maxTextureDimension2D, this.device.limits.maxTextureArrayLayers);
         this.gpuTimingSupported = this.device.features.has("timestamp-query");

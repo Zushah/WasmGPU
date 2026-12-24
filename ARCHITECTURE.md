@@ -1,8 +1,8 @@
 # WasmGPU Architecture
 
-Latest commit: Tuesday, December 22, 2026, [**`current`**](https://github.com/Zushah/WasmGPU/commit/HEAD).
+Latest commit: Thursday, December 24, 2026, [**`current`**](https://github.com/Zushah/WasmGPU/commit/HEAD).
 
-Parent commit: Sunday, December 20, 2026, [**`e861913`**](https://github.com/Zushah/WasmGPU/commit/e861913).
+Parent commit: Tuesday, December 22, 2026, [**`1f6d9aa`**](https://github.com/Zushah/WasmGPU/commit/1f6d9aa).
 
 Latest release: Monday, November 30, 2026, [**`v0.11.0`**](https://github.com/Zushah/WasmGPU/releases/tag/v0.11.0).
 
@@ -357,7 +357,7 @@ Lights, cameras, and controls changes should be checked against renderer uniform
 
 The public renderer class is implemented in `./typescript/core/renderer.ts`. It stores the WebGPU device, queue, canvas context, and swapchain format. It owns renderer-created bind group layouts, fallback resources, pipeline caches, shader caches, a growable packed model-uniform buffer, instance buffers, culling scratch memory, pick resources, optional shadow resources, optional occlusion hierarchy resources, and optional SMAA resources. The helper files under `./typescript/core/` split the implementation mechanically by responsibility: `./typescript/core/resources.ts`, `./typescript/core/timing.ts`, `./typescript/core/postprocessing.ts`, `./typescript/core/transmission.ts`, `./typescript/core/shadows.ts`, `./typescript/core/drawlists.ts`, `./typescript/core/materials.ts`, `./typescript/core/objects.ts`, `./typescript/core/picking.ts`, and `./typescript/core/occlusion.ts`.
 
-`Renderer.create()` requests a WebGPU adapter and device. It currently supports descriptor fields for antialiasing, power preference, canvas format, frustum culling, frustum culling stats, occlusion culling, occlusion culling stats, and requested device limits such as maximum buffer and binding sizes.
+`Renderer.create()` requests a WebGPU adapter and device. It currently supports descriptor fields for antialiasing, power preference, canvas format, frustum culling, frustum culling stats, occlusion culling, occlusion culling stats, and all requestable WebGPU device limits.
 
 `Renderer.render(scene, camera)` currently performs these steps:
 

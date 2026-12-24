@@ -223,13 +223,15 @@
             syncOutputs();
             refreshReadout();
 
-            // Device limits: probe the adapter, then request raised limits clamped to what it supports
-            const adapter = await navigator.gpu?.requestAdapter({ powerPreference: "high-performance" });
-            const requested = adapter ? {
-                maxStorageBufferBindingSize: Math.min(adapter.limits.maxStorageBufferBindingSize, adapter.limits.maxBufferSize, WANT_LIMIT_BYTES),
-                maxBufferSize: Math.min(adapter.limits.maxBufferSize, WANT_LIMIT_BYTES)
-            } : {};
-            const wgpu = await WasmGPU.create(canvas, { powerPreference: "high-performance", antialias: true, ...requested });
+            // Device limits: request raised limits, or the closest that the adapter supports
+            const wgpu = await WasmGPU.create(canvas, {
+                powerPreference: "high-performance",
+                antialias: true,
+                limits: {
+                    maxStorageBufferBindingSize: { prefer: WANT_LIMIT_BYTES },
+                    maxBufferSize: { prefer: WANT_LIMIT_BYTES }
+                }
+            });
             const device = wgpu.gpu.device;
             const queue = wgpu.gpu.queue;
             const nd = wgpu.compute.ndarray;

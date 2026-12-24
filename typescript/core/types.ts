@@ -15,6 +15,12 @@ import type { LatticeSpace } from "../world/latticespace";
 import type { WasmPtr } from "../wasm";
 import type { WorkgroupCounts } from "../compute/workgroups";
 
+export type DeviceLimitRequest = number | "max" | { prefer: number };
+
+export type DeviceLimitsDescriptor = {
+    [Name in Exclude<keyof GPUSupportedLimits, "__brand">]?: DeviceLimitRequest;
+};
+
 export type RendererDescriptor = {
     antialias?: boolean;
     powerPreference?: "high-performance" | "low-power";
@@ -23,9 +29,7 @@ export type RendererDescriptor = {
     frustumCullingStats?: boolean;
     occlusionCulling?: boolean;
     occlusionCullingStats?: boolean;
-    maxBufferSize?: number;
-    maxStorageBufferBindingSize?: number;
-    maxUniformBufferBindingSize?: number;
+    limits?: DeviceLimitsDescriptor;
 };
 
 export type RendererCullingStats = {
