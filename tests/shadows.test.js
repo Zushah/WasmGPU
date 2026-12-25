@@ -145,7 +145,7 @@ const makeGLB = (json, binary) => { const jsonBytes = new TextEncoder().encode(J
     scene.addLight(sun);
     scene.add(new Mesh(Geometry.box(), new StandardMaterial()));
     renderer.effects.shadows.enable(sun, { updateMode: "manual", bias: 0.001, normalBias: 0.03 });
-    assert.doesNotThrow(() => renderer.warmup(scene, camera));
+    await assert.doesNotReject(() => renderer.warmup(scene, camera));
     renderer.render(scene, camera);
     assert.equal(renderer.effects.shadows.needsUpdate(sun), false);
     const firstPreparation = renderer.shadowRenderer.casterPreparationSerial;

@@ -15,6 +15,7 @@ import { Scene } from "../world/scene";
 import { TransformStore } from "./transform";
 import type { RendererContext } from "./context";
 import { warmSkinResources } from "./objects";
+import { createRenderPipeline, findRenderPipeline, getOrCreateShaderModule } from "./pipelines";
 import shadowCasterWGSL from "../../wgsl/effects/shadow-caster.wgsl";
 import shadowCasterInstancedWGSL from "../../wgsl/effects/shadow-caster-instanced.wgsl";
 import shadowCasterSkinnedWGSL from "../../wgsl/effects/shadow-caster-skinned.wgsl";
@@ -553,8 +554,21 @@ export class RendererShadows {
         if (skinned8 && this.pipelineSkinned8) return this.pipelineSkinned8;
         if (skinned && !skinned8 && this.pipelineSkinned) return this.pipelineSkinned;
         if (!instanced && !skinned && this.pipelineStatic) return this.pipelineStatic;
+        const kind = instanced ? "instanced" : skinned8 ? "skin8" : skinned ? "skin4" : "static";
+        const key = `shadow:${kind}:${system.depthBias}:${system.depthBiasSlopeScale}:${system.depthBiasClamp}`;
+        const pipeline = findRenderPipeline(this.ctx, key) ?? this.createCasterPipeline(key, kind, skinned, skinned8, instanced);
+        if (this.ctx.pipelineRequests) return pipeline;
+        if (instanced) this.pipelineInstanced = pipeline;
+        else if (skinned8) this.pipelineSkinned8 = pipeline;
+        else if (skinned) this.pipelineSkinned = pipeline;
+        else this.pipelineStatic = pipeline;
+        return pipeline;
+    }
+
+    private createCasterPipeline(key: string, kind: string, skinned: boolean, skinned8: boolean, instanced: boolean): GPURenderPipeline {
+        const system = this.ctx.effects.shadows;
         const code = instanced ? shadowCasterInstancedWGSL : skinned8 ? shadowCasterSkinned8WGSL : skinned ? shadowCasterSkinnedWGSL : shadowCasterWGSL;
-        const module = this.ctx.device.createShaderModule({ code });
+        const module = getOrCreateShaderModule(this.ctx, code);
         const layouts = [this.viewLayout!];
         if (!instanced) layouts.push(this.modelLayout!);
         if (skinned) layouts.push(this.ctx.skinBindGroupLayout);
@@ -574,8 +588,8 @@ export class RendererShadows {
             { shaderLocation: 1, offset: 0, format: "uint16x4" },
             { shaderLocation: 2, offset: 8, format: "float32x4" }
         ] });
-        const pipeline = this.ctx.device.createRenderPipeline({
-            label: `WasmGPU shadow caster ${instanced ? "instanced" : skinned8 ? "skin8" : skinned ? "skin4" : "static"}`,
+        return createRenderPipeline(this.ctx, key, {
+            label: `WasmGPU shadow caster ${kind}`,
             layout: this.ctx.device.createPipelineLayout({ bindGroupLayouts: layouts }),
             vertex: { module, entryPoint: "vs_main", buffers },
             primitive: { topology: "triangle-list", cullMode: "none" },
@@ -588,11 +602,6 @@ export class RendererShadows {
                 depthBiasClamp: system.depthBiasClamp
             }
         });
-        if (instanced) this.pipelineInstanced = pipeline;
-        else if (skinned8) this.pipelineSkinned8 = pipeline;
-        else if (skinned) this.pipelineSkinned = pipeline;
-        else this.pipelineStatic = pipeline;
-        return pipeline;
     }
 
     private destroyResources(): void {

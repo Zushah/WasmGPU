@@ -26,6 +26,7 @@ import type { DrawItem, GlyphFieldDrawItem, LatticeSpaceDrawItem, NodeLinkDrawIt
 import { ensureCullingCapacity } from "./drawlists";
 import { getCullMode } from "./materials";
 import { ensureGlyphFieldBindGroup, ensureLatticeSpaceBindGroup, ensureNodeLinkBindGroup, ensurePointCloudBindGroup, getGlyphFieldBindGroupLayout, getLatticeSpaceBindGroupLayout, getNodeLinkBindGroupLayout, getPointCloudBindGroupLayout } from "./objects";
+import { createRenderPipeline, findRenderPipeline, getOrCreateShaderModule } from "./pipelines";
 import { bindModelUniform, getObjectId } from "./resources";
 import { isOpticallyTransmissiveMaterial } from "./transmission";
 
@@ -700,6 +701,18 @@ const executeOcclusionLatticeSpaceDrawList = (ctx: RendererContext, pass: GPURen
     }
 };
 
+export const requestOcclusionPipelines = (ctx: RendererContext): void => {
+    if (!ctx.occlusionCullingEnabled) return;
+    const frameState = buildOcclusionFrameState(ctx);
+    if (!frameState) return;
+    getOrCreateOcclusionReducePipeline(ctx);
+    for (const item of frameState.meshOccluders) getOrCreateOcclusionMeshPipeline(ctx, item);
+    if (frameState.pointCloudOccluders.length > 0) getOrCreateOcclusionPointCloudPipeline(ctx);
+    for (const item of frameState.glyphOccluders) getOrCreateOcclusionGlyphFieldPipeline(ctx, item.field);
+    for (const item of frameState.nodeLinkOccluders) getOrCreateOcclusionNodeLinkPipeline(ctx, item.link, item.passKind);
+    for (const item of frameState.latticeSpaceOccluders) getOrCreateOcclusionLatticeSpacePipeline(ctx, item.space);
+};
+
 const getOcclusionReduceBindGroupLayout = (ctx: RendererContext): GPUBindGroupLayout => {
     if (ctx.occlusionReduceBindGroupLayout) return ctx.occlusionReduceBindGroupLayout;
     ctx.occlusionReduceBindGroupLayout = ctx.device.createBindGroupLayout({
@@ -713,13 +726,11 @@ const getOcclusionReduceBindGroupLayout = (ctx: RendererContext): GPUBindGroupLa
 };
 
 const getOrCreateOcclusionReducePipeline = (ctx: RendererContext): GPURenderPipeline => {
-    if (ctx.occlusionReducePipeline) return ctx.occlusionReducePipeline;
-    let shaderModule = ctx.shaderCache.get(occlusionReduceWGSL);
-    if (!shaderModule) {
-        shaderModule = ctx.device.createShaderModule({ code: occlusionReduceWGSL });
-        ctx.shaderCache.set(occlusionReduceWGSL, shaderModule);
-    }
-    ctx.occlusionReducePipeline = ctx.device.createRenderPipeline({
+    const key = "occlusion:reduce";
+    const cached = findRenderPipeline(ctx, key);
+    if (cached) return cached;
+    const shaderModule = getOrCreateShaderModule(ctx, occlusionReduceWGSL);
+    return createRenderPipeline(ctx, key, {
         layout: ctx.device.createPipelineLayout({
             bindGroupLayouts: [getOcclusionReduceBindGroupLayout(ctx)]
         }),
@@ -738,7 +749,6 @@ const getOrCreateOcclusionReducePipeline = (ctx: RendererContext): GPURenderPipe
             cullMode: "none"
         }
     });
-    return ctx.occlusionReducePipeline;
 };
 
 const getOrCreateOcclusionReduceBindGroup = (ctx: RendererContext, srcMip: number): GPUBindGroup => {
@@ -760,14 +770,10 @@ const getOrCreateOcclusionReduceBindGroup = (ctx: RendererContext, srcMip: numbe
 const getOrCreateOcclusionMeshPipeline = (ctx: RendererContext, item: DrawItem): GPURenderPipeline => {
     const cullMode = getCullMode(ctx, item.material.cullMode);
     const key = `occlusion:mesh:${cullMode}:${item.mirrored ? "cw" : "ccw"}`;
-    const cached = ctx.pipelineCache.get(key);
+    const cached = findRenderPipeline(ctx, key);
     if (cached) return cached;
-    let shaderModule = ctx.shaderCache.get(occlusionMeshWGSL);
-    if (!shaderModule) {
-        shaderModule = ctx.device.createShaderModule({ code: occlusionMeshWGSL });
-        ctx.shaderCache.set(occlusionMeshWGSL, shaderModule);
-    }
-    const pipeline = ctx.device.createRenderPipeline({
+    const shaderModule = getOrCreateShaderModule(ctx, occlusionMeshWGSL);
+    return createRenderPipeline(ctx, key, {
         layout: ctx.device.createPipelineLayout({
             bindGroupLayouts: [ctx.globalBindGroupLayout]
         }),
@@ -792,20 +798,14 @@ const getOrCreateOcclusionMeshPipeline = (ctx: RendererContext, item: DrawItem):
             depthCompare: "less"
         }
     });
-    ctx.pipelineCache.set(key, pipeline);
-    return pipeline;
 };
 
 const getOrCreateOcclusionPointCloudPipeline = (ctx: RendererContext): GPURenderPipeline => {
     const key = "occlusion:pointcloud";
-    const cached = ctx.pipelineCache.get(key);
+    const cached = findRenderPipeline(ctx, key);
     if (cached) return cached;
-    let shaderModule = ctx.shaderCache.get(occlusionPointCloudWGSL);
-    if (!shaderModule) {
-        shaderModule = ctx.device.createShaderModule({ code: occlusionPointCloudWGSL });
-        ctx.shaderCache.set(occlusionPointCloudWGSL, shaderModule);
-    }
-    const pipeline = ctx.device.createRenderPipeline({
+    const shaderModule = getOrCreateShaderModule(ctx, occlusionPointCloudWGSL);
+    return createRenderPipeline(ctx, key, {
         layout: ctx.device.createPipelineLayout({
             bindGroupLayouts: [ctx.globalBindGroupLayout, getPointCloudBindGroupLayout(ctx)]
         }),
@@ -829,21 +829,15 @@ const getOrCreateOcclusionPointCloudPipeline = (ctx: RendererContext): GPURender
             depthCompare: "less"
         }
     });
-    ctx.pipelineCache.set(key, pipeline);
-    return pipeline;
 };
 
 const getOrCreateOcclusionGlyphFieldPipeline = (ctx: RendererContext, field: GlyphField): GPURenderPipeline => {
     const cullMode = getCullMode(ctx, field.cullMode);
     const key = `occlusion:glyphfield:${cullMode}`;
-    const cached = ctx.pipelineCache.get(key);
+    const cached = findRenderPipeline(ctx, key);
     if (cached) return cached;
-    let shaderModule = ctx.shaderCache.get(occlusionGlyphFieldWGSL);
-    if (!shaderModule) {
-        shaderModule = ctx.device.createShaderModule({ code: occlusionGlyphFieldWGSL });
-        ctx.shaderCache.set(occlusionGlyphFieldWGSL, shaderModule);
-    }
-    const pipeline = ctx.device.createRenderPipeline({
+    const shaderModule = getOrCreateShaderModule(ctx, occlusionGlyphFieldWGSL);
+    return createRenderPipeline(ctx, key, {
         layout: ctx.device.createPipelineLayout({
             bindGroupLayouts: [ctx.globalBindGroupLayout, getGlyphFieldBindGroupLayout(ctx)]
         }),
@@ -867,19 +861,13 @@ const getOrCreateOcclusionGlyphFieldPipeline = (ctx: RendererContext, field: Gly
             depthCompare: "less"
         }
     });
-    ctx.pipelineCache.set(key, pipeline);
-    return pipeline;
 };
 
 const getOrCreateOcclusionNodeLinkPipeline = (ctx: RendererContext, link: NodeLink, passKind: NodeLinkDrawItem["passKind"]): GPURenderPipeline => {
     const key = `occlusion:nodelink:${passKind}:${link.cullMode}`;
-    const cached = ctx.pipelineCache.get(key);
+    const cached = findRenderPipeline(ctx, key);
     if (cached) return cached;
-    let shaderModule = ctx.shaderCache.get(occlusionNodeLinkWGSL);
-    if (!shaderModule) {
-        shaderModule = ctx.device.createShaderModule({ code: occlusionNodeLinkWGSL });
-        ctx.shaderCache.set(occlusionNodeLinkWGSL, shaderModule);
-    }
+    const shaderModule = getOrCreateShaderModule(ctx, occlusionNodeLinkWGSL);
     let vertexEntry = "vs_node_points";
     let buffers: GPUVertexBufferLayout[] = [];
     let topology: GPUPrimitiveTopology = "triangle-list";
@@ -896,7 +884,7 @@ const getOrCreateOcclusionNodeLinkPipeline = (ctx: RendererContext, link: NodeLi
         buffers = [{ arrayStride: 12, attributes: [{ shaderLocation: 0, offset: 0, format: "float32x3" }] }];
         cullMode = getCullMode(ctx, link.cullMode);
     }
-    const pipeline = ctx.device.createRenderPipeline({
+    return createRenderPipeline(ctx, key, {
         layout: ctx.device.createPipelineLayout({
             bindGroupLayouts: [ctx.globalBindGroupLayout, getNodeLinkBindGroupLayout(ctx)]
         }),
@@ -920,27 +908,19 @@ const getOrCreateOcclusionNodeLinkPipeline = (ctx: RendererContext, link: NodeLi
             depthCompare: "less"
         }
     });
-    ctx.pipelineCache.set(key, pipeline);
-    return pipeline;
 };
 
 const getOrCreateOcclusionLatticeSpacePipeline = (ctx: RendererContext, space: LatticeSpace): GPURenderPipeline => {
     const cullMode = space.dimensionCount === 2 ? "none" : getCullMode(ctx, space.cullMode);
     const key = `occlusion:latticespace:${space.dimensionCount}:${cullMode}`;
-    const cached = ctx.pipelineCache.get(key);
+    const cached = findRenderPipeline(ctx, key);
     if (cached) return cached;
-    let module = ctx.shaderCache.get(occlusionLatticeSpaceWGSL);
-    if (!module) {
-        module = ctx.device.createShaderModule({ code: occlusionLatticeSpaceWGSL });
-        ctx.shaderCache.set(occlusionLatticeSpaceWGSL, module);
-    }
-    const pipeline = ctx.device.createRenderPipeline({
+    const module = getOrCreateShaderModule(ctx, occlusionLatticeSpaceWGSL);
+    return createRenderPipeline(ctx, key, {
         layout: ctx.device.createPipelineLayout({ bindGroupLayouts: [ctx.globalBindGroupLayout, getLatticeSpaceBindGroupLayout(ctx)] }),
         vertex: { module, entryPoint: space.dimensionCount === 2 ? "vs_2d" : "vs_3d", buffers: [] },
         fragment: { module, entryPoint: space.dimensionCount === 2 ? "fs_2d" : "fs_3d", targets: [{ format: "r32float" }] },
         primitive: { topology: "triangle-list", cullMode },
         depthStencil: { format: "depth24plus", depthWriteEnabled: true, depthCompare: "less" }
     });
-    ctx.pipelineCache.set(key, pipeline);
-    return pipeline;
 };

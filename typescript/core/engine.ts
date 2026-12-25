@@ -59,6 +59,7 @@ export type WasmGPUWarmupDescriptor = {
     scene?: Scene;
     camera?: Camera;
     render?: boolean;
+    picking?: boolean;
     compute?: false;
 };
 
@@ -230,7 +231,9 @@ export class WasmGPU {
         const { scene, camera } = options;
         if (!scene || !camera) throw new Error("WasmGPU.warmup: scene and camera are required when render warmup is enabled.");
         if (!this._isRunning) frameArena.reset();
-        this.renderer.warmup(scene, camera);
+        await this.renderer.compilePipelines(scene, camera, { picking: options.picking });
+        if (!this._isRunning) frameArena.reset();
+        this.renderer.warmResources(scene, camera);
     }
 
     private buildPickNdIndex(hit: RendererPickHit): number[] | null {

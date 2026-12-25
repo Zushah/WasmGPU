@@ -65,6 +65,7 @@ import {
 import {
     createSmaaResources as createSmaaResourcesImpl,
     executeSmaa as executeSmaaImpl,
+    requestSmaaPipelines as requestSmaaPipelinesImpl,
     resizeSmaaTargets as resizeSmaaTargetsImpl
 } from "./postprocessing";
 import {
@@ -99,13 +100,14 @@ import {
     getCullMode as getCullModeImpl,
     getMaterialBindGroupKey as getMaterialBindGroupKeyImpl,
     getOrCreatePipeline as getOrCreatePipelineImpl,
-    getOrCreateShaderModule as getOrCreateShaderModuleImpl,
     getPipelineCacheKey as getPipelineCacheKeyImpl,
     getPremultipliedAlphaBlendState as getPremultipliedAlphaBlendStateImpl,
     isMirroredWorldMatrix as isMirroredWorldMatrixImpl,
     materialSupportsInstancing as materialSupportsInstancingImpl,
     materialSupportsSkinning as materialSupportsSkinningImpl
 } from "./materials";
+import { compilePipelines as compilePipelinesImpl, getOrCreateShaderModule as getOrCreateShaderModuleImpl } from "./pipelines";
+import type { PendingPipeline } from "./pipelines";
 import {
     destroySplatFieldSortState as destroySplatFieldSortStateImpl,
     destroyLatticeSpaceSortState as destroyLatticeSpaceSortStateImpl,
@@ -151,6 +153,9 @@ import {
     getSplatSortScanAddBindGroupLayout as getSplatSortScanAddBindGroupLayoutImpl,
     getSplatSortScanBlockBindGroupLayout as getSplatSortScanBlockBindGroupLayoutImpl,
     getSplatSortScatterBindGroupLayout as getSplatSortScatterBindGroupLayoutImpl,
+    requestLatticeSortPipelines as requestLatticeSortPipelinesImpl,
+    requestMeshPipelines as requestMeshPipelinesImpl,
+    requestSplatSortPipelines as requestSplatSortPipelinesImpl,
     warmGlyphFieldDrawList as warmGlyphFieldDrawListImpl,
     warmLatticeSpaceDrawList as warmLatticeSpaceDrawListImpl,
     warmInstancedRunResources as warmInstancedRunResourcesImpl,
@@ -162,6 +167,7 @@ import {
 } from "./objects";
 import {
     getPickBindGroupLayout as getPickBindGroupLayoutImpl,
+    requestPickPipelines as requestPickPipelinesImpl,
     resizePickTargets as resizePickTargetsImpl,
     runPick as runPickImpl,
     runPickLasso as runPickLassoImpl,
@@ -174,7 +180,8 @@ import {
     destroyOcclusionTextures as destroyOcclusionTexturesImpl,
     ensureOcclusionResources as ensureOcclusionResourcesImpl,
     getValidOcclusionHierarchy as getValidOcclusionHierarchyImpl,
-    invalidateOcclusionResources as invalidateOcclusionResourcesImpl
+    invalidateOcclusionResources as invalidateOcclusionResourcesImpl,
+    requestOcclusionPipelines as requestOcclusionPipelinesImpl
 } from "./occlusion";
 
 export type {
@@ -210,10 +217,6 @@ export class Renderer {
     smaaParamsBuffer: GPUBuffer | null = null;
     smaaSamplerPoint: GPUSampler | null = null;
     smaaSamplerLinear: GPUSampler | null = null;
-    smaaShaderModule: GPUShaderModule | null = null;
-    smaaEdgePipeline: GPURenderPipeline | null = null;
-    smaaWeightPipeline: GPURenderPipeline | null = null;
-    smaaNeighborhoodPipeline: GPURenderPipeline | null = null;
     smaaEdgeBindGroupLayout: GPUBindGroupLayout | null = null;
     smaaWeightBindGroupLayout: GPUBindGroupLayout | null = null;
     smaaNeighborhoodBindGroupLayout: GPUBindGroupLayout | null = null;
@@ -249,6 +252,9 @@ export class Renderer {
     frameSkinPreparationCount: number = 0;
     pipelineCache: Map<string, GPURenderPipeline> = new Map();
     shaderCache: Map<string, GPUShaderModule> = new Map();
+    pipelineRequests: Set<Promise<Error | null>> | null = null;
+    readonly pendingPipelines: Map<string, PendingPipeline> = new Map();
+    readonly shaderModuleErrors: WeakMap<GPUShaderModule, Promise<GPUError | null>> = new WeakMap();
     drawItemPool: DrawItem[] = [];
     drawItemPoolUsed: number = 0;
     opaqueDrawList: DrawItem[] = [];
@@ -367,7 +373,6 @@ export class Renderer {
     occlusionReadbackSlots: OcclusionReadbackSlot[] = [];
     occlusionCaptureSerial: number = 0;
     occlusionReduceBindGroupLayout: GPUBindGroupLayout | null = null;
-    occlusionReducePipeline: GPURenderPipeline | null = null;
     occlusionReduceBindGroups: Map<string, GPUBindGroup> = new Map();
     readonly OCCLUSION_READBACK_RING_SIZE = 3;
     readonly OCCLUSION_MAX_LONG_EDGE = 256;
@@ -409,7 +414,8 @@ export class Renderer {
     pickIdReadbackCapacityBytes: number = 0;
     pickDepthReadbackCapacityBytes: number = 0;
     private pickTail: Promise<unknown> = Promise.resolve();
-    private destroyed: boolean = false;
+    destroyed: boolean = false;
+
     private constructor(canvas: HTMLCanvasElement) {
         this.canvas = canvas;
         this.effects = new RenderEffects();
@@ -724,9 +730,27 @@ export class Renderer {
         if (this.occlusionCullingEnabled) this.captureOcclusionHierarchy(camera);
     }
 
-    warmup(scene: Scene, camera: Camera): void {
-        this.resize();
-        this.prepareSceneFrameBase(scene, camera, true);
+    async warmup(scene: Scene, camera: Camera, options: { picking?: boolean; } = {}): Promise<void> {
+        await this.compilePipelines(scene, camera, options);
+        this.warmResources(scene, camera);
+    }
+
+    compilePipelines(scene: Scene, camera: Camera, options: { picking?: boolean; } = {}): Promise<void> {
+        return compilePipelinesImpl(this, () => {
+            this.prepareWarmupFrame(scene, camera);
+            requestMeshPipelinesImpl(this);
+            requestSplatSortPipelinesImpl(this);
+            requestLatticeSortPipelinesImpl(this);
+            this.shadowRenderer.warmup();
+            requestSmaaPipelinesImpl(this);
+            requestOcclusionPipelinesImpl(this);
+            if (options.picking) requestPickPipelinesImpl(this);
+        });
+    }
+
+    warmResources(scene: Scene, camera: Camera): void {
+        if (this.destroyed) throw new Error("Renderer.warmup: the renderer was destroyed before warmup finished.");
+        this.prepareWarmupFrame(scene, camera);
         if (this.occlusionCullingEnabled) this.ensureOcclusionResources();
         const hasTransmission = this.hasOpticalTransmissionDrawItems();
         if (hasTransmission) this.ensureTransmissionTargets(!this.smaaEnabled);
@@ -742,6 +766,14 @@ export class Renderer {
         this.warmNodeLinkDrawList(this.transparentNodeLinkDrawList);
         this.warmLatticeSpaceDrawList(this.opaqueLatticeSpaceDrawList);
         this.warmLatticeSpaceDrawList(this.transparentLatticeSpaceDrawList);
+    }
+
+    private prepareWarmupFrame(scene: Scene, camera: Camera): void {
+        this.resize();
+        const frustumCullingEnabled = this.frustumCullingEnabled;
+        this.frustumCullingEnabled = false;
+        try { this.prepareSceneFrameBase(scene, camera, true); }
+        finally { this.frustumCullingEnabled = frustumCullingEnabled; }
     }
 
     private schedulePick<T>(run: () => Promise<T>): Promise<T> {
@@ -791,10 +823,6 @@ export class Renderer {
         this.smaaEdgeBindGroup = null;
         this.smaaWeightBindGroup = null;
         this.smaaNeighborhoodBindGroup = null;
-        this.smaaEdgePipeline = null;
-        this.smaaWeightPipeline = null;
-        this.smaaNeighborhoodPipeline = null;
-        this.smaaShaderModule = null;
         this.smaaEdgeBindGroupLayout = null;
         this.smaaWeightBindGroupLayout = null;
         this.smaaNeighborhoodBindGroupLayout = null;
@@ -835,7 +863,6 @@ export class Renderer {
         this.occlusionReadbackSlots = [];
         this.occlusionReduceBindGroups.clear();
         this.occlusionReduceBindGroupLayout = null;
-        this.occlusionReducePipeline = null;
         this.latestOcclusionHierarchy = null;
         this.latestOcclusionHierarchySerial = 0;
         if (this.occlusionHierarchyWasmPtr) wasm.freeF32(this.occlusionHierarchyWasmPtr, this.occlusionHierarchyWasmLength);

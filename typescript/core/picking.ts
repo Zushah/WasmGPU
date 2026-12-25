@@ -31,6 +31,7 @@ import type { RendererContext } from "./context";
 import type { DecodedPickSample, DrawItem, GlyphFieldDrawItem, LatticeSpaceDrawItem, NodeLinkDrawItem, PointCloudDrawItem, RendererPickHit, RendererPickRegionBounds, RendererPickRegionResult, ResolvedPickRegionQuery, SplatFieldDrawItem } from "./types";
 import { getCullMode } from "./materials";
 import { ensureGlyphFieldBindGroup, ensureLatticeSpaceBindGroup, ensureNodeLinkBindGroup, ensurePointCloudBindGroup, ensureSplatFieldBindGroup, getGlyphFieldBindGroupLayout, getLatticeSpaceBindGroupLayout, getNodeLinkBindGroupLayout, getPointCloudBindGroupLayout, getSplatFieldBindGroupLayout } from "./objects";
+import { createRenderPipeline, findRenderPipeline, getOrCreateShaderModule } from "./pipelines";
 import { bindModelUniform, ensurePickUniformPool, getObjectId } from "./resources";
 
 const alignTo256 = (x: number): number => (x + 255) & ~255;
@@ -607,18 +608,23 @@ const executeLatticeSpacePickDrawList = (ctx: RendererContext, pass: GPURenderPa
     }
 };
 
+export const requestPickPipelines = (ctx: RendererContext): void => {
+    for (const items of [ctx.opaqueDrawList, ctx.transparentDrawList]) for (const item of items) getOrCreatePickMeshPipeline(ctx, item.material, item.skinned, item.skinned8, item.mirrored);
+    if (ctx.opaquePointCloudDrawList.length > 0 || ctx.transparentPointCloudDrawList.length > 0) getOrCreatePickPointCloudPipeline(ctx);
+    for (const items of [ctx.opaqueGlyphFieldDrawList, ctx.transparentGlyphFieldDrawList]) for (const item of items) getOrCreatePickGlyphFieldPipeline(ctx, item.field);
+    for (const items of [ctx.opaqueNodeLinkDrawList, ctx.transparentNodeLinkDrawList]) for (const item of items) getOrCreatePickNodeLinkPipeline(ctx, item.passKind, item.link);
+    if (ctx.transparentSplatFieldDrawList.length > 0) getOrCreatePickSplatFieldPipeline(ctx);
+    for (const items of [ctx.opaqueLatticeSpaceDrawList, ctx.transparentLatticeSpaceDrawList]) for (const item of items) getOrCreatePickLatticeSpacePipeline(ctx, item.space);
+};
+
 const getOrCreatePickMeshPipeline = (ctx: RendererContext, material: Material, skinned: boolean, skinned8: boolean, mirrored: boolean = false): GPURenderPipeline => {
     if (skinned8 && !skinned) skinned = true;
     const cullMode = getCullMode(ctx, material.cullMode);
     const key = `pick:mesh:${cullMode}:${mirrored ? "cw" : "ccw"}:${skinned8 ? "skin8" : skinned ? "skin4" : "noskin"}`;
-    const cached = ctx.pipelineCache.get(key);
+    const cached = findRenderPipeline(ctx, key);
     if (cached) return cached;
     const shaderCode = skinned8 ? pickMeshSkinned8WGSL : skinned ? pickMeshSkinnedWGSL : pickMeshWGSL;
-    let shaderModule = ctx.shaderCache.get(shaderCode);
-    if (!shaderModule) {
-        shaderModule = ctx.device.createShaderModule({ code: shaderCode });
-        ctx.shaderCache.set(shaderCode, shaderModule);
-    }
+    const shaderModule = getOrCreateShaderModule(ctx, shaderCode);
     const bindGroupLayouts: GPUBindGroupLayout[] = [ctx.globalBindGroupLayout, getPickBindGroupLayout(ctx)];
     if (skinned) bindGroupLayouts.push(ctx.skinBindGroupLayout);
     const pipelineLayout = ctx.device.createPipelineLayout({ bindGroupLayouts });
@@ -642,7 +648,7 @@ const getOrCreatePickMeshPipeline = (ctx: RendererContext, material: Material, s
             { arrayStride: 12, attributes: [{ shaderLocation: 0, offset: 0, format: "float32x3" }] }
         ];
     }
-    const pipeline = ctx.device.createRenderPipeline({
+    return createRenderPipeline(ctx, key, {
         layout: pipelineLayout,
         vertex: {
             module: shaderModule,
@@ -665,107 +671,48 @@ const getOrCreatePickMeshPipeline = (ctx: RendererContext, material: Material, s
             depthCompare: "less"
         }
     });
-    ctx.pipelineCache.set(key, pipeline);
-    return pipeline;
 };
 
 const getOrCreatePickPointCloudPipeline = (ctx: RendererContext): GPURenderPipeline => {
     const key = "pick:pointcloud";
-    const cached = ctx.pipelineCache.get(key);
+    const cached = findRenderPipeline(ctx, key);
     if (cached) return cached;
-    let shaderModule = ctx.shaderCache.get(pickPointCloudWGSL);
-    if (!shaderModule) {
-        shaderModule = ctx.device.createShaderModule({ code: pickPointCloudWGSL });
-        ctx.shaderCache.set(pickPointCloudWGSL, shaderModule);
-    }
-    const pipelineLayout = ctx.device.createPipelineLayout({
-        bindGroupLayouts: [ctx.globalBindGroupLayout, getPointCloudBindGroupLayout(ctx), getPickBindGroupLayout(ctx)]
-    });
-    const pipeline = ctx.device.createRenderPipeline({
+    const shaderModule = getOrCreateShaderModule(ctx, pickPointCloudWGSL);
+    const pipelineLayout = ctx.device.createPipelineLayout({ bindGroupLayouts: [ctx.globalBindGroupLayout, getPointCloudBindGroupLayout(ctx), getPickBindGroupLayout(ctx)] });
+    return createRenderPipeline(ctx, key, {
         label: key,
         layout: pipelineLayout,
-        vertex: {
-            module: shaderModule,
-            entryPoint: "vs_main",
-            buffers: []
-        },
-        fragment: {
-            module: shaderModule,
-            entryPoint: "fs_main",
-            targets: [{ format: "rg32uint" }, { format: "r32float" }]
-        },
-        primitive: {
-            topology: "triangle-list",
-            cullMode: "none"
-        },
-        depthStencil: {
-            format: "depth24plus",
-            depthWriteEnabled: true,
-            depthCompare: "less"
-        }
+        vertex: { module: shaderModule, entryPoint: "vs_main", buffers: [] },
+        fragment: { module: shaderModule, entryPoint: "fs_main", targets: [{ format: "rg32uint" }, { format: "r32float" }] },
+        primitive: { topology: "triangle-list", cullMode: "none" },
+        depthStencil: { format: "depth24plus", depthWriteEnabled: true, depthCompare: "less" }
     });
-    ctx.pipelineCache.set(key, pipeline);
-    return pipeline;
 };
 
 const getOrCreatePickGlyphFieldPipeline = (ctx: RendererContext, field: GlyphField): GPURenderPipeline => {
     const cullMode = getCullMode(ctx, field.cullMode);
     const key = `pick:glyphfield:${cullMode}`;
-    const cached = ctx.pipelineCache.get(key);
+    const cached = findRenderPipeline(ctx, key);
     if (cached) return cached;
-    let shaderModule = ctx.shaderCache.get(pickGlyphFieldWGSL);
-    if (!shaderModule) {
-        shaderModule = ctx.device.createShaderModule({ code: pickGlyphFieldWGSL });
-        ctx.shaderCache.set(pickGlyphFieldWGSL, shaderModule);
-    }
-    const pipelineLayout = ctx.device.createPipelineLayout({
-        bindGroupLayouts: [ctx.globalBindGroupLayout, getGlyphFieldBindGroupLayout(ctx), getPickBindGroupLayout(ctx)]
-    });
-    const pipeline = ctx.device.createRenderPipeline({
+    const shaderModule = getOrCreateShaderModule(ctx, pickGlyphFieldWGSL);
+    const pipelineLayout = ctx.device.createPipelineLayout({ bindGroupLayouts: [ctx.globalBindGroupLayout, getGlyphFieldBindGroupLayout(ctx), getPickBindGroupLayout(ctx)] });
+    return createRenderPipeline(ctx, key, {
         label: key,
         layout: pipelineLayout,
-        vertex: {
-            module: shaderModule,
-            entryPoint: "vs_main",
-            buffers: [
-                {
-                    arrayStride: 12,
-                    attributes: [{ shaderLocation: 0, offset: 0, format: "float32x3" }]
-                }
-            ]
-        },
-        fragment: {
-            module: shaderModule,
-            entryPoint: "fs_main",
-            targets: [{ format: "rg32uint" }, { format: "r32float" }]
-        },
-        primitive: {
-            topology: "triangle-list",
-            cullMode
-        },
-        depthStencil: {
-            format: "depth24plus",
-            depthWriteEnabled: true,
-            depthCompare: "less"
-        }
+        vertex: { module: shaderModule, entryPoint: "vs_main", buffers: [{ arrayStride: 12, attributes: [{ shaderLocation: 0, offset: 0, format: "float32x3" }] }] },
+        fragment: { module: shaderModule, entryPoint: "fs_main", targets: [{ format: "rg32uint" }, { format: "r32float" }] },
+        primitive: { topology: "triangle-list", cullMode },
+        depthStencil: { format: "depth24plus", depthWriteEnabled: true, depthCompare: "less" }
     });
-    ctx.pipelineCache.set(key, pipeline);
-    return pipeline;
 };
 
 const getOrCreatePickNodeLinkPipeline = (ctx: RendererContext, passKind: NodeLinkDrawItem["passKind"], link: NodeLink): GPURenderPipeline => {
     const cullMode = (passKind === "node-solid" || passKind === "edge-cylinders") ? getCullMode(ctx, link.cullMode) : "none";
     const key = `pick:nodelink:${passKind}:${cullMode}`;
-    const cached = ctx.pipelineCache.get(key);
+    const cached = findRenderPipeline(ctx, key);
     if (cached) return cached;
-    let shaderModule = ctx.shaderCache.get(pickNodeLinkWGSL);
-    if (!shaderModule) {
-        shaderModule = ctx.device.createShaderModule({ code: pickNodeLinkWGSL });
-        ctx.shaderCache.set(pickNodeLinkWGSL, shaderModule);
-    }
-    const layout = ctx.device.createPipelineLayout({
-        bindGroupLayouts: [ctx.globalBindGroupLayout, getNodeLinkBindGroupLayout(ctx), getPickBindGroupLayout(ctx)]
-    });
+    const shaderModule = getOrCreateShaderModule(ctx, pickNodeLinkWGSL);
+    const pipelineLayout = ctx.device.createPipelineLayout({ bindGroupLayouts: [ctx.globalBindGroupLayout, getNodeLinkBindGroupLayout(ctx), getPickBindGroupLayout(ctx)] });
     let entryPoint = "vs_pick_node_points";
     let buffers: GPUVertexBufferLayout[] = [];
     let topology: GPUPrimitiveTopology = "triangle-list";
@@ -782,75 +729,45 @@ const getOrCreatePickNodeLinkPipeline = (ctx: RendererContext, passKind: NodeLin
         buffers = [{ arrayStride: 12, attributes: [{ shaderLocation: 0, offset: 0, format: "float32x3" }] }];
         topology = "triangle-list";
     }
-    const pipeline = ctx.device.createRenderPipeline({
+    return createRenderPipeline(ctx, key, {
         label: key,
-        layout,
+        layout: pipelineLayout,
         vertex: { module: shaderModule, entryPoint, buffers },
         fragment: { module: shaderModule, entryPoint: "fs_pick", targets: [{ format: "rg32uint" }, { format: "r32float" }] },
         primitive: { topology, cullMode },
         depthStencil: { format: "depth24plus", depthWriteEnabled: true, depthCompare: "less" }
     });
-    ctx.pipelineCache.set(key, pipeline);
-    return pipeline;
 };
 
 const getOrCreatePickSplatFieldPipeline = (ctx: RendererContext): GPURenderPipeline => {
     const key = "pick:splatfield";
-    const cached = ctx.pipelineCache.get(key);
+    const cached = findRenderPipeline(ctx, key);
     if (cached) return cached;
-    let shaderModule = ctx.shaderCache.get(pickSplatFieldWGSL);
-    if (!shaderModule) {
-        shaderModule = ctx.device.createShaderModule({ code: pickSplatFieldWGSL });
-        ctx.shaderCache.set(pickSplatFieldWGSL, shaderModule);
-    }
-    const pipelineLayout = ctx.device.createPipelineLayout({
-        bindGroupLayouts: [ctx.globalBindGroupLayout, getSplatFieldBindGroupLayout(ctx), getPickBindGroupLayout(ctx)]
-    });
-    const pipeline = ctx.device.createRenderPipeline({
+    const shaderModule = getOrCreateShaderModule(ctx, pickSplatFieldWGSL);
+    const pipelineLayout = ctx.device.createPipelineLayout({ bindGroupLayouts: [ctx.globalBindGroupLayout, getSplatFieldBindGroupLayout(ctx), getPickBindGroupLayout(ctx)] });
+    return createRenderPipeline(ctx, key, {
         label: key,
         layout: pipelineLayout,
-        vertex: {
-            module: shaderModule,
-            entryPoint: "vs_main",
-            buffers: []
-        },
-        fragment: {
-            module: shaderModule,
-            entryPoint: "fs_main",
-            targets: [{ format: "rg32uint" }, { format: "r32float" }]
-        },
-        primitive: {
-            topology: "triangle-list",
-            cullMode: "none"
-        },
-        depthStencil: {
-            format: "depth24plus",
-            depthWriteEnabled: true,
-            depthCompare: "less"
-        }
+        vertex: { module: shaderModule, entryPoint: "vs_main", buffers: [] },
+        fragment: { module: shaderModule, entryPoint: "fs_main", targets: [{ format: "rg32uint" }, { format: "r32float" }] },
+        primitive: { topology: "triangle-list", cullMode: "none" },
+        depthStencil: { format: "depth24plus", depthWriteEnabled: true, depthCompare: "less" }
     });
-    ctx.pipelineCache.set(key, pipeline);
-    return pipeline;
 };
 
 const getOrCreatePickLatticeSpacePipeline = (ctx: RendererContext, space: LatticeSpace): GPURenderPipeline => {
     const cullMode = space.dimensionCount === 2 ? "none" : getCullMode(ctx, space.cullMode);
     const key = `pick:latticespace:${space.dimensionCount}:${cullMode}`;
-    const cached = ctx.pipelineCache.get(key);
+    const cached = findRenderPipeline(ctx, key);
     if (cached) return cached;
-    let module = ctx.shaderCache.get(pickLatticeSpaceWGSL);
-    if (!module) {
-        module = ctx.device.createShaderModule({ code: pickLatticeSpaceWGSL });
-        ctx.shaderCache.set(pickLatticeSpaceWGSL, module);
-    }
-    const pipeline = ctx.device.createRenderPipeline({
+    const shaderModule = getOrCreateShaderModule(ctx, pickLatticeSpaceWGSL);
+    const pipelineLayout = ctx.device.createPipelineLayout({ bindGroupLayouts: [ctx.globalBindGroupLayout, getLatticeSpaceBindGroupLayout(ctx), getPickBindGroupLayout(ctx)] });
+    return createRenderPipeline(ctx, key, {
         label: key,
-        layout: ctx.device.createPipelineLayout({ bindGroupLayouts: [ctx.globalBindGroupLayout, getLatticeSpaceBindGroupLayout(ctx), getPickBindGroupLayout(ctx)] }),
-        vertex: { module, entryPoint: space.dimensionCount === 2 ? "vs_2d" : "vs_3d", buffers: [] },
-        fragment: { module, entryPoint: space.dimensionCount === 2 ? "fs_2d" : "fs_3d", targets: [{ format: "rg32uint" }, { format: "r32float" }] },
+        layout: pipelineLayout,
+        vertex: { module: shaderModule, entryPoint: space.dimensionCount === 2 ? "vs_2d" : "vs_3d", buffers: [] },
+        fragment: { module: shaderModule, entryPoint: space.dimensionCount === 2 ? "fs_2d" : "fs_3d", targets: [{ format: "rg32uint" }, { format: "r32float" }] },
         primitive: { topology: "triangle-list", cullMode },
         depthStencil: { format: "depth24plus", depthWriteEnabled: true, depthCompare: "less" }
     });
-    ctx.pipelineCache.set(key, pipeline);
-    return pipeline;
 };

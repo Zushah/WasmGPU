@@ -33,7 +33,8 @@ import scanAddBlockOffsetsU32WGSL from "../../wgsl/compute/scan-add-block-offset
 import type { RendererContext } from "./context";
 import type { DrawItem, GlyphFieldDrawItem, LatticeSpaceDrawItem, LatticeSpaceSortScanLevel, LatticeSpaceSortState, NodeLinkDrawItem, PointCloudDrawItem, SortScanStep, SplatFieldDrawItem, SplatFieldSortScanLevel, SplatFieldSortState } from "./types";
 import { bindModelUniform, ensureInstanceBuffer, getObjectId } from "./resources";
-import { bindSizedBuffer, ensureMaterialBindGroup, getBlendState, getCullMode, getOrCreatePipeline, getOrCreateShaderModule, getPremultipliedAlphaBlendState, materialSupportsInstancing } from "./materials";
+import { bindSizedBuffer, ensureMaterialBindGroup, getBlendState, getCullMode, getOrCreatePipeline, getPremultipliedAlphaBlendState, materialSupportsInstancing } from "./materials";
+import { createComputePipeline, createRenderPipeline, findComputePipeline, findRenderPipeline, getOrCreateShaderModule } from "./pipelines";
 
 export const warmMeshDrawList = (ctx: RendererContext, items: DrawItem[]): void => {
     let lastMaterial: Material | null = null;
@@ -74,6 +75,17 @@ export const warmMeshDrawList = (ctx: RendererContext, items: DrawItem[]): void 
                 if (skin) warmSkinResources(ctx, skin);
             }
         }
+        i = j;
+    }
+};
+
+export const requestMeshPipelines = (ctx: RendererContext): void => {
+    const items = ctx.opaqueDrawList;
+    for (let i = 0; i < items.length; ) {
+        const first = items[i];
+        let j = i + 1;
+        while (j < items.length && items[j].pipeline === first.pipeline && items[j].material === first.material && items[j].vertexSourceId === first.vertexSourceId) j++;
+        if (j - i > 1 && !first.skinned && !hasMeshMorphRuntime(first.mesh) && materialSupportsInstancing(ctx, first.material)) getOrCreatePipeline(ctx, first.material, true, false, false, first.mirrored, false, first.receiveShadow);
         i = j;
     }
 };
@@ -558,10 +570,10 @@ export const getSplatFieldBindGroupLayout = (ctx: RendererContext): GPUBindGroup
 
 export const getOrCreateSplatFieldPipeline = (ctx: RendererContext): GPURenderPipeline => {
     const key = `splatfield:${ctx.format}`;
-    const cached = ctx.pipelineCache.get(key);
+    const cached = findRenderPipeline(ctx, key);
     if (cached) return cached;
     const shaderModule = getOrCreateShaderModule(ctx, splatFieldWGSL);
-    const pipeline = ctx.device.createRenderPipeline({
+    return createRenderPipeline(ctx, key, {
         label: key,
         layout: ctx.device.createPipelineLayout({
             bindGroupLayouts: [ctx.globalBindGroupLayout, getSplatFieldBindGroupLayout(ctx)]
@@ -585,8 +597,6 @@ export const getOrCreateSplatFieldPipeline = (ctx: RendererContext): GPURenderPi
             depthCompare: "less"
         }
     });
-    ctx.pipelineCache.set(key, pipeline);
-    return pipeline;
 };
 
 export const getSplatFieldBindGroupKey = (ctx: RendererContext, field: SplatField, state: SplatFieldSortState): string => {
@@ -702,69 +712,61 @@ export const getSplatSortScatterBindGroupLayout = (ctx: RendererContext): GPUBin
 
 export const getOrCreateSplatSortKeygenPipeline = (ctx: RendererContext): GPUComputePipeline => {
     const key = "splat:sort:keygen";
-    const cached = ctx.computePipelineCache.get(key);
+    const cached = findComputePipeline(ctx, key);
     if (cached) return cached;
-    const pipeline = ctx.device.createComputePipeline({
+    return createComputePipeline(ctx, key, {
         layout: ctx.device.createPipelineLayout({ bindGroupLayouts: [getSplatSortKeygenBindGroupLayout(ctx)] }),
         compute: {
             module: getOrCreateShaderModule(ctx, splatFieldSortWGSL),
             entryPoint: "main"
         }
     });
-    ctx.computePipelineCache.set(key, pipeline);
-    return pipeline;
 };
 
 export const getOrCreateSplatSortFlagsPipeline = (ctx: RendererContext): GPUComputePipeline => {
     const key = "splat:sort:flags";
-    const cached = ctx.computePipelineCache.get(key);
+    const cached = findComputePipeline(ctx, key);
     if (cached) return cached;
-    const pipeline = ctx.device.createComputePipeline({
+    return createComputePipeline(ctx, key, {
         layout: ctx.device.createPipelineLayout({ bindGroupLayouts: [getSplatSortFlagsBindGroupLayout(ctx)] }),
         compute: {
             module: getOrCreateShaderModule(ctx, splatFieldRadixFlagsWGSL),
             entryPoint: "main"
         }
     });
-    ctx.computePipelineCache.set(key, pipeline);
-    return pipeline;
 };
 
 export const getOrCreateSplatSortScanBlockPipeline = (ctx: RendererContext): GPUComputePipeline => {
     const key = "splat:sort:scan:blockExclusiveU32";
-    const cached = ctx.computePipelineCache.get(key);
+    const cached = findComputePipeline(ctx, key);
     if (cached) return cached;
-    const pipeline = ctx.device.createComputePipeline({
+    return createComputePipeline(ctx, key, {
         layout: ctx.device.createPipelineLayout({ bindGroupLayouts: [getSplatSortScanBlockBindGroupLayout(ctx)] }),
         compute: {
             module: getOrCreateShaderModule(ctx, scanBlockExclusiveU32WGSL),
             entryPoint: "main"
         }
     });
-    ctx.computePipelineCache.set(key, pipeline);
-    return pipeline;
 };
 
 export const getOrCreateSplatSortScanAddPipeline = (ctx: RendererContext): GPUComputePipeline => {
     const key = "splat:sort:scan:addOffsetsU32";
-    const cached = ctx.computePipelineCache.get(key);
+    const cached = findComputePipeline(ctx, key);
     if (cached) return cached;
-    const pipeline = ctx.device.createComputePipeline({
+    return createComputePipeline(ctx, key, {
         layout: ctx.device.createPipelineLayout({ bindGroupLayouts: [getSplatSortScanAddBindGroupLayout(ctx)] }),
         compute: {
             module: getOrCreateShaderModule(ctx, scanAddBlockOffsetsU32WGSL),
             entryPoint: "main"
         }
     });
-    ctx.computePipelineCache.set(key, pipeline);
-    return pipeline;
 };
 
 export const getOrCreateSplatSortScatterPipeline = (ctx: RendererContext, shift: number): GPUComputePipeline => {
     const key = `splat:sort:scatter:${shift | 0}`;
-    const cached = ctx.computePipelineCache.get(key);
+    const cached = findComputePipeline(ctx, key);
     if (cached) return cached;
-    const pipeline = ctx.device.createComputePipeline({
+    return createComputePipeline(ctx, key, {
         layout: ctx.device.createPipelineLayout({ bindGroupLayouts: [getSplatSortScatterBindGroupLayout(ctx)] }),
         compute: {
             module: getOrCreateShaderModule(ctx, splatFieldRadixScatterPairsWGSL),
@@ -772,8 +774,15 @@ export const getOrCreateSplatSortScatterPipeline = (ctx: RendererContext, shift:
             constants: { SHIFT: shift | 0 }
         }
     });
-    ctx.computePipelineCache.set(key, pipeline);
-    return pipeline;
+};
+
+export const requestSplatSortPipelines = (ctx: RendererContext): void => {
+    if (ctx.transparentSplatFieldDrawList.length === 0) return;
+    getOrCreateSplatSortKeygenPipeline(ctx);
+    getOrCreateSplatSortFlagsPipeline(ctx);
+    getOrCreateSplatSortScanBlockPipeline(ctx);
+    getOrCreateSplatSortScanAddPipeline(ctx);
+    for (let pass = 0; pass < SORT_PASSES; pass++) getOrCreateSplatSortScatterPipeline(ctx, pass * SORT_DIGIT_BITS);
 };
 
 export const buildSplatSortScanSteps = (ctx: RendererContext, input: GPUBuffer, count: number, out: GPUBuffer, level: number, steps: SortScanStep[]): void => {
@@ -932,7 +941,7 @@ export const getOrCreateLatticeSpaceSortState = (ctx: RendererContext, space: La
         }
         const encoder = ctx.device.createCommandEncoder();
         const pass = encoder.beginComputePass();
-        pass.setPipeline(latticePipeline(ctx, "lattice:sort:identity", latticeSpaceSortWGSL, getLatticeIdentityLayout(ctx), undefined, "identity"));
+        pass.setPipeline(getOrCreateLatticeSortIdentityPipeline(ctx));
         pass.setBindGroup(0, state.identityBindGroup!);
         pass.dispatchWorkgroups(...workgroupsFolded(count, 256, ctx.device.limits.maxComputeWorkgroupsPerDimension));
         pass.end();
@@ -1015,21 +1024,19 @@ export const getOrCreateLatticeSpacePipeline = (ctx: RendererContext, space: Lat
     const variant = (space.dimensionCount === 3 ? 1 : 0) | (space.blendMode === BlendMode.Opaque ? 0 : space.blendMode === BlendMode.Transparent ? 2 : 4) | (space.cullMode === CullMode.Back ? 0 : space.cullMode === CullMode.Front ? 8 : 16) | (space.depthTest ? 32 : 0) | (space.depthWrite ? 64 : 0);
     const known = ctx.latticeSpacePipelines.get(variant);
     if (known) return known;
+    const remember = (pipeline: GPURenderPipeline): GPURenderPipeline => { if (!ctx.pipelineRequests) ctx.latticeSpacePipelines.set(variant, pipeline); return pipeline; };
     const key = ["latticespace", `rank=${space.dimensionCount}`, `blend=${space.blendMode}`, `cull=${space.cullMode}`, `depthTest=${space.depthTest ? 1 : 0}`, `depthWrite=${space.depthWrite ? 1 : 0}`, `fmt=${ctx.format}`].join("|");
-    const cached = ctx.pipelineCache.get(key);
-    if (cached) { ctx.latticeSpacePipelines.set(variant, cached); return cached; }
+    const cached = findRenderPipeline(ctx, key);
+    if (cached) return remember(cached);
     const module = getOrCreateShaderModule(ctx, latticeSpaceWGSL);
-    const pipeline = ctx.device.createRenderPipeline({
+    return remember(createRenderPipeline(ctx, key, {
         label: key,
         layout: ctx.device.createPipelineLayout({ bindGroupLayouts: [ctx.globalBindGroupLayout, getLatticeSpaceBindGroupLayout(ctx)] }),
         vertex: { module, entryPoint: space.dimensionCount === 2 ? "vs_2d" : "vs_3d", buffers: [] },
         fragment: { module, entryPoint: space.dimensionCount === 2 ? "fs_2d" : "fs_3d", targets: [{ format: ctx.format, blend: getBlendState(ctx, space.blendMode) }] },
         primitive: { topology: "triangle-list", cullMode: space.dimensionCount === 2 ? "none" : getCullMode(ctx, space.cullMode) },
         depthStencil: { format: "depth24plus", depthWriteEnabled: space.depthWrite, depthCompare: space.depthTest ? "less" : "always" }
-    });
-    ctx.pipelineCache.set(key, pipeline);
-    ctx.latticeSpacePipelines.set(variant, pipeline);
-    return pipeline;
+    }));
 };
 
 export const ensureLatticeSpaceBindGroup = (ctx: RendererContext, space: LatticeSpace): void => {
@@ -1132,28 +1139,48 @@ const getLatticeIdentityLayout = (ctx: RendererContext): GPUBindGroupLayout => {
 };
 
 const latticePipeline = (ctx: RendererContext, key: string, shader: string, layout: GPUBindGroupLayout, constants?: Record<string, number>, entryPoint: string = "main"): GPUComputePipeline => {
-    const cached = ctx.computePipelineCache.get(key);
+    const cached = findComputePipeline(ctx, key);
     if (cached) return cached;
-    const pipeline = ctx.device.createComputePipeline({
+    return createComputePipeline(ctx, key, {
         layout: ctx.device.createPipelineLayout({ bindGroupLayouts: [layout] }),
         compute: { module: getOrCreateShaderModule(ctx, shader), entryPoint, ...(constants ? { constants } : {}) }
     });
-    ctx.computePipelineCache.set(key, pipeline);
-    return pipeline;
+};
+
+const getOrCreateLatticeSortKeygenPipeline = (ctx: RendererContext): GPUComputePipeline => latticePipeline(ctx, "lattice:sort:keygen", latticeSpaceSortWGSL, getLatticeSortKeygenLayout(ctx));
+
+const getOrCreateLatticeSortFlagsPipeline = (ctx: RendererContext): GPUComputePipeline => latticePipeline(ctx, "lattice:sort:flags", latticeSpaceRadixFlagsWGSL, getLatticeSortFlagsLayout(ctx));
+
+const getOrCreateLatticeSortScanBlockPipeline = (ctx: RendererContext): GPUComputePipeline => latticePipeline(ctx, "lattice:sort:scan:block", scanBlockExclusiveU32WGSL, getLatticeSortScanBlockLayout(ctx));
+
+const getOrCreateLatticeSortScanAddPipeline = (ctx: RendererContext): GPUComputePipeline => latticePipeline(ctx, "lattice:sort:scan:add", scanAddBlockOffsetsU32WGSL, getLatticeSortScanAddLayout(ctx));
+
+const getOrCreateLatticeSortScatterPipeline = (ctx: RendererContext, shift: number): GPUComputePipeline => latticePipeline(ctx, `lattice:sort:scatter:${shift}`, latticeSpaceRadixScatterPairsWGSL, getLatticeSortScatterLayout(ctx), { SHIFT: shift });
+
+const getOrCreateLatticeSortIdentityPipeline = (ctx: RendererContext): GPUComputePipeline => latticePipeline(ctx, "lattice:sort:identity", latticeSpaceSortWGSL, getLatticeIdentityLayout(ctx), undefined, "identity");
+
+export const requestLatticeSortPipelines = (ctx: RendererContext): void => {
+    if (ctx.opaqueLatticeSpaceDrawList.some((item) => item.space.dimensionCount === 3)) getOrCreateLatticeSortIdentityPipeline(ctx);
+    if (!ctx.transparentLatticeSpaceDrawList.some((item) => item.space.dimensionCount === 3)) return;
+    getOrCreateLatticeSortKeygenPipeline(ctx);
+    getOrCreateLatticeSortFlagsPipeline(ctx);
+    getOrCreateLatticeSortScanBlockPipeline(ctx);
+    getOrCreateLatticeSortScanAddPipeline(ctx);
+    for (let pass = 0; pass < SORT_PASSES; pass++) getOrCreateLatticeSortScatterPipeline(ctx, pass * SORT_DIGIT_BITS);
 };
 
 export const buildLatticeSortScanSteps = (ctx: RendererContext, input: GPUBuffer, count: number, output: GPUBuffer, level: number, steps: SortScanStep[]): void => {
     const blocks = ceilDiv(count, 1024);
     const scan = ensureLatticeSortScanLevel(ctx, level, blocks);
     const max = ctx.device.limits.maxComputeWorkgroupsPerDimension;
-    steps.push({ pipeline: latticePipeline(ctx, "lattice:sort:scan:block", scanBlockExclusiveU32WGSL, getLatticeSortScanBlockLayout(ctx)), workgroups: workgroupsFolded(count, 1024, max), bindGroup: ctx.device.createBindGroup({ layout: getLatticeSortScanBlockLayout(ctx), entries: [
+    steps.push({ pipeline: getOrCreateLatticeSortScanBlockPipeline(ctx), workgroups: workgroupsFolded(count, 1024, max), bindGroup: ctx.device.createBindGroup({ layout: getLatticeSortScanBlockLayout(ctx), entries: [
         { binding: 0, resource: bindSizedBuffer(ctx, input, count * 4) },
         { binding: 1, resource: bindSizedBuffer(ctx, output, count * 4) },
         { binding: 2, resource: bindSizedBuffer(ctx, scan.blockSums!, blocks * 4) }
     ] }) });
     if (blocks <= 1) return;
     buildLatticeSortScanSteps(ctx, scan.blockSums!, blocks, scan.blockOffsets!, level + 1, steps);
-    steps.push({ pipeline: latticePipeline(ctx, "lattice:sort:scan:add", scanAddBlockOffsetsU32WGSL, getLatticeSortScanAddLayout(ctx)), workgroups: workgroupsFolded(count, 256, max), bindGroup: ctx.device.createBindGroup({ layout: getLatticeSortScanAddLayout(ctx), entries: [
+    steps.push({ pipeline: getOrCreateLatticeSortScanAddPipeline(ctx), workgroups: workgroupsFolded(count, 256, max), bindGroup: ctx.device.createBindGroup({ layout: getLatticeSortScanAddLayout(ctx), entries: [
         { binding: 0, resource: bindSizedBuffer(ctx, output, count * 4) },
         { binding: 1, resource: bindSizedBuffer(ctx, scan.blockOffsets!, blocks * 4) }
     ] }) });
@@ -1201,7 +1228,7 @@ export const encodeLatticeSpaceSort = (ctx: RendererContext, pass: GPUComputePas
         state.elementWorkgroups = workgroupsFolded(count, 256, ctx.device.limits.maxComputeWorkgroupsPerDimension);
         state.blockWorkgroups = workgroupsFolded(count, 1024, ctx.device.limits.maxComputeWorkgroupsPerDimension);
     }
-    pass.setPipeline(latticePipeline(ctx, "lattice:sort:keygen", latticeSpaceSortWGSL, getLatticeSortKeygenLayout(ctx)));
+    pass.setPipeline(getOrCreateLatticeSortKeygenPipeline(ctx));
     pass.setBindGroup(0, state.radixBindGroups[0]!);
     pass.dispatchWorkgroups(...state.elementWorkgroups);
     let keyIn = ctx.latticeSortKeyA!;
@@ -1209,11 +1236,11 @@ export const encodeLatticeSpaceSort = (ctx: RendererContext, pass: GPUComputePas
     let valueIn = ctx.latticeSortIndexA!;
     let valueOut = ctx.latticeSortIndexB!;
     for (let shift = 0, parity = 0; shift < 32; shift += SORT_DIGIT_BITS, parity ^= 1) {
-        pass.setPipeline(latticePipeline(ctx, "lattice:sort:flags", latticeSpaceRadixFlagsWGSL, getLatticeSortFlagsLayout(ctx)));
+        pass.setPipeline(getOrCreateLatticeSortFlagsPipeline(ctx));
         pass.setBindGroup(0, state.radixBindGroups[1 + parity]!, sortShiftOffsets[shift / SORT_DIGIT_BITS]);
         pass.dispatchWorkgroups(...state.blockWorkgroups);
         encodeSortScanSteps(pass, state.scanSteps);
-        pass.setPipeline(latticePipeline(ctx, `lattice:sort:scatter:${shift}`, latticeSpaceRadixScatterPairsWGSL, getLatticeSortScatterLayout(ctx), { SHIFT: shift }));
+        pass.setPipeline(getOrCreateLatticeSortScatterPipeline(ctx, shift));
         pass.setBindGroup(0, state.radixBindGroups[3 + parity]!);
         pass.dispatchWorkgroups(...state.elementWorkgroups);
         [keyIn, keyOut] = [keyOut, keyIn];
@@ -1299,20 +1326,17 @@ export const getOrCreatePointCloudPipeline = (ctx: RendererContext, cloud: Point
     const variant = (cloud.blendMode === BlendMode.Opaque ? 0 : cloud.blendMode === BlendMode.Transparent ? 1 : 2) | (cloud.depthTest ? 4 : 0) | (cloud.depthWrite ? 8 : 0);
     const known = ctx.pointCloudPipelines.get(variant);
     if (known) return known;
+    const remember = (pipeline: GPURenderPipeline): GPURenderPipeline => { if (!ctx.pipelineRequests) ctx.pointCloudPipelines.set(variant, pipeline); return pipeline; };
     const key = getPointCloudPipelineCacheKey(ctx, cloud);
-    const cached = ctx.pipelineCache.get(key);
-    if (cached) { ctx.pointCloudPipelines.set(variant, cached); return cached; }
-    let shaderModule = ctx.shaderCache.get(pointCloudWGSL);
-    if (!shaderModule) {
-        shaderModule = ctx.device.createShaderModule({ code: pointCloudWGSL });
-        ctx.shaderCache.set(pointCloudWGSL, shaderModule);
-    }
+    const cached = findRenderPipeline(ctx, key);
+    if (cached) return remember(cached);
+    const shaderModule = getOrCreateShaderModule(ctx, pointCloudWGSL);
     const bindGroupLayout = getPointCloudBindGroupLayout(ctx);
     const pipelineLayout = ctx.device.createPipelineLayout({
         bindGroupLayouts: [ctx.globalBindGroupLayout, bindGroupLayout]
     });
     const blend = getBlendState(ctx, cloud.blendMode);
-    const pipeline = ctx.device.createRenderPipeline({
+    return remember(createRenderPipeline(ctx, key, {
         label: key,
         layout: pipelineLayout,
         vertex: {
@@ -1335,10 +1359,7 @@ export const getOrCreatePointCloudPipeline = (ctx: RendererContext, cloud: Point
             cullMode: "none"
         },
         depthStencil: { format: "depth24plus", depthWriteEnabled: cloud.depthWrite, depthCompare: cloud.depthTest ? "less" : "always" }
-    });
-    ctx.pipelineCache.set(key, pipeline);
-    ctx.pointCloudPipelines.set(variant, pipeline);
-    return pipeline;
+    }));
 };
 
 export const getPointCloudBindGroupKey = (ctx: RendererContext, cloud: PointCloud): string => {
@@ -1435,18 +1456,14 @@ export const getGlyphFieldBindGroupLayout = (ctx: RendererContext): GPUBindGroup
 
 export const getOrCreateGlyphFieldPipeline = (ctx: RendererContext, field: GlyphField): GPURenderPipeline => {
     const key = `glyphfield:${ctx.format}:${field.blendMode}:${field.depthWrite ? 1 : 0}:${field.depthTest ? 1 : 0}:${field.cullMode}`;
-    const cached = ctx.pipelineCache.get(key);
+    const cached = findRenderPipeline(ctx, key);
     if (cached) return cached;
     const shaderCode = glyphFieldWGSL;
-    let shaderModule = ctx.shaderCache.get(shaderCode);
-    if (!shaderModule) {
-        shaderModule = ctx.device.createShaderModule({ code: shaderCode });
-        ctx.shaderCache.set(shaderCode, shaderModule);
-    }
+    const shaderModule = getOrCreateShaderModule(ctx, shaderCode);
     const layout = ctx.device.createPipelineLayout({
         bindGroupLayouts: [ctx.globalBindGroupLayout, getGlyphFieldBindGroupLayout(ctx)]
     });
-    const pipeline = ctx.device.createRenderPipeline({
+    return createRenderPipeline(ctx, key, {
         layout,
         vertex: {
             module: shaderModule,
@@ -1473,8 +1490,6 @@ export const getOrCreateGlyphFieldPipeline = (ctx: RendererContext, field: Glyph
         },
         depthStencil: { format: "depth24plus", depthWriteEnabled: field.depthWrite, depthCompare: field.depthTest ? "less" : "always" }
     });
-    ctx.pipelineCache.set(key, pipeline);
-    return pipeline;
 };
 
 export const getGlyphFieldBindGroupKey = (ctx: RendererContext, field: GlyphField): string => {
@@ -1561,16 +1576,10 @@ export const getNodeLinkPipelineCacheKey = (ctx: RendererContext, link: NodeLink
 
 export const getOrCreateNodeLinkPipeline = (ctx: RendererContext, link: NodeLink, passKind: NodeLinkDrawItem["passKind"]): GPURenderPipeline => {
     const key = getNodeLinkPipelineCacheKey(ctx, link, passKind);
-    const cached = ctx.pipelineCache.get(key);
+    const cached = findRenderPipeline(ctx, key);
     if (cached) return cached;
-    let shaderModule = ctx.shaderCache.get(nodeLinkWGSL);
-    if (!shaderModule) {
-        shaderModule = ctx.device.createShaderModule({ code: nodeLinkWGSL });
-        ctx.shaderCache.set(nodeLinkWGSL, shaderModule);
-    }
-    const layout = ctx.device.createPipelineLayout({
-        bindGroupLayouts: [ctx.globalBindGroupLayout, getNodeLinkBindGroupLayout(ctx)]
-    });
+    const shaderModule = getOrCreateShaderModule(ctx, nodeLinkWGSL);
+    const layout = ctx.device.createPipelineLayout({ bindGroupLayouts: [ctx.globalBindGroupLayout, getNodeLinkBindGroupLayout(ctx)] });
     let vertexEntry = "vs_node_points";
     let fragmentEntry = "fs_node";
     let buffers: GPUVertexBufferLayout[] = [];
@@ -1601,7 +1610,7 @@ export const getOrCreateNodeLinkPipeline = (ctx: RendererContext, link: NodeLink
         topology = "triangle-list";
         cullMode = getCullMode(ctx, link.cullMode);
     }
-    const pipeline = ctx.device.createRenderPipeline({
+    return createRenderPipeline(ctx, key, {
         label: key,
         layout,
         vertex: { module: shaderModule, entryPoint: vertexEntry, buffers },
@@ -1609,8 +1618,6 @@ export const getOrCreateNodeLinkPipeline = (ctx: RendererContext, link: NodeLink
         primitive: { topology, cullMode },
         depthStencil: { format: "depth24plus", depthWriteEnabled: link.depthWrite, depthCompare: link.depthTest ? "less" : "always" }
     });
-    ctx.pipelineCache.set(key, pipeline);
-    return pipeline;
 };
 
 export const getNodeLinkBindGroupKey = (ctx: RendererContext, link: NodeLink): string => {

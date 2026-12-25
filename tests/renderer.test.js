@@ -6,7 +6,7 @@
 
 import assert from "./utils/assert.js";
 import { createApproxHelpers, createBrowserCanvasScope, createWebGPUCanvasDouble as createMockCanvas, runIntentionalWebGPUTeardown, setupTest } from "./utils/helpers.js";
-import { initWebAssembly, WasmGPU, Renderer, Scene, PerspectiveCamera, Geometry, Mesh, UnlitMaterial, StandardMaterial, CustomMaterial, DataMaterial, Texture2D, StorageBuffer, Skin, Transform, BlendMode, CullMode, PointCloud, GlyphField, NodeLink, LatticeSpace, AmbientLight, DirectionalLight, importGltf, wasm, webassemblyInterop, webgpuInterop } from "../release/WasmGPU.js";
+import { initWebAssembly, WasmGPU, Renderer, Scene, PerspectiveCamera, Geometry, Mesh, UnlitMaterial, StandardMaterial, CustomMaterial, DataMaterial, Texture2D, StorageBuffer, Skin, Transform, BlendMode, CullMode, PointCloud, GlyphField, NodeLink, SplatField, LatticeSpace, AmbientLight, DirectionalLight, importGltf, wasm, webassemblyInterop, webgpuInterop } from "../release/WasmGPU.js";
 
 const baseGpu = navigator.gpu;
 const originalRequestAdapter = baseGpu.requestAdapter.bind(baseGpu);
@@ -250,7 +250,7 @@ await setupTest({ initWebAssembly });
     await assert.doesNotReject(async () => renderer.pick(scene, camera, 32, 32));
     assert.equal(applyCalls, 1);
     assert.equal(captureCalls, 1);
-    assert.doesNotThrow(() => renderer.warmup(scene, camera));
+    await assert.doesNotReject(() => renderer.warmup(scene, camera));
     assert.equal(applyCalls, 1);
     assert.equal(captureCalls, 1);
 
@@ -965,7 +965,57 @@ await setupTest({ initWebAssembly });
     await runIntentionalWebGPUTeardown(() => renderer.destroy());
 }
 
-// 20) Cleanup removes every real canvas element created by renderer integration themes.
+// 20) Warmup compiles every pipeline that the first render, the first pick, and objects outside the view need.
+{
+    const renderer = await Renderer.create(browserCanvases.createCanvas(128, 128), { antialias: true, frustumCulling: true, occlusionCulling: true });
+    const { device } = renderer.gpu;
+    const scene = new Scene();
+    const camera = createCamera();
+    const geometry = Geometry.box(0.5, 0.5, 0.5);
+    const material = new UnlitMaterial();
+    const instances = [new Mesh(geometry, material), new Mesh(geometry.retain(), material.retain())];
+    const outside = new Mesh(Geometry.box(), new StandardMaterial({ blendMode: BlendMode.Transparent, opacity: 0.5 }));
+    outside.transform.setPosition(0, 0, 50);
+    const cloud = new PointCloud({ data: new Float32Array([1, 0, 0, 1]), blendMode: BlendMode.Opaque, depthWrite: true, boundsCenter: [1, 0, 0], boundsRadius: 0.5, scaleTransform: { componentCount: 4, componentIndex: 3, stride: 4, offset: 0 } });
+    const splats = new SplatField({ splatCount: 2, positions: new Float32Array([-1, 0, 0, -1, 1, 0]), scales: new Float32Array(6).fill(0.2), rotations: new Float32Array([0, 0, 0, 1, 0, 0, 0, 1]), colors: new Float32Array(6).fill(1), opacities: new Float32Array([1, 1]) });
+    const lattices = [BlendMode.Opaque, BlendMode.Transparent].map((blendMode) => new LatticeSpace({ dimensions: [2, 2, 2], spacing: [0.1, 0.1, 0.1], data: new Float32Array(8).fill(1), blendMode, depthWrite: blendMode === BlendMode.Opaque }));
+    for (const object of [...instances, outside, cloud, splats, ...lattices]) scene.add(object);
+    let created = 0;
+    for (const name of ["createRenderPipeline", "createComputePipeline"]) {
+        const create = device[name].bind(device);
+        device[name] = (descriptor) => { created++; return create(descriptor); };
+    }
+    const picking = device.features.has("primitive-index");
+    await renderer.warmup(scene, camera, { picking });
+    assert.equal(created, 0, "Warmup must compile asynchronously");
+    renderer.render(scene, camera);
+    assert.equal(renderer.transparentDrawList.length, 0, "The outside mesh must start culled");
+    if (picking) await renderer.pick(scene, camera, 64, 64);
+    camera.lookAt(0, 0, 50);
+    renderer.render(scene, camera);
+    assert.equal(renderer.transparentDrawList.length, 1);
+    assert.equal(created, 0, "Rendering and picking after warmup must not create pipelines");
+    scene.destroy();
+    await runIntentionalWebGPUTeardown(() => renderer.destroy());
+}
+
+// 21) Warmup reports every broken shader and keeps the pipelines that compiled.
+{
+    const renderer = await Renderer.create(browserCanvases.createCanvas(64, 64), { antialias: false });
+    const scene = new Scene();
+    for (const label of ["broken-a", "broken-b"]) scene.add(new Mesh(Geometry.box(), new CustomMaterial({ label, fragmentShader: "@fragment fn wrong_name(in: VertexOutput) -> @location(0) vec4f { return vec4f(1.0); }" })));
+    scene.add(new Mesh(Geometry.box(), new UnlitMaterial()));
+    let failure = null;
+    try { await renderer.warmup(scene, createCamera()); } catch (error) { failure = error; }
+    assert.ok(failure instanceof AggregateError);
+    assert.equal(failure.errors.length, 2);
+    assert.ok(failure.message.includes("broken-a") && failure.message.includes("broken-b"));
+    assert.equal(renderer.pipelineCache.size, 1);
+    scene.destroy();
+    await runIntentionalWebGPUTeardown(() => renderer.destroy());
+}
+
+// 22) Cleanup removes every real canvas element created by renderer integration themes.
 {
     browserCanvases.restore();
 }

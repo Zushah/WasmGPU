@@ -6,6 +6,7 @@
 
 import { BlendMode, CullMode, CustomMaterial, DataMaterial, Material, StandardMaterial, UnlitMaterial, getMaterialTextureForSlot } from "../graphics/material";
 import type { RendererContext } from "./context";
+import { createRenderPipeline, findRenderPipeline, getOrCreateShaderModule } from "./pipelines";
 import { getObjectId } from "./resources";
 
 export const getOrCreatePipeline = (ctx: RendererContext, material: Material, instanced: boolean = false, skinned: boolean = false, skinned8: boolean = false, mirrored: boolean = false, forceNoDepthWrite: boolean = false, receiveShadow: boolean = false): GPURenderPipeline => {
@@ -18,16 +19,12 @@ export const getOrCreatePipeline = (ctx: RendererContext, material: Material, in
     const memo = memos?.[variant];
     if (memo && memo.blendMode === material.blendMode && memo.cullMode === material.cullMode && memo.depthWrite === material.depthWrite && memo.depthTest === material.depthTest && memo.plan === plan) return memo.pipeline;
     if (!memos) { memos = []; ctx.materialPipelineMemos.set(material, memos); }
-    const remember = (pipeline: GPURenderPipeline): GPURenderPipeline => { memos[variant] = { blendMode: material.blendMode, cullMode: material.cullMode, depthWrite: material.depthWrite, depthTest: material.depthTest, plan, pipeline }; return pipeline; };
+    const remember = (pipeline: GPURenderPipeline): GPURenderPipeline => { if (!ctx.pipelineRequests) memos[variant] = { blendMode: material.blendMode, cullMode: material.cullMode, depthWrite: material.depthWrite, depthTest: material.depthTest, plan, pipeline }; return pipeline; };
     const key = getPipelineCacheKey(ctx, material, instanced, skinned, skinned8, mirrored, forceNoDepthWrite, shadows);
-    let pipeline = ctx.pipelineCache.get(key);
-    if (pipeline) return remember(pipeline);
+    const cached = findRenderPipeline(ctx, key);
+    if (cached) return remember(cached);
     const shaderCode = material.getShaderCode({ instanced, skinned, skinned8, shadows, shadowGroup: skinned ? 3 : 2 });
-    let shaderModule = ctx.shaderCache.get(shaderCode);
-    if (!shaderModule) {
-        shaderModule = ctx.device.createShaderModule({ code: shaderCode });
-        ctx.shaderCache.set(shaderCode, shaderModule);
-    }
+    const shaderModule = getOrCreateShaderModule(ctx, shaderCode);
     const materialBindGroupLayout = material.createBindGroupLayout(ctx.device);
     const bindGroupLayouts: GPUBindGroupLayout[] = [ctx.globalBindGroupLayout, materialBindGroupLayout];
     if (skinned) bindGroupLayouts.push(ctx.skinBindGroupLayout);
@@ -164,22 +161,14 @@ export const getOrCreatePipeline = (ctx: RendererContext, material: Material, in
             { arrayStride: 16, attributes: [{ shaderLocation: 13, offset: 0, format: "float32x4" }] }
         ];
     }
-    pipeline = ctx.device.createRenderPipeline({
+    return remember(createRenderPipeline(ctx, key, {
+        label: material instanceof CustomMaterial && material.label ? material.label : key,
         layout: pipelineLayout,
-        vertex: {
-            module: shaderModule,
-            entryPoint: "vs_main",
-            buffers
-        },
+        vertex: { module: shaderModule, entryPoint: "vs_main", buffers },
         fragment: {
             module: shaderModule,
             entryPoint: "fs_main",
-            targets: [
-                {
-                    format: ctx.format,
-                    blend: getBlendState(ctx, material.blendMode)
-                }
-            ]
+            targets: [{ format: ctx.format, blend: getBlendState(ctx, material.blendMode) }]
         },
         primitive: {
             topology: "triangle-list",
@@ -191,9 +180,7 @@ export const getOrCreatePipeline = (ctx: RendererContext, material: Material, in
             depthWriteEnabled: forceNoDepthWrite ? false : material.depthWrite,
             depthCompare: material.depthTest ? "less" : "always"
         }
-    });
-    ctx.pipelineCache.set(key, pipeline);
-    return remember(pipeline);
+    }));
 };
 
 export const getPipelineCacheKey = (ctx: RendererContext, material: Material, instanced: boolean, skinned: boolean, skinned8: boolean, mirrored: boolean, forceNoDepthWrite: boolean = false, receiveShadow: boolean = false): string => {
@@ -278,15 +265,7 @@ export const getPremultipliedAlphaBlendState = (_ctx: RendererContext): GPUBlend
     };
 };
 
-export const bindSizedBuffer = (_ctx: RendererContext, buffer: GPUBuffer, size: number, offset: number = 0): GPUBufferBinding => {
-    return { buffer, offset, size };
-};
-
-export const getOrCreateShaderModule = (ctx: RendererContext, code: string): GPUShaderModule => {
-    let module = ctx.shaderCache.get(code);
-    if (!module) { module = ctx.device.createShaderModule({ code }); ctx.shaderCache.set(code, module); }
-    return module;
-};
+export const bindSizedBuffer = (_ctx: RendererContext, buffer: GPUBuffer, size: number, offset: number = 0): GPUBufferBinding => ({ buffer, offset, size });
 
 export const getMaterialBindGroupKey = (ctx: RendererContext, material: Material): string => {
     if (material instanceof UnlitMaterial) {

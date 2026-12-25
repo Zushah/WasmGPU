@@ -508,7 +508,7 @@
                     source[slot] = n;
                 }
             `;
-            const splatPipeline = wgpu.compute.createPipeline({ label: "tomography-example:splats", code: SPLAT_WGSL, entryPoint: "main" });
+            const splatPipeline = await wgpu.compute.createPipeline({ label: "tomography-example:splats", code: SPLAT_WGSL, entryPoint: "main" });
             const splatParams = wgpu.compute.createUniformBuffer({ label: "tomography-example:splat-params", byteLength: 80, copyDst: true });
             const splatParamData = new ArrayBuffer(80);
             const ZERO_U32 = new Uint32Array(1);

@@ -5,6 +5,7 @@
  */
 
 import type { RendererContext } from "./context";
+import { createRenderPipeline, findRenderPipeline, getOrCreateShaderModule } from "./pipelines";
 import smaaWGSL from "../../wgsl/core/smaa.wgsl";
 
 export const createSmaaResources = (ctx: RendererContext): void => {
@@ -12,8 +13,6 @@ export const createSmaaResources = (ctx: RendererContext): void => {
     ctx.smaaParamsBuffer = ctx.device.createBuffer({ size: 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     ctx.smaaSamplerPoint = ctx.device.createSampler({ addressModeU: "clamp-to-edge", addressModeV: "clamp-to-edge", magFilter: "nearest", minFilter: "nearest" });
     ctx.smaaSamplerLinear = ctx.device.createSampler({ addressModeU: "clamp-to-edge", addressModeV: "clamp-to-edge", magFilter: "linear", minFilter: "linear" });
-    const shaderCode = smaaWGSL;
-    ctx.smaaShaderModule = ctx.device.createShaderModule({ code: shaderCode });
     ctx.smaaEdgeBindGroupLayout = ctx.device.createBindGroupLayout({
         entries: [
             { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: "uniform" } },
@@ -37,39 +36,33 @@ export const createSmaaResources = (ctx: RendererContext): void => {
             { binding: 5, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: "float" } }
         ]
     });
-    const edgeLayout = ctx.device.createPipelineLayout({ bindGroupLayouts: [ctx.smaaEdgeBindGroupLayout] });
-    const weightLayout = ctx.device.createPipelineLayout({ bindGroupLayouts: [ctx.smaaWeightBindGroupLayout] });
-    const neighLayout = ctx.device.createPipelineLayout({ bindGroupLayouts: [ctx.smaaNeighborhoodBindGroupLayout] });
-    ctx.smaaEdgePipeline = ctx.device.createRenderPipeline({
-        layout: edgeLayout,
-        vertex: { module: ctx.smaaShaderModule, entryPoint: "vs_fullscreen" },
-        fragment: {
-            module: ctx.smaaShaderModule,
-            entryPoint: "fs_smaa_edges",
-            targets: [{ format: "rgba8unorm" }]
-        },
+};
+
+const getOrCreateSmaaPipeline = (ctx: RendererContext, key: string, entryPoint: string, bindGroupLayout: GPUBindGroupLayout, format: GPUTextureFormat): GPURenderPipeline => {
+    const cached = findRenderPipeline(ctx, key);
+    if (cached) return cached;
+    const shaderModule = getOrCreateShaderModule(ctx, smaaWGSL);
+    const pipelineLayout = ctx.device.createPipelineLayout({ bindGroupLayouts: [bindGroupLayout] });
+    return createRenderPipeline(ctx, key, {
+        label: key,
+        layout: pipelineLayout,
+        vertex: { module: shaderModule, entryPoint: "vs_fullscreen" },
+        fragment: { module: shaderModule, entryPoint, targets: [{ format }] },
         primitive: { topology: "triangle-list", cullMode: "none" }
     });
-    ctx.smaaWeightPipeline = ctx.device.createRenderPipeline({
-        layout: weightLayout,
-        vertex: { module: ctx.smaaShaderModule, entryPoint: "vs_fullscreen" },
-        fragment: {
-            module: ctx.smaaShaderModule,
-            entryPoint: "fs_smaa_weights",
-            targets: [{ format: "rgba8unorm" }]
-        },
-        primitive: { topology: "triangle-list", cullMode: "none" }
-    });
-    ctx.smaaNeighborhoodPipeline = ctx.device.createRenderPipeline({
-        layout: neighLayout,
-        vertex: { module: ctx.smaaShaderModule, entryPoint: "vs_fullscreen" },
-        fragment: {
-            module: ctx.smaaShaderModule,
-            entryPoint: "fs_smaa_neighborhood",
-            targets: [{ format: ctx.format }]
-        },
-        primitive: { topology: "triangle-list", cullMode: "none" }
-    });
+};
+
+const getOrCreateSmaaEdgePipeline = (ctx: RendererContext): GPURenderPipeline => getOrCreateSmaaPipeline(ctx, "smaa:edges", "fs_smaa_edges", ctx.smaaEdgeBindGroupLayout!, "rgba8unorm");
+
+const getOrCreateSmaaWeightPipeline = (ctx: RendererContext): GPURenderPipeline => getOrCreateSmaaPipeline(ctx, "smaa:weights", "fs_smaa_weights", ctx.smaaWeightBindGroupLayout!, "rgba8unorm");
+
+const getOrCreateSmaaNeighborhoodPipeline = (ctx: RendererContext): GPURenderPipeline => getOrCreateSmaaPipeline(ctx, `smaa:neighborhood:${ctx.format}`, "fs_smaa_neighborhood", ctx.smaaNeighborhoodBindGroupLayout!, ctx.format);
+
+export const requestSmaaPipelines = (ctx: RendererContext): void => {
+    if (!ctx.smaaEnabled) return;
+    getOrCreateSmaaEdgePipeline(ctx);
+    getOrCreateSmaaWeightPipeline(ctx);
+    getOrCreateSmaaNeighborhoodPipeline(ctx);
 };
 
 export const resizeSmaaTargets = (ctx: RendererContext): void => {
@@ -136,48 +129,20 @@ export const resizeSmaaTargets = (ctx: RendererContext): void => {
 };
 
 export const executeSmaa = (ctx: RendererContext, encoder: GPUCommandEncoder, outputView: GPUTextureView): void => {
-    if (!ctx.smaaEdgePipeline || !ctx.smaaWeightPipeline || !ctx.smaaNeighborhoodPipeline) return;
     if (!ctx.smaaEdgeBindGroup || !ctx.smaaWeightBindGroup || !ctx.smaaNeighborhoodBindGroup) return;
     if (!ctx.smaaEdgesView || !ctx.smaaBlendView) return;
-    const edgePass = encoder.beginRenderPass({
-        colorAttachments: [
-            {
-                view: ctx.smaaEdgesView,
-                clearValue: { r: 0, g: 0, b: 0, a: 0 },
-                loadOp: "clear",
-                storeOp: "store"
-            }
-        ]
-    });
-    edgePass.setPipeline(ctx.smaaEdgePipeline);
+    const edgePass = encoder.beginRenderPass({ colorAttachments: [{ view: ctx.smaaEdgesView, clearValue: { r: 0, g: 0, b: 0, a: 0 }, loadOp: "clear", storeOp: "store" }] });
+    edgePass.setPipeline(getOrCreateSmaaEdgePipeline(ctx));
     edgePass.setBindGroup(0, ctx.smaaEdgeBindGroup);
     edgePass.draw(3);
     edgePass.end();
-    const weightPass = encoder.beginRenderPass({
-        colorAttachments: [
-            {
-                view: ctx.smaaBlendView,
-                clearValue: { r: 0, g: 0, b: 0, a: 0 },
-                loadOp: "clear",
-                storeOp: "store"
-            }
-        ]
-    });
-    weightPass.setPipeline(ctx.smaaWeightPipeline);
+    const weightPass = encoder.beginRenderPass({ colorAttachments: [{ view: ctx.smaaBlendView, clearValue: { r: 0, g: 0, b: 0, a: 0 }, loadOp: "clear", storeOp: "store" }] });
+    weightPass.setPipeline(getOrCreateSmaaWeightPipeline(ctx));
     weightPass.setBindGroup(0, ctx.smaaWeightBindGroup);
     weightPass.draw(3);
     weightPass.end();
-    const neighborhoodPass = encoder.beginRenderPass({
-        colorAttachments: [
-            {
-                view: outputView,
-                clearValue: { r: 0, g: 0, b: 0, a: 1 },
-                loadOp: "clear",
-                storeOp: "store"
-            }
-        ]
-    });
-    neighborhoodPass.setPipeline(ctx.smaaNeighborhoodPipeline);
+    const neighborhoodPass = encoder.beginRenderPass({ colorAttachments: [{ view: outputView, clearValue: { r: 0, g: 0, b: 0, a: 1 }, loadOp: "clear", storeOp: "store" }] });
+    neighborhoodPass.setPipeline(getOrCreateSmaaNeighborhoodPipeline(ctx));
     neighborhoodPass.setBindGroup(0, ctx.smaaNeighborhoodBindGroup);
     neighborhoodPass.draw(3);
     neighborhoodPass.end();

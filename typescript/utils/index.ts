@@ -66,3 +66,11 @@ export const createBuffer = (device: GPUDevice, data: ArrayBufferView, usage: GP
 };
 
 export const createDepthTexture = (device: GPUDevice, width: number, height: number, sampleCount: number = 1): GPUTexture => device.createTexture({ size: { width, height, depthOrArrayLayers: 1 }, format: "depth24plus", sampleCount, usage: GPUTextureUsage.RENDER_ATTACHMENT });
+
+export const captureValidationError = <T>(device: GPUDevice, create: () => T): { value: T; error: Promise<GPUError | null> } => {
+    device.pushErrorScope("validation");
+    let value: T;
+    try { value = create(); }
+    catch (error) { device.popErrorScope().catch(() => null); throw error; }
+    return { value, error: device.popErrorScope().catch(() => null) };
+};

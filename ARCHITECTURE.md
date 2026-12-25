@@ -1,8 +1,8 @@
 # WasmGPU Architecture
 
-Latest commit: Thursday, December 24, 2026, [**`current`**](https://github.com/Zushah/WasmGPU/commit/HEAD).
+Latest commit: Friday, December 25, 2026, [**`current`**](https://github.com/Zushah/WasmGPU/commit/HEAD).
 
-Parent commit: Tuesday, December 22, 2026, [**`1f6d9aa`**](https://github.com/Zushah/WasmGPU/commit/1f6d9aa).
+Parent commit: Thursday, December 24, 2026, [**`02cbfde`**](https://github.com/Zushah/WasmGPU/commit/02cbfde).
 
 Latest release: Monday, November 30, 2026, [**`v0.11.0`**](https://github.com/Zushah/WasmGPU/releases/tag/v0.11.0).
 
@@ -278,7 +278,7 @@ The WebGPU engine coordinates the browser-facing parts of the runtime. Its main 
 
 The engine reads scene objects, transform state, camera state, material state, texture state, compute descriptors, overlay descriptors, and WebAssembly memory views. It mutates cached renderer state, GPU buffers, bind groups, draw lists, pick state, performance counters, per-frame staging memory, and optional occlusion hierarchy resources used by render-only previous-frame occlusion culling.
 
-`./typescript/core/renderer.ts` owns the public `Renderer` class and the renderer-facing orchestration path. It creates the WebGPU adapter, device, queue, context, fallback textures, global buffers, bind group layouts, pipeline caches, shader caches, draw-list pools, culling scratch state, pick resources, optional occlusion hierarchy textures and readback slots, and optional SMAA resources. Internal modules under `./typescript/core/` hold the mechanical helper bodies for resources, timing, postprocessing, transmission, shadows, drawlists, materials, objects, picking, and occlusion. `Renderer` is the only public runtime renderer class.
+`./typescript/core/renderer.ts` owns the public `Renderer` class and the renderer-facing orchestration path. It creates the WebGPU adapter, device, queue, context, fallback textures, global buffers, bind group layouts, pipeline caches, shader caches, draw-list pools, culling scratch state, pick resources, optional occlusion hierarchy textures and readback slots, and optional SMAA resources. Internal modules under `./typescript/core/` hold the mechanical helper bodies for resources, timing, postprocessing, transmission, shadows, drawlists, pipelines, materials, objects, picking, and occlusion. `Renderer` is the only public runtime renderer class.
 
 `./typescript/core/stats.ts` stores frame timing, GPU timing when timestamp queries are available, and frame counters. `./typescript/core/transform.ts` owns the global transform store and calls Rust functions for transform propagation.
 
@@ -355,7 +355,7 @@ Lights, cameras, and controls changes should be checked against renderer uniform
 
 ### 1.10. Rendering pipeline
 
-The public renderer class is implemented in `./typescript/core/renderer.ts`. It stores the WebGPU device, queue, canvas context, and swapchain format. It owns renderer-created bind group layouts, fallback resources, pipeline caches, shader caches, a growable packed model-uniform buffer, instance buffers, culling scratch memory, pick resources, optional shadow resources, optional occlusion hierarchy resources, and optional SMAA resources. The helper files under `./typescript/core/` split the implementation mechanically by responsibility: `./typescript/core/resources.ts`, `./typescript/core/timing.ts`, `./typescript/core/postprocessing.ts`, `./typescript/core/transmission.ts`, `./typescript/core/shadows.ts`, `./typescript/core/drawlists.ts`, `./typescript/core/materials.ts`, `./typescript/core/objects.ts`, `./typescript/core/picking.ts`, and `./typescript/core/occlusion.ts`.
+The public renderer class is implemented in `./typescript/core/renderer.ts`. It stores the WebGPU device, queue, canvas context, and swapchain format. It owns renderer-created bind group layouts, fallback resources, pipeline caches, shader caches, a growable packed model-uniform buffer, instance buffers, culling scratch memory, pick resources, optional shadow resources, optional occlusion hierarchy resources, and optional SMAA resources. The helper files under `./typescript/core/` split the implementation mechanically by responsibility: `./typescript/core/resources.ts`, `./typescript/core/timing.ts`, `./typescript/core/postprocessing.ts`, `./typescript/core/transmission.ts`, `./typescript/core/shadows.ts`, `./typescript/core/drawlists.ts`, `./typescript/core/pipelines.ts`, `./typescript/core/materials.ts`, `./typescript/core/objects.ts`, `./typescript/core/picking.ts`, and `./typescript/core/occlusion.ts`.
 
 `Renderer.create()` requests a WebGPU adapter and device. It currently supports descriptor fields for antialiasing, power preference, canvas format, frustum culling, frustum culling stats, occlusion culling, occlusion culling stats, and all requestable WebGPU device limits.
 
@@ -377,6 +377,8 @@ The public renderer class is implemented in `./typescript/core/renderer.ts`. It 
 - encode timestamp query resolve and readback when GPU timing is available;
 - submit the command buffer;
 - optionally capture a low-resolution opaque depth hierarchy for a later frame and schedule its readback without blocking the current frame.
+
+`Renderer.warmup(scene, camera)` compiles the pipelines that a scene needs asynchronously and then prepares its GPU resources, without rendering a frame or acquiring a swapchain texture. It covers every visible object, including those outside the camera's view, together with shadow, SMAA, occlusion, and GPU-sort pipelines, and `picking: true` adds the picking pipelines. `Renderer.render()` stays synchronous and creates any missing pipeline on demand, so warmup affects when shaders compile but never what is drawn.
 
 The renderer reads scene objects, transform world matrices, material state, texture views, geometry buffers, pointcloud buffers, glyphfield buffers, nodelink buffers, splatfield buffers, latticespace data and mask buffers, camera matrices, light data, and WebAssembly culling results. It mutates GPU buffers, bind groups, pipeline caches, draw-list pools, pick textures, timing query buffers, private splatfield and latticespace sort buffers, internal counters, and the bounded ring of occlusion readback slots. Splatfield bind groups include a spherical harmonic storage-buffer binding; non-SH splatfields use a renderer-owned dummy buffer for that binding. Picking helpers are in `./typescript/core/picking.ts` while render-only previous-frame occlusion helpers are in `./typescript/core/occlusion.ts`. Note that picking and warmup do not apply render-only previous-frame occlusion filtering.
 
@@ -421,7 +423,7 @@ Storage writes, direct reads, shared `ReadbackRing` copies, compute bindings, bl
 The main compute files are:
 
 - `./typescript/compute/buffer.ts`: storage and uniform GPU buffer wrappers, writes, reads, and typed reads.
-- `./typescript/compute/pipeline.ts`: compute pipeline descriptors, pipeline creation, and bind group creation.
+- `./typescript/compute/pipeline.ts`: compute pipeline descriptors, asynchronous and synchronous pipeline creation, and bind group creation.
 - `./typescript/compute/dispatch.ts`: command encoding and dispatch validation.
 - `./typescript/compute/workgroups.ts`: workgroup size, count, and folding helpers.
 - `./typescript/compute/kernels.ts`: built-in GPU-only `GPUndarray` elementwise, scalar, dot, matrix product, reduce, arg-reduce, scan, histogram, compact, radix sort, scaling, and LU factor/solve kernels.
@@ -429,6 +431,8 @@ The main compute files are:
 - `./typescript/compute/scratch.ts`: the shared scratch allocator for kernel and ndarray parameter regions and pooled temporaries.
 - `./typescript/compute/ndarray.ts`: CPU and GPU ndarray layout, dtype, stride, offset, and view logic, the `compute.ndarray` namespace, transfers, and the WebAssembly and WebGPU transformation and reduction engines, over `./wgsl/compute/ndarray.wgsl`, its reductions fragment `./wgsl/compute/ndarray-reduce.wgsl`, and its affine fragment `./wgsl/compute/ndarray-affine.wgsl`.
 - `./typescript/compute/blit.ts`: RGBA8 storage-buffer-to-canvas blitting.
+
+`Compute.createPipeline()` compiles asynchronously, so other GPU work can continue meanwhile, and rejects with an error that carries the pipeline's label and the browser's validation message. `Compute.createPipelineSync()` and the `ComputePipeline` constructor, which the built-in kernels use, return immediately and report errors through WebGPU error scopes.
 
 The compute subsystem reads WGSL from `./wgsl/compute/`, shared explicit WebGPU layouts and resources from `./typescript/wgsl/`, WebGPU buffer descriptors, ndarray descriptors, and caller-provided typed arrays. `ComputePipeline` remains responsible for arbitrary-WGSL pipeline creation, automatic or explicit layouts, bind-group creation, and dispatch integration, as the WebGPU interop subsystem does not execute or schedule compute work. It mutates GPU buffers, command encoders, readback staging buffers, scratch allocator buffers, and WebAssembly-backed CPU ndarray memory. `CPUndarray` owns its backing bytes plus shape and stride allocations; scalar indexing is checked locally in TypeScript, and `destroy()` releases the owned WebAssembly allocations idempotently and makes later memory access throw. `GPUndarray` destroys only buffers it owns and continues to borrow buffers supplied through `wrap()`, while every destroyed array, owned or borrowed, rejects later bindings and ndarray operations.
 
@@ -623,6 +627,9 @@ These invariants are visible in the current code:
 - Latticespace shaders read `cell_mask` only when the uniform's mask-presence flag is set, every path that changes mask presence marks that uniform dirty, and shaders therefore never read the renderer's placeholder mask.
 - Render-only previous-frame occlusion culling reuses hierarchy data only when viewport size, hierarchy layout, camera type, view-projection matrix, and occluder signature still match; otherwise it is skipped for that frame.
 - Render-only occlusion filtering never runs for picking or warmup.
+- Placeholder pipelines exist only while warmup plans, and never reach a pipeline cache or a GPU command.
+- Warmup never holds frame arena memory across an await.
+- Warmup keeps every pipeline that compiled and rejects with all of the failures.
 - Geometry and materials use reference counts, and meshes release references on destruction.
 - Imported glTF node visibility has local and effective state; effective visibility fans out to attached meshes and lights, while cameras remain importable and unaffected by visibility.
 - Scene lighting uniform data currently uses at most eight non-ambient lights.
@@ -673,7 +680,8 @@ Important files:
 - `./typescript/core/transmission.ts`: transmission target lifecycle and transmissive draw detection.
 - `./typescript/core/shadows.ts`: lazy shadow resource lifecycle, directional fitting and stabilization, metadata packing, caster collection, caster pipelines, and depth-pass encoding.
 - `./typescript/core/drawlists.ts`: drawitem pools, drawlist building, culling-capacity helpers, and transparent merged execution.
-- `./typescript/core/materials.ts`: material pipeline, shader-module, bind-group, blend, and cull helpers.
+- `./typescript/core/pipelines.ts`: lookup and creation of every cached renderer pipeline and shader module, and the asynchronous compilation behind warmup.
+- `./typescript/core/materials.ts`: material pipeline, bindgroup, blend, and cull helpers.
 - `./typescript/core/objects.ts`: mesh, pointcloud, glyphfield, nodelink, splatfield, and latticespace helpers, including renderer-private sort state.
 - `./typescript/core/picking.ts`: pick target resources, pick queries, pick draw execution, and pick pipelines.
 - `./typescript/core/occlusion.ts`: render-only previous-frame occlusion resource lifecycle, hierarchy validity checks, conservative opaque filtering, capture/readback, and occlusion pipelines.

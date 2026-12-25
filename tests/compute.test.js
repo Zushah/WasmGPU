@@ -146,7 +146,7 @@ const compute = new Compute(device, device.queue);
     const params = compute.createUniformBuffer({ label: "params", data: new Float32Array([scale, bias, 0, 0]) });
     const bufA = compute.createStorageBuffer({ label: "a_affine", data: a });
     const bufOut = compute.createStorageBuffer({ label: "out_affine", byteLength: n * 4, copySrc: true });
-    const pipelineAffine = compute.createPipeline({
+    const pipelineAffine = await compute.createPipeline({
         label: "affine",
         code: affineWGSL,
         entryPoint: "main",
@@ -171,7 +171,7 @@ const compute = new Compute(device, device.queue);
         @compute @workgroup_size(1) fn main() { out[0] = out[0] + 1u; }
     `;
     const out = compute.createStorageBuffer({ data: new Uint32Array([0]), copySrc: true });
-    const pipeline = compute.createPipeline({ code });
+    const pipeline = await compute.createPipeline({ code });
     const bg = pipeline.createBindGroup(0, { 0: out });
     const command = { pipeline, bindGroups: [bg], workgroups: { x: 1 } };
     const commandBuffer = compute.dispatchBatch([
@@ -216,7 +216,7 @@ const compute = new Compute(device, device.queue);
     assert.strictEqual(storage.offsetBytes, offsetBytes);
     assert.strictEqual(storage.byteLength, 16);
     storage.write(new Uint32Array([1, 2, 3, 4]));
-    const pipeline = compute.createPipeline({ code: `
+    const pipeline = await compute.createPipeline({ code: `
         @group(0) @binding(0) var<storage, read_write> values : array<u32>;
         @compute @workgroup_size(1) fn main(@builtin(global_invocation_id) id : vec3<u32>) {
             if (id.x < arrayLength(&values)) { values[id.x] *= 2u; }
@@ -262,7 +262,7 @@ const compute = new Compute(device, device.queue);
 
 // 7) Kernels on folded workgroup grids rebuild each linear index exactly once in one to three dimensions, and oversized kernel bindings fail before allocation.
 {
-    const pipeline = compute.createPipeline({ code: `
+    const pipeline = await compute.createPipeline({ code: `
         @group(0) @binding(0) var<storage, read_write> out : array<u32>;
         @group(0) @binding(1) var<storage, read_write> executions : atomic<u32>;
         fn invocation_index(wid : vec3<u32>, nwg : vec3<u32>, lid : u32) -> u32 {
@@ -292,7 +292,7 @@ const compute = new Compute(device, device.queue);
         out.destroy();
         executions.destroy();
     }
-    const volume = compute.createPipeline({ code: `
+    const volume = await compute.createPipeline({ code: `
         @group(0) @binding(0) var<storage, read_write> hits : array<atomic<u32>>;
         @compute @workgroup_size(2, 2, 2)
         fn main(@builtin(workgroup_id) wid : vec3<u32>, @builtin(num_workgroups) nwg : vec3<u32>, @builtin(local_invocation_id) lid : vec3<u32>) {
@@ -320,7 +320,28 @@ const compute = new Compute(device, device.queue);
     raw.destroy();
 }
 
-// 8) Cleanup releases the shared compute context before its browser GPU device.
+// 8) Asynchronous and synchronous pipeline creation return equivalent pipelines, and broken shaders reject by name.
+{
+    const desc = { label: "scaled-index", code: `
+        override SCALE : u32 = 1u;
+        @group(0) @binding(0) var<storage, read_write> out : array<u32>;
+        @compute @workgroup_size(4) fn main(@builtin(global_invocation_id) id : vec3<u32>) { out[id.x] = id.x * SCALE; }
+    `, constants: { SCALE: 3 } };
+    const outputs = [];
+    for (const pipeline of [await compute.createPipeline(desc), compute.createPipelineSync(desc)]) {
+        assert.ok(pipeline instanceof ComputePipeline);
+        const out = compute.createStorageBuffer({ byteLength: 32, copySrc: true });
+        compute.dispatch1D(pipeline, [pipeline.createBindGroup(0, { 0: out })], 8, 4);
+        outputs.push(Array.from(await out.readAs(Uint32Array)));
+        out.destroy();
+    }
+    assert.deepStrictEqual(outputs, [[0, 3, 6, 9, 12, 15, 18, 21], [0, 3, 6, 9, 12, 15, 18, 21]]);
+    await assert.rejects(() => compute.createPipeline({ ...desc, label: "missing-entry-point", entryPoint: "missing" }), /missing-entry-point/);
+    // Firefox prints WGSL errors to the console by itself, which the runner reports as a failure.
+    if (!navigator.userAgent.includes("Firefox")) await assert.rejects(() => compute.createPipeline({ label: "broken-shader", code: "@compute @workgroup_size(1) fn main() { missing(); }" }), /broken-shader/);
+}
+
+// 9) Cleanup releases the shared compute context before its browser GPU device.
 {
     compute.destroy();
     await destroyTestDevice(device);

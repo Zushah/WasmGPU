@@ -473,7 +473,7 @@
                 const wgpu = await WasmGPU.create(c, { powerPreference: "high-performance", antialias: false });
                 const state = wgpu.compute.createStorageBuffer({ data, copySrc: true });
                 const params = wgpu.compute.createStorageBuffer({ data: makeParams(s) });
-                const pipeline = wgpu.compute.createPipeline({
+                const pipeline = await wgpu.compute.createPipeline({
                     code: WGSLCompute,
                     entryPoint: "main",
                     bindGroups: [{ entries: [wgpu.webgpu.storageBufferLayout({ binding: 0 }), wgpu.webgpu.storageBufferLayout({ binding: 1, readOnly: true })] }]

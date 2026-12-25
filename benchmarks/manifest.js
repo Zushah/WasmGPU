@@ -38,6 +38,7 @@ import readbackRingRead from "./compute/readbackring-read-throughput.bench.js";
 import ndarrayUpload from "./compute/cpundarray-upload-to-gpu-throughput.bench.js";
 import ndarrayReadback from "./compute/gpundarray-readback-to-cpu-throughput.bench.js";
 import computeDispatchBatch from "./compute/compute-dispatch-batch-throughput.bench.js";
+import computeCreatePipeline from "./compute/compute-create-pipeline-latency.bench.js";
 import ndarrayContiguousGPU from "./compute/ndarray-contiguous-gpu-f32-throughput.bench.js";
 import ndarrayContiguousCPU from "./compute/ndarray-contiguous-cpu-f32-throughput.bench.js";
 import ndarrayCastGPU from "./compute/ndarray-cast-gpu-u8-f32-throughput.bench.js";
@@ -139,6 +140,7 @@ export const benchmarks = [
     ndarrayUpload,
     ndarrayReadback,
     computeDispatchBatch,
+    computeCreatePipeline,
     ndarrayContiguousGPU,
     ndarrayContiguousCPU,
     ndarrayCastGPU,

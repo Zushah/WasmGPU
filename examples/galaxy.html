@@ -95,7 +95,7 @@
                 },
                 colormap: wgpu.color.map.fromStops([[1.0, 0.5, 0.3, 1.0], [0.6, 0.2, 0.6, 0.8], [0.1, 0.2, 0.5, 0.6], [0.0, 0.0, 0.0, 0.0]])
             }));
-            const computePipeline = wgpu.compute.createPipeline({ code: wgsl, entryPoint: "main" });
+            const computePipeline = await wgpu.compute.createPipeline({ code: wgsl, entryPoint: "main" });
             const uniform = wgpu.compute.createUniformBuffer({ byteLength: 16, copyDst: true });
             const bindGroup = computePipeline.createBindGroup(0, { 0: inBuffer, 1: outBuffer, 2: uniform });
             wgpu.createPerformanceStats();

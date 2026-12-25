@@ -319,7 +319,7 @@
             `;
             
             // Create a compute pipeline for the tracer advection
-            const particlePipeline = wgpu.compute.createPipeline({
+            const particlePipeline = await wgpu.compute.createPipeline({
                 label: "fluid:tracers",
                 code: wgsl,
                 entryPoint: "main"

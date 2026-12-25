@@ -58,7 +58,11 @@ export class Compute {
         return new UniformBuffer(this.device, this.queue, desc);
     }
 
-    createPipeline(desc: ComputePipelineDescriptor): ComputePipeline {
+    createPipeline(desc: ComputePipelineDescriptor): Promise<ComputePipeline> {
+        return ComputePipeline.create(this.device, desc);
+    }
+
+    createPipelineSync(desc: ComputePipelineDescriptor): ComputePipeline {
         return new ComputePipeline(this.device, desc);
     }
 

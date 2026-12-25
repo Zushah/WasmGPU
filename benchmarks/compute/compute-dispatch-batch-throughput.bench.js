@@ -20,9 +20,9 @@ export default {
     description: "Compute.dispatchBatch command encoding and submission throughput for tiny one-workgroup dispatches, including GPU completion.",
     sizes: { quick: [16, 256], full: [16, 256, 2_048] },
     gpu: true,
-    setup({ compute }, size) {
+    async setup({ compute }, size) {
         const output = compute.createStorageBuffer({ byteLength: 4 });
-        const pipeline = compute.createPipeline({
+        const pipeline = await compute.createPipeline({
             label: "bench:dispatchBatch",
             code: wgsl,
             bindGroups: [{ entries: [{ binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: "storage" } }] }]

@@ -154,7 +154,7 @@
                     pixels[idx] = render(ro, rd, power, maxSteps, maxIter, bailout, time);
                 }
             `;
-            const computePipeline = wgpu.compute.createPipeline({
+            const computePipeline = await wgpu.compute.createPipeline({
                 label: "mandelbulb:compute",
                 code: wgsl,
                 entryPoint: "main"
