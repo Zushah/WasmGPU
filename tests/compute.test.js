@@ -341,7 +341,65 @@ const compute = new Compute(device, device.queue);
     if (!navigator.userAgent.includes("Firefox")) await assert.rejects(() => compute.createPipeline({ label: "broken-shader", code: "@compute @workgroup_size(1) fn main() { missing(); }" }), /broken-shader/);
 }
 
-// 9) Cleanup releases the shared compute context before its browser GPU device.
+// 9) Warmup compiles what its sample calls need at any size, without running them, and keeps whatever compiled.
+{
+    const gpu = { residency: "gpu" }, create = device.createComputePipeline, createAsync = device.createComputePipelineAsync;
+    const fresh = new Compute(device, device.queue);
+    let created = 0, requested = [];
+    device.createComputePipeline = (descriptor) => { created++; return create.call(device, descriptor); };
+    device.createComputePipelineAsync = (descriptor) => { requested.push(descriptor.label); return createAsync.call(device, descriptor); };
+    const sample = ({ kernels, ndarray }, n) => {
+        const x = ndarray.zeros("f32", { shape: [n] }, gpu), flags = ndarray.zeros("u32", { shape: [n] }, gpu);
+        kernels.scl(kernels.add(x, x), 2);
+        kernels.add(ndarray.zeros("f32", { shape: [2, n] }, gpu), x);
+        kernels.compact(x, flags);
+        kernels.histogram(flags, { bins: n });
+        ndarray.cast(x, "u32");
+    };
+    await fresh.warmup((context) => sample(context, 2));
+    assert.equal(new Set(requested).size, requested.length, "Warmup must compile each pipeline once");
+    for (const n of [2, 3000]) sample(fresh, n);
+    assert.equal(created, 0, "Warmed calls must not compile at any size");
+    requested = [];
+    const keys = fresh.ndarray.fromArray("u32", [3], [3, 1, 2], gpu);
+    let leaked = null;
+    await fresh.warmup(({ kernels }) => { leaked = kernels.scanExclusive(keys, { out: keys }); leaked = kernels.scanExclusive(keys); });
+    assert.deepStrictEqual(requested, [], "Repeated warmup must reuse cached pipelines");
+    assert.deepStrictEqual(Array.from(await keys.buffer.readAs(Uint32Array)), [3, 1, 2], "Warmup must not run its sample calls");
+    assert.throws(() => fresh.ndarray.contiguous(leaked), /destroyed/);
+    for (const [callback, error] of [
+        [async () => {}, /synchronous/],
+        [() => {}, /no GPU operations/],
+        [({ ndarray }) => { ndarray.toCPU(ndarray.empty("f32", { shape: [1] }, gpu)); }, /toCPU/],
+        [({ kernels, ndarray }) => kernels.sum(ndarray.empty("f32", { shape: [0] }, gpu)), /must not be empty/],
+        [({ kernels, ndarray }) => { const x = ndarray.empty("f32", { shape: [1] }, gpu); kernels.add(x, x, { encoder: device.createCommandEncoder() }); }, /encoder/]
+    ]) await assert.rejects(() => fresh.warmup(callback), error);
+
+    device.createComputePipelineAsync = (descriptor) => descriptor.label.includes("mul") ? Promise.reject(new Error("broken")) : createAsync.call(device, descriptor);
+    let failure = null;
+    try { await fresh.warmup(({ kernels, ndarray }) => { const x = ndarray.empty("u32", { shape: [2] }, gpu); kernels.mul(x, x); kernels.sub(x, x); }); } catch (error) { failure = error; }
+    assert.ok(failure instanceof AggregateError && failure.errors.length === 2 && failure.message.includes("kernels:mul:u32"));
+    created = 0;
+    fresh.kernels.sub(keys, keys);
+    assert.equal(created, 0, "Warmup must keep the pipelines that compiled");
+
+    let labels = new Set();
+    device.createComputePipelineAsync = async (descriptor) => { labels.add(descriptor.label); return {}; };
+    const stubbed = new Compute(device, device.queue);
+    await stubbed.warmup(true);
+    assert.ok(["kernels:radix:flags", "kernels:lu:factorC64Trailing"].every((label) => labels.has(label)) && [...labels].some((label) => label.startsWith("compute.ndarray:zscore")));
+    stubbed.destroy();
+    const pending = new Compute(device, device.queue);
+    const warming = pending.warmup(true);
+    pending.destroy();
+    await assert.rejects(() => warming, /destroyed before warmup finished/);
+    await assert.rejects(() => pending.warmup(true), /has been destroyed/);
+    fresh.destroy();
+    device.createComputePipeline = create;
+    device.createComputePipelineAsync = createAsync;
+}
+
+// 10) Cleanup releases the shared compute context before its browser GPU device.
 {
     compute.destroy();
     await destroyTestDevice(device);

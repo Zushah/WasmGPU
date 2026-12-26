@@ -2,7 +2,7 @@
 
 Latest commit: Saturday, December 26, 2026, [**`current`**](https://github.com/Zushah/WasmGPU/commit/HEAD).
 
-Parent commit: Friday, December 25, 2026, [**`c9a1796`**](https://github.com/Zushah/WasmGPU/commit/c9a1796).
+Parent commit: Saturday, December 26, 2026, [**`afdb497`**](https://github.com/Zushah/WasmGPU/commit/afdb497).
 
 Latest release: Monday, November 30, 2026, [**`v0.11.0`**](https://github.com/Zushah/WasmGPU/releases/tag/v0.11.0).
 
@@ -270,6 +270,8 @@ It also exposes accessors from `./typescript/wasm/index.ts` for the WebAssembly 
 
 `WasmGPU.run(callback)` starts a browser animation loop. Each frame resets the WebAssembly frame arena, computes timing values, invokes the callback, and records frame statistics. `WasmGPU.render(scene, camera)` delegates to `Renderer.render()`. If the runtime is not inside `run()`, it resets the frame arena before rendering.
 
+`WasmGPU.warmup()` prepares a scene's rendering through the renderer, built-in compute pipelines through `Compute.warmup()`, or both at once. Render warmup is enabled when the call receives a scene, a camera, or a picking request, compute warmup only when `compute` is given, and `render` overrides the former.
+
 `WasmGPU.destroy()` stops the frame loop, destroys any performance stats display, clears the scaling cache, destroys compute resources, and destroys the renderer, which also clears the effects configuration. Contributors changing lifetime behavior should inspect both `./typescript/core/engine.ts` and the resource `destroy()` methods in the objects that can be attached to a scene.
 
 ### 1.4. WebGPU engine
@@ -423,7 +425,7 @@ Storage writes, direct reads, shared `ReadbackRing` copies, compute bindings, bl
 The main compute files are:
 
 - `./typescript/compute/buffer.ts`: storage and uniform GPU buffer wrappers, writes, reads, and typed reads.
-- `./typescript/compute/pipeline.ts`: compute pipeline descriptors, asynchronous and synchronous pipeline creation, and bind group creation.
+- `./typescript/compute/pipeline.ts`: compute pipeline descriptors, pipeline creation, bind group creation, and the pipeline cache and warmup recorder behind the built-in kernels and GPU ndarray operations.
 - `./typescript/compute/dispatch.ts`: command encoding and dispatch validation.
 - `./typescript/compute/workgroups.ts`: workgroup size, count, and folding helpers.
 - `./typescript/compute/kernels.ts`: built-in GPU-only `GPUndarray` elementwise, scalar, dot, matrix product, reduce, arg-reduce, scan, histogram, compact, radix sort, scaling, and LU factor/solve kernels.
@@ -432,7 +434,9 @@ The main compute files are:
 - `./typescript/compute/ndarray.ts`: CPU and GPU ndarray layout, dtype, stride, offset, and view logic, the `compute.ndarray` namespace, transfers, and the WebAssembly and WebGPU transformation and reduction engines, over `./wgsl/compute/ndarray.wgsl`, its reductions fragment `./wgsl/compute/ndarray-reduce.wgsl`, and its affine fragment `./wgsl/compute/ndarray-affine.wgsl`.
 - `./typescript/compute/blit.ts`: RGBA8 storage-buffer-to-canvas blitting.
 
-`Compute.createPipeline()` compiles asynchronously, so other GPU work can continue meanwhile, and rejects with an error that carries the pipeline's label and the browser's validation message. `Compute.createPipelineSync()` and the `ComputePipeline` constructor, which the built-in kernels use, return immediately and report errors through WebGPU error scopes.
+`Compute.createPipeline()` compiles asynchronously, so other GPU work can continue meanwhile, and rejects with an error that carries the pipeline's label and the browser's validation message. `Compute.createPipelineSync()` and the `ComputePipeline` constructor return immediately and report errors through WebGPU error scopes. The built-in kernels and GPU ndarray operations get their pipelines from one cache owned by the shared GPU ndarray engine, which compiles a missing pipeline synchronously on demand.
+
+`Compute.warmup()` fills that cache asynchronously, so the first use of a kernel or GPU ndarray operation does not stall the GPU queue. It takes `true`, which covers every kernel in every dtype that it supports and the ndarray operations with default options for `f32`, `u32`, and `c64`, or a synchronous callback that makes sample calls on small arrays. Either way, the calls run against a separate recording context with its own scratch allocator, engine, kernels, and namespace, which requests pipelines but encodes, submits, and computes nothing. A recorded call requests every pipeline that the same operation, dtypes, and options could need for other sizes, layouts, or `out` aliasing, such as staging gathers, reduction plans, resize passes, and kernel size variants, so repeating it later compiles nothing. GPU arrays created through the recording context are destroyed when the callback returns, while arrays that the caller created elsewhere are neither written nor destroyed. Overlapping warmups share pending compiles, and a failed warmup keeps every pipeline that compiled, so repeating it retries only the failures. Applications that use autoscaling can warm the kernels that `ScaleService` calls, which are `scaleExtract`, `compact`, `min`, `max`, and `scaleHistogram`, while the RGBA8 blitter is not covered because its render pipeline depends on the canvas format.
 
 The compute subsystem reads WGSL from `./wgsl/compute/`, shared explicit WebGPU layouts and resources from `./typescript/wgsl/`, WebGPU buffer descriptors, ndarray descriptors, and caller-provided typed arrays. `ComputePipeline` remains responsible for arbitrary-WGSL pipeline creation, automatic or explicit layouts, bind-group creation, and dispatch integration, as the WebGPU interop subsystem does not execute or schedule compute work. It mutates GPU buffers, command encoders, readback staging buffers, scratch allocator buffers, and WebAssembly-backed CPU ndarray memory. `CPUndarray` owns its backing bytes plus shape and stride allocations; scalar indexing is checked locally in TypeScript, and `destroy()` releases the owned WebAssembly allocations idempotently and makes later memory access throw. `GPUndarray` destroys only buffers it owns and continues to borrow buffers supplied through `wrap()`, while every destroyed array, owned or borrowed, rejects later bindings and ndarray operations.
 
@@ -627,7 +631,8 @@ These invariants are visible in the current code:
 - Latticespace shaders read `cell_mask` only when the uniform's mask-presence flag is set, every path that changes mask presence marks that uniform dirty, and shaders therefore never read the renderer's placeholder mask.
 - Render-only previous-frame occlusion culling reuses hierarchy data only when viewport size, hierarchy layout, camera type, view-projection matrix, and occluder signature still match; otherwise it is skipped for that frame.
 - Render-only occlusion filtering never runs for picking or warmup.
-- Placeholder pipelines exist only while warmup plans, and never reach a pipeline cache or a GPU command.
+- Placeholder pipelines exist only while render warmup plans or compute warmup records, and never reach a pipeline cache or a GPU command.
+- A synchronous kernel or GPU ndarray call during warmup compiles on demand, and its pipeline is never replaced by a later asynchronous result.
 - Warmup never holds frame arena memory across an await.
 - Warmup keeps every pipeline that compiled and rejects with all of the failures.
 - Geometry and materials use reference counts, and meshes release references on destruction.
@@ -756,9 +761,9 @@ Architectural role:
 
 Important files:
 
-- `./typescript/compute/index.ts`: `Compute` facade, buffer creation, pipeline creation, dispatch helpers, readback rings, the `compute.ndarray` namespace, the GPU ndarray engine it shares with the kernels, and blitter creation.
+- `./typescript/compute/index.ts`: `Compute` facade, buffer creation, pipeline creation, dispatch helpers, readback rings, the `compute.ndarray` namespace, the GPU ndarray engine it shares with the kernels, asynchronous warmup of built-in pipelines, and blitter creation.
 - `./typescript/compute/buffer.ts`: storage and uniform buffer wrappers.
-- `./typescript/compute/pipeline.ts`: compute pipeline wrapper and bind group creation.
+- `./typescript/compute/pipeline.ts`: compute pipeline wrapper, bind group creation, the cache that compiles built-in pipelines on demand or asynchronously, and the recorder that requests pipelines for warmup.
 - `./typescript/wgsl/index.ts`: public WebGPU interop barrel export.
 - `./typescript/wgsl/interop.ts`: shared explicit bind group layout helpers, resource types, normalization, and validation.
 - `./typescript/compute/dispatch.ts`: compute pass encoding.
@@ -766,7 +771,7 @@ Important files:
 - `./typescript/compute/kernels.ts`: built-in compute kernels that stage, bind, and write back operands through the shared GPU ndarray engine, with whole-array reductions and `dot` partials as adapters over its reductions.
 - `./typescript/compute/readback.ts`: asynchronous readback ring whose reads all copy their source at call time into an idle slot, chosen by scanning from the cursor, or a transient staging buffer when every slot is busy.
 - `./typescript/compute/scratch.ts`: shared per-`Compute` scratch allocator for parameter regions and pooled temporaries.
-- `./typescript/compute/ndarray.ts`: CPU and GPU ndarray classes, dtype handling, shape and stride validation, deterministic WebAssembly-backed CPU allocation lifetime, borrowed views, the `NdarrayNamespace` behind `compute.ndarray`, transfers, and the WebAssembly and WebGPU transformation and reduction engines, the latter shared by `Compute` between `compute.ndarray` and `compute.kernels`.
+- `./typescript/compute/ndarray.ts`: CPU and GPU ndarray classes, dtype handling, shape and stride validation, deterministic WebAssembly-backed CPU allocation lifetime, borrowed views, the `NdarrayNamespace` behind `compute.ndarray`, transfers, and the WebAssembly and WebGPU transformation and reduction engines, the latter shared by `Compute` between `compute.ndarray` and `compute.kernels` together with the pipeline cache it owns.
 - `./typescript/compute/blit.ts`: RGBA8 compute output blitting.
 - `./typescript/scaling/service.ts`: cached statistics requests over GPU data.
 - `./typescript/scaling/transform.ts`: scale transform packing and CPU-side helpers.

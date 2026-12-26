@@ -6,7 +6,7 @@
 
 import { alignTo, assert } from "../utils";
 import { StorageBuffer, validateStorageBufferRange, wrapStorageBuffer, type StorageBufferDescriptor } from "./buffer";
-import { ComputePipeline } from "./pipeline";
+import { ComputePipelineCache, ComputePipelineRecorder, type ComputePipeline, type ComputePipelineSource } from "./pipeline";
 import { encodeDispatchBatchWithLimit, type ComputeDispatchCommand } from "./dispatch";
 import { workgroupsFolded } from "./workgroups";
 import { storageBufferLayout } from "../wgsl";
@@ -1654,47 +1654,74 @@ export class NdarrayGPUEngine {
     private readonly device: GPUDevice;
     private readonly queue: GPUQueue;
     private readonly scratch: ScratchAllocator;
-    private readonly pipelines: Map<string, ComputePipeline> = new Map();
+    readonly pipelines: ComputePipelineSource;
+    readonly recorder: ComputePipelineRecorder | null;
     private readonly reducePipelines: Map<number, ComputePipeline> = new Map();
     private readonly alignment: number;
     private readonly maxBindingBytes: number;
     private empty: StorageBuffer | null = null;
     private words: Uint32Array<ArrayBuffer> = new Uint32Array(P_HEADER_WORDS);
 
-    constructor(device: GPUDevice, queue: GPUQueue, scratch: ScratchAllocator) {
+    constructor(device: GPUDevice, queue: GPUQueue, scratch: ScratchAllocator, pipelines: ComputePipelineSource = new ComputePipelineCache(device)) {
         this.device = device;
         this.queue = queue;
         this.scratch = scratch;
+        this.pipelines = pipelines;
+        this.recorder = (pipelines instanceof ComputePipelineRecorder) ? pipelines : null;
         this.alignment = device.limits.minStorageBufferOffsetAlignment;
         this.maxBindingBytes = device.limits.maxStorageBufferBindingSize;
     }
 
     destroy(): void {
-        this.pipelines.clear();
+        if (this.pipelines instanceof ComputePipelineCache) this.pipelines.destroy();
         this.reducePipelines.clear();
         this.empty = null;
     }
 
     private pipeline(entryPoint: "gather" | "resize" | "affine" | "zscore" | ReduceEntry, constants: Record<string, number>): ComputePipeline {
         const key = `${entryPoint}:${Object.keys(constants).sort().map((name) => `${name}=${constants[name]}`).join(",")}`;
-        let pipeline = this.pipelines.get(key);
-        if (!pipeline) {
+        return this.pipelines.get(key, () => {
             const entries = [
                 storageBufferLayout({ binding: 0, readOnly: true }),
                 storageBufferLayout({ binding: 1, readOnly: false }),
                 storageBufferLayout({ binding: 2, readOnly: true })
             ];
             if (entryPoint === "affine") entries.push(storageBufferLayout({ binding: 3, readOnly: true }), storageBufferLayout({ binding: 4, readOnly: true }));
-            pipeline = new ComputePipeline(this.device, {
+            return {
                 label: `compute.ndarray:${key}`,
                 code: (entryPoint === "affine" || entryPoint === "zscore") ? NDARRAY_AFFINE_WGSL : (entryPoint === "gather" || entryPoint === "resize") ? ndarrayWGSL : NDARRAY_REDUCE_WGSL,
                 entryPoint,
                 constants,
                 bindGroups: [{ label: "compute.ndarray:bg0", entries }]
-            });
-            this.pipelines.set(key, pipeline);
-        }
-        return pipeline;
+            };
+        });
+    }
+
+    recordInput(a: GPUndarray, op: string): void {
+        if (!this.recorder) return;
+        assert(a.numel > 0, () => `${qualifiedName(op)}: Compute.warmup sample arrays must not be empty`);
+        this.recordCopy(a.dtype);
+    }
+
+    recordCopy(dtype: DType): void {
+        this.pipeline("gather", castConstants(dtype, dtype, ARITHMETIC_MODE));
+    }
+
+    private recordFill(dtype: DType): void {
+        this.pipeline("gather", { SRC_DTYPE: DTYPE_CODE[dtype], DST_DTYPE: DTYPE_CODE[dtype], OPERATION: 1, PAD_MODE: 0 });
+    }
+
+    recordSum(dtype: DType): void {
+        const a = this.temp(dtype, [1], "sum");
+        this.reduce([], undefined, wholeArrayReduce("sum", a, dtype, false, false), a, [this.temp(dtype, [], "sum")], "sum");
+    }
+
+    recordResize(src: DType, mid: DType, dst: DType, axes: number, weighted: boolean): void {
+        const request = (from: DType, to: DType, levels: number): void => { for (let l = 1; l <= Math.min(MAX_RESIZE_LEVELS, levels); l++) this.pipeline("resize", resizeConstants(from, to, weighted, l)); };
+        request(src, dst, axes);
+        request(src, mid, axes - 1);
+        request(mid, dst, axes - 1);
+        request(mid, mid, axes - 2);
     }
 
     assertArray(a: GPUndarray, op: string, label: string = "array"): void {
@@ -1743,7 +1770,8 @@ export class NdarrayGPUEngine {
         const info = dtypeInfo(dtype);
         const bytes = alignTo(numelFromShape(shape) * info.bytesPerElement, 4);
         assert(bytes <= this.device.limits.maxBufferSize, () => `${qualifiedName(op)}: a ${bytes}-byte output exceeds device.limits.maxBufferSize (${this.device.limits.maxBufferSize}); request larger maxStorageBufferBindingSize and maxBufferSize limits through the renderer's device descriptor`);
-        return GPUndarray.empty({ device: this.device, queue: this.queue }, dtype, { shape }, { label: options.label ?? qualifiedName(op), copySrc: options.copySrc ?? true, copyDst: options.copyDst ?? true, usage: options.usage });
+        const array = GPUndarray.empty({ device: this.device, queue: this.queue }, dtype, { shape }, { label: options.label ?? qualifiedName(op), copySrc: options.copySrc ?? true, copyDst: options.copyDst ?? true, usage: options.usage });
+        return this.recorder ? this.recorder.own(array) : array;
     }
 
     tempStorage(byteLength: number, op: string): StorageBuffer {
@@ -1868,7 +1896,9 @@ export class NdarrayGPUEngine {
             words[P_P1_STRIDE + i] = c.strides[3]![i]! >>> 0;
         }
         const params = this.scratch.params(words, encoder);
-        const pipeline = this.pipeline("affine", { SRC_DTYPE: DTYPE_CODE[src.dtype], DST_DTYPE: DTYPE_CODE[dst.dtype], AFFINE_FORM: spec.form, AFFINE_P0: sources[0]!, AFFINE_P1: sources[1]!, PARAM_DTYPE: DTYPE_CODE[paramDType], OVERFLOW: 1, ROUNDING: 1 });
+        const constants = { SRC_DTYPE: DTYPE_CODE[src.dtype], DST_DTYPE: DTYPE_CODE[dst.dtype], AFFINE_FORM: spec.form, AFFINE_P0: sources[0]!, AFFINE_P1: sources[1]!, PARAM_DTYPE: DTYPE_CODE[paramDType], OVERFLOW: 1, ROUNDING: 1 };
+        if (this.recorder && a0 && a1) for (const p1 of [1, 2]) this.pipeline("affine", { ...constants, AFFINE_P1: p1 });
+        const pipeline = this.pipeline("affine", constants);
         const bindGroup = pipeline.createBindGroup(0, { 0: srcBinding.resource, 1: dstBinding.resource, 2: params, 3: resources[0] ?? params, 4: resources[1] ?? params }, `${qualifiedName(op)}:bg`);
         commands.push({ pipeline, bindGroups: [bindGroup], workgroups: workgroupsFolded(count, 256, this.device.limits.maxComputeWorkgroupsPerDimension), label: qualifiedName(op) });
     }
@@ -1945,12 +1975,17 @@ export class NdarrayGPUEngine {
         return Math.min(this.device.limits.maxBufferSize, this.maxBindingBytes);
     }
 
-    reduce(commands: ComputeDispatchCommand[], encoder: GPUCommandEncoder | undefined, spec: ReduceSpec, src: GPUndarray, outs: ReadonlyArray<GPUndarray>, op: string): void {
+    reduce(commands: ComputeDispatchCommand[], encoder: GPUCommandEncoder | undefined, spec: ReduceSpec, src: GPUndarray, outs: ReadonlyArray<GPUndarray>, op: string, forced?: Pick<ReducePlan, "shared" | "chunks">): void {
         const first = outs[0]!, K = first.numel;
         if (K === 0) return;
+        if (this.recorder && !forced) {
+            if (!REDUCE_ORDERED.has(spec.op)) for (const out of outs) this.recordFill(out.dtype);
+            for (const shared of [false, true]) for (const chunks of [1, 2]) this.reduce(commands, encoder, spec, src, outs, op, { shared, chunks });
+            return;
+        }
         if (spec.empty) { for (const out of outs) this.fill(commands, encoder, out, src, reduceIdentityBits((out === first) ? spec.op : "mean", out.dtype), op); return; }
         const axes = coalesceReduce(src, spec.axes, GPU_MAX_RANK, "GPU", op);
-        const plan = planReduce(axes, K), C = plan.chunks, kept = axes.keptShape.length, reduced = axes.reducedShape.length;
+        const planned = planReduce(axes, K), plan = forced ? { ...planned, ...forced } : planned, C = plan.chunks, kept = axes.keptShape.length, reduced = axes.reducedShape.length;
         const words = reduceStateWords(spec.op, spec.src, spec.omit), stateBytes = 4 * words;
         const variance = spec.op === "var" || spec.op === "std" || spec.op === "varMean" || spec.op === "stdMean", both = spec.op === "minMax";
         const narrow = outs.some((out) => out.bytesPerElement < 4);
@@ -2039,6 +2074,7 @@ export class NdarrayGPUEngine {
     }
 
     submit(commands: ComputeDispatchCommand[], encoder: GPUCommandEncoder | undefined, label: string | undefined, op: string): void {
+        if (this.recorder) { assert(!encoder, () => `${qualifiedName(op)}: encoder is not supported inside a Compute.warmup callback`); return; }
         const target = encoder ?? this.device.createCommandEncoder({ label: label ?? qualifiedName(op) });
         if (commands.length > 0) encodeDispatchBatchWithLimit(target, commands, label ?? qualifiedName(op), this.device.limits.maxComputeWorkgroupsPerDimension);
         if (!encoder) this.queue.submit([target.finish()]);
@@ -2049,6 +2085,8 @@ const castConstants = (src: DType, dst: DType, mode: IntMode): Record<string, nu
     const integerDestination = INTEGER_RANGE[dst] !== null && src !== dst;
     return { SRC_DTYPE: DTYPE_CODE[src], DST_DTYPE: DTYPE_CODE[dst], OPERATION: 0, OVERFLOW: integerDestination && !mode.saturate ? 0 : 1, ROUNDING: integerDestination && mode.nearest ? 1 : 0 };
 };
+
+const resizeConstants = (src: DType, dst: DType, weighted: boolean, levels: number): Record<string, number> => ({ SRC_DTYPE: DTYPE_CODE[src], DST_DTYPE: DTYPE_CODE[dst], OPERATION: 3, RESIZE_METHOD: weighted ? 1 : 0, RESIZE_LEVELS: levels, OVERFLOW: 1, ROUNDING: 1 });
 
 const assertCast = (src: DType, dst: DType, residency: NdarrayResidency, op: string): void => {
     assert(!isComplexDType(src) || isComplexDType(dst), `${opName(op)}: casting ${src} to ${dst} would discard imaginary parts; take compute.ndarray.real() or compute.ndarray.imag() first, then cast()`);
@@ -2230,6 +2268,11 @@ export class NdarrayNamespace {
     private assertGPUArray(a: GPUndarray, op: string, label: string = "array"): void {
         a[ndarrayAssertAlive]();
         assert(a.buffer.device === this.device, `${opName(op)}: ${label} belongs to a different GPUDevice`);
+        this.gpu.recordInput(a, op);
+    }
+
+    private created(array: GPUndarray): GPUndarray {
+        return this.gpu.recorder ? this.gpu.recorder.own(array) : array;
     }
 
     private gpuOutput(dtype: DType, shape: ReadonlyArray<number>, options: NdarrayOperationOptions, op: string): { out: GPUndarray; owned: boolean } {
@@ -2578,15 +2621,15 @@ export class NdarrayNamespace {
         const slots = [0, 0];
         for (let p = 0; p < passes.length - 1; p++) slots[p % 2] = Math.max(slots[p % 2]!, numelFromShape(shapes[p]!) * midBytes);
         const valueBits = !weighted ? constant : complex ? elementBits("c64", value) : elementBits("f32", value[0]);
+        if (this.gpu.recorder) this.gpu.recordResize(a.dtype, midDType, dtype, count, weighted);
         return this.gpuRun(a as GPUndarray, dtype, shape, options, op, (commands, out, src) => {
             const temps = slots.map((bytes) => (bytes > 0) ? this.gpu.tempStorage(bytes, op) : null);
             let input = src;
             for (let p = 0; p < passes.length; p++) {
                 const pass = passes[p]!, last = p === passes.length - 1;
                 const dst = last ? out : GPUndarray.wrap(temps[p % 2]!, midDType, { shape: shapes[p]! });
-                const constants = { SRC_DTYPE: DTYPE_CODE[input.dtype], DST_DTYPE: DTYPE_CODE[dst.dtype], OPERATION: 3, RESIZE_METHOD: weighted ? 1 : 0, RESIZE_LEVELS: pass.length, OVERFLOW: 1, ROUNDING: 1 };
                 const keep = dst.shape.map((_, i) => pass.some((level) => level.axis === i));
-                this.gpu.gather(commands, options.encoder, { dst, src: input, entryPoint: "resize", constants, srcStrides: input.stridesBytes, keep, valueBits, resizeLevels: { axes: pass.map((level) => level.axis), tables: pass.map((level) => level.table.words!) } }, op);
+                this.gpu.gather(commands, options.encoder, { dst, src: input, entryPoint: "resize", constants: resizeConstants(input.dtype, dst.dtype, weighted, pass.length), srcStrides: input.stridesBytes, keep, valueBits, resizeLevels: { axes: pass.map((level) => level.axis), tables: pass.map((level) => level.table.words!) } }, op);
                 input = dst;
             }
         }) as T;
@@ -2703,7 +2746,7 @@ export class NdarrayNamespace {
     empty(dtype: DType, layout: NdLayoutDescriptor, options: NdarrayCreateOptions = {}): CPUndarray | GPUndarray {
         this.assertAlive("empty");
         if (this.resolveResidency(options, "empty") === "cpu") return CPUndarray.empty(dtype, layout);
-        return GPUndarray.empty({ device: this.device, queue: this.queue }, dtype, layout, this.gpuDescriptor(options));
+        return this.created(GPUndarray.empty({ device: this.device, queue: this.queue }, dtype, layout, this.gpuDescriptor(options)));
     }
 
     zeros(dtype: DType, layout: NdLayoutDescriptor, options: NdarrayCreateOptions & { residency: "gpu" }): GPUndarray;
@@ -2712,7 +2755,7 @@ export class NdarrayNamespace {
     zeros(dtype: DType, layout: NdLayoutDescriptor, options: NdarrayCreateOptions = {}): CPUndarray | GPUndarray {
         this.assertAlive("zeros");
         if (this.resolveResidency(options, "zeros") === "cpu") return CPUndarray.zeros(dtype, layout);
-        return GPUndarray.empty({ device: this.device, queue: this.queue }, dtype, layout, this.gpuDescriptor(options));
+        return this.created(GPUndarray.empty({ device: this.device, queue: this.queue }, dtype, layout, this.gpuDescriptor(options)));
     }
 
     fromArray(dtype: DType, shape: ReadonlyArray<number>, src: ArrayLike<number>, options: NdarrayCreateOptions & { residency: "gpu" }): GPUndarray;
@@ -2729,7 +2772,7 @@ export class NdarrayNamespace {
         const data = new info.ctor(new ArrayBuffer(byteLength));
         for (let i = 0; i < count; i++) data[i] = src[i] as number;
         const sb = new StorageBuffer(this.device, this.queue, { ...this.gpuDescriptor(options), data: data as unknown as BufferSource });
-        return new GPUndarray(dtype, dims, stridesBytes, 0, byteLength, sb, 0, true);
+        return this.created(new GPUndarray(dtype, dims, stridesBytes, 0, byteLength, sb, 0, true));
     }
 
     wrap(buffer: StorageBuffer, dtype: DType, layout: NdLayoutDescriptor, baseOffsetBytes: number = 0): GPUndarray {
@@ -2744,10 +2787,15 @@ export class NdarrayNamespace {
         assert(src instanceof CPUndarray, `${opName("toGPU")}: source must be a CPUndarray`);
         const bytes = src.backingBytes();
         const sb = new StorageBuffer(this.device, this.queue, { ...this.gpuDescriptor(options), byteLength: src.byteLength, data: bytes });
-        return new GPUndarray(src.dtype, src.shape.slice(), src.stridesBytes.slice(), src.offsetBytes, src.byteLength, sb, 0, true);
+        return this.created(new GPUndarray(src.dtype, src.shape.slice(), src.stridesBytes.slice(), src.offsetBytes, src.byteLength, sb, 0, true));
     }
 
-    async toCPU(src: GPUndarray): Promise<CPUndarray> {
+    toCPU(src: GPUndarray): Promise<CPUndarray> {
+        assert(!this.gpu.recorder, `${opName("toCPU")}: reading results is not supported inside a Compute.warmup callback, because recorded calls compute nothing`);
+        return this.download(src);
+    }
+
+    private async download(src: GPUndarray): Promise<CPUndarray> {
         this.assertAlive("toCPU");
         assert(src instanceof GPUndarray, `${opName("toCPU")}: source must be a GPUndarray`);
         src[ndarrayAssertAlive]();

@@ -18,6 +18,9 @@ const makeRandomF32Array = (n, min = -10, max = 10) => { const a = new Float32Ar
 
 const { device } = await setupTest({ initWebAssembly: WasmGPU.initWebAssembly, webgpu: true });
 
+const used = new Set(), createPipeline = device.createComputePipeline;
+device.createComputePipeline = (descriptor) => { used.add(descriptor.label); return createPipeline.call(device, descriptor); };
+
 const { Compute, ComputeKernels, GPUndarray } = WasmGPU;
 assert.ok(Compute, "Missing export: Compute");
 const compute = new Compute(device, device.queue);
@@ -654,7 +657,20 @@ const luResidual = (a, x, b, batch, n, complex) => {
     assert.deepStrictEqual(Array.from(await read(sclOut)), [calls - 1, 2 * (calls - 1), 3 * (calls - 1), 4 * (calls - 1)], "last encoder scalar wins");
 }
 
-// 18) Cleanup releases the shared compute context before its browser GPU device.
+// 18) Compute.warmup(true) requests every kernel pipeline that the calls above compiled.
+{
+    const createAsync = device.createComputePipelineAsync, requested = new Set(), warmed = new Compute(device, device.queue);
+    device.createComputePipelineAsync = async (descriptor) => { requested.add(descriptor.label); return {}; };
+    await warmed.warmup(true);
+    device.createComputePipelineAsync = createAsync;
+    device.createComputePipeline = createPipeline;
+    warmed.destroy();
+    const kernelLabels = [...used].filter((label) => label?.startsWith("kernels:"));
+    assert.ok(kernelLabels.length > 50, "This suite must exercise the kernel pipelines");
+    assert.deepStrictEqual(kernelLabels.filter((label) => !requested.has(label)), []);
+}
+
+// 19) Cleanup releases the shared compute context before its browser GPU device.
 {
     compute.destroy();
     await destroyTestDevice(device);

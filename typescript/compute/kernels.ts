@@ -6,7 +6,7 @@
 
 import { alignTo, assert, isGPUBuffer } from "../utils";
 import { StorageBuffer, validateStorageBufferRange } from "./buffer";
-import { ComputePipeline } from "./pipeline";
+import type { ComputePipeline, ComputePipelineDescriptor } from "./pipeline";
 import { encodeDispatchBatchWithLimit } from "./dispatch";
 import type { ComputeDispatchCommand } from "./dispatch";
 import { ceilDiv, makeWorkgroupCounts, workgroupsFolded } from "./workgroups";
@@ -15,7 +15,7 @@ import { ScratchAllocator } from "./scratch";
 import { CPUndarray, GPU_MAX_RANK, GPUndarray, NdarrayGPUEngine, broadcastStrides, coalesceDims, mayAddressTwice, sameShape, wholeArrayReduce } from "./ndarray";
 import type { ComplexScalar, DType, NdarrayGPUOptions, ReduceSpec } from "./ndarray";
 import { storageBufferLayout, uniformBufferLayout } from "../wgsl";
-import type { BufferResource } from "../wgsl";
+import type { BindGroupLayoutDescriptor, BufferResource } from "../wgsl";
 import scanBlockExclusiveU32WGSL from "../../wgsl/compute/scan-block-exclusive-u32.wgsl";
 import scanAddBlockOffsetsU32WGSL from "../../wgsl/compute/scan-add-block-offsets-u32.wgsl";
 import histogramClearAtomicU32WGSL from "../../wgsl/compute/histogram-clear-atomic-u32.wgsl";
@@ -153,7 +153,11 @@ type ElementwiseOp = "add" | "sub" | "mul";
 
 type StridedOp = ElementwiseOp | "axpy";
 
+type KernelName = StridedOp | ReduceOp | ArgReduceOp | "scl" | "dot" | "matmul" | "scanExclusive" | "histogram" | "compact" | "sort" | "sortPairs" | "luFactor" | "luSolve" | "scaleExtract" | "scaleHistogram" | "scaleRemap";
+
 type KernelKind = "f32" | "u32" | "c64";
+
+type KernelPipelineDescriptor = Pick<ComputePipelineDescriptor, "code" | "entryPoint" | "constants"> & Pick<BindGroupLayoutDescriptor, "entries">;
 
 type KernelBinding = { buffer: BufferResource; offset: number; size?: number };
 
@@ -251,7 +255,6 @@ export class ComputeKernels {
     private readonly ownsScratch: boolean;
     private readonly engine: NdarrayGPUEngine;
     private readonly ownsEngine: boolean;
-    private readonly pipelines: Map<string, ComputePipeline>;
     private readonly scaleExtractParamsData: Uint32Array<ArrayBuffer>;
     private readonly scaleHistogramParamsData: ArrayBuffer;
     private readonly scaleHistogramParamsView: DataView;
@@ -274,7 +277,6 @@ export class ComputeKernels {
         this.ownsScratch = !scratch;
         this.engine = engine ?? new NdarrayGPUEngine(device, queue, this.scratch);
         this.ownsEngine = !engine;
-        this.pipelines = new Map();
         this.scaleExtractParamsData = new Uint32Array(8);
         this.scaleHistogramParamsData = new ArrayBuffer(16);
         this.scaleHistogramParamsView = new DataView(this.scaleHistogramParamsData);
@@ -293,13 +295,13 @@ export class ComputeKernels {
     destroy(): void {
         if (this.ownsEngine) this.engine.destroy();
         if (this.ownsScratch) this.scratch.destroy();
-        this.pipelines.clear();
     }
 
-    private getPipeline(key: string, create: () => ComputePipeline): ComputePipeline {
-        let p = this.pipelines.get(key);
-        if (!p) { p = create(); this.pipelines.set(key, p); }
-        return p;
+    private getPipeline(key: string, describe: () => KernelPipelineDescriptor): ComputePipeline {
+        return this.engine.pipelines.get(key, () => {
+            const { entries, ...rest } = describe();
+            return { label: key, ...rest, bindGroups: [{ label: `${key}:bg0`, entries }] };
+        });
     }
 
     private bindSized(res: KernelResource, sizeBytes: number): { buffer: BufferResource; offset: number; size: number } {
@@ -321,6 +323,7 @@ export class ComputeKernels {
         assert(!(a instanceof CPUndarray), () => `${op}: ${label} must be a GPUndarray; use compute.ndarray.toGPU() first`);
         assert(a instanceof GPUndarray, () => `${op}: ${label} must be a GPUndarray`);
         this.engine.assertArray(a, op, label);
+        this.engine.recordInput(a, op);
         this.assertBindingBytes(alignTo(a.numel * a.bytesPerElement, 4), op);
         const dtype = a.dtype as DType;
         assert((dtypes as ReadonlyArray<DType>).includes(dtype), () => `${op}: ${label} has dtype ${dtype}, but ${op} supports ${dtypeList(dtypes)}; convert it with compute.ndarray.cast() first`);
@@ -342,6 +345,7 @@ export class ComputeKernels {
     }
 
     private output(out: GPUndarray | undefined, dtype: DType, shape: ReadonlyArray<number>, opts: KernelDispatchOptions & NdarrayGPUOptions, op: string, owned: GPUndarray[], label: string = "out", suffix: string = ""): GPUndarray {
+        if (this.engine.recorder) this.engine.recordCopy(dtype);
         if (out === undefined) {
             const array = this.engine.output(dtype, shape, { label: `${opts.label ?? op}${suffix}`, copySrc: opts.copySrc, copyDst: opts.copyDst, usage: opts.usage }, op);
             owned.push(array);
@@ -389,10 +393,11 @@ export class ComputeKernels {
         this.engine.copy(temp, out, batch.commands, encoder, op);
     }
 
-    private run<T>(opts: KernelDispatchOptions, owned: GPUndarray[], encode: (batch: KernelBatch) => T): T {
+    private run<T>(name: KernelName, kind: KernelKind, opts: KernelDispatchOptions, owned: GPUndarray[], encode: (batch: KernelBatch) => T): T {
         const batch: KernelBatch = { commands: [], transfers: [] };
         try {
             const result = encode(batch);
+            if (this.engine.recorder) { assert(!opts.encoder, () => `${kernelOp(name)}: encoder is not supported inside a Compute.warmup callback`); this.recordPipelines(name, kind); return result; }
             const { commands, transfers } = batch;
             if (commands.length > 0 || transfers.length > 0) {
                 const encoder = opts.encoder ?? this.device.createCommandEncoder();
@@ -412,45 +417,61 @@ export class ComputeKernels {
         } finally { this.scratch.reset(opts.encoder); }
     }
 
+    private recordPipelines(name: KernelName, kind: KernelKind): void {
+        switch (name) {
+            case "add": case "sub": case "mul": this.getElementwisePipeline(name, kind); this.getStridedPipeline(name, kind); return;
+            case "axpy": this.getAxpyPipeline(kind); this.getStridedPipeline(name, kind); return;
+            case "scl": this.getSclPipeline(kind); return;
+            case "dot": this.getDotPipeline(kind); this.engine.recordSum(kind); return;
+            case "matmul": this.getMatmulPipeline(kind); return;
+            case "scanExclusive": this.recordScan(); return;
+            case "histogram": this.getHistogramClearPipeline(); this.getHistogramPipeline(false); this.getHistogramPipeline(true); return;
+            case "scaleHistogram": this.getHistogramClearPipeline(); this.getScaleHistogramF32Pipeline(false); this.getScaleHistogramF32Pipeline(true); return;
+            case "compact": this.recordScan(); this.getCompactPipeline(kind as "f32" | "u32"); return;
+            case "sort": case "sortPairs":
+                this.recordScan();
+                this.getCopyU32Pipeline();
+                this.getRadixFlagsPipeline();
+                for (let pass = 0; pass < RADIX_PASSES; pass++) { if (name === "sort") this.getRadixScatterPipeline(pass * RADIX_BITS); else this.getRadixScatterPairsPipeline(pass * RADIX_BITS); }
+                return;
+            case "luFactor":
+                if (kind === "c64") { this.getLuFactorC64SmallPipeline(); this.getLuFactorC64LeadPipeline(); this.getLuFactorC64UpperPipeline(); this.getLuFactorC64TrailingPipeline(); }
+                else { this.getLuFactorRealPipeline(); this.getLuFactorRealLeadPipeline(); this.getLuFactorRealUpperPipeline(); this.getLuFactorRealTrailingPipeline(); }
+                return;
+            case "luSolve":
+                if (kind === "c64") { this.getLuSolveC64Pipeline(); this.getLuSolveC64LargePipeline(); }
+                else { this.getLuSolveRealPipeline(); this.getLuSolveRealSharedPipeline(); }
+                return;
+            case "scaleExtract": this.getScaleExtractF32Pipeline(); return;
+            case "scaleRemap": this.getScaleRemapF32Pipeline(); return;
+            case "sum": case "min": case "max": case "argmin": case "argmax": return;
+        }
+    }
+
+    private recordScan(): void {
+        this.getScanBlockExclusiveU32Pipeline();
+        this.getScanAddBlockOffsetsU32Pipeline();
+    }
+
     private getScanBlockExclusiveU32Pipeline(): ComputePipeline {
-        const key = "kernels:scan:blockExclusiveU32";
-        return this.getPipeline(key, () => {
-            return new ComputePipeline(this.device, {
-                label: key,
-                code: scanBlockExclusiveU32WGSL,
-                entryPoint: "main",
-                bindGroups: [
-                    {
-                        label: `${key}:bg0`,
-                        entries: [
-                            storageBufferLayout({ binding: 0, readOnly: true }),
-                            storageBufferLayout({ binding: 1, readOnly: false }),
-                            storageBufferLayout({ binding: 2, readOnly: false })
-                        ]
-                    }
-                ]
-            });
-        });
+        return this.getPipeline("kernels:scan:blockExclusiveU32", () => ({
+            code: scanBlockExclusiveU32WGSL,
+            entries: [
+                storageBufferLayout({ binding: 0, readOnly: true }),
+                storageBufferLayout({ binding: 1, readOnly: false }),
+                storageBufferLayout({ binding: 2, readOnly: false })
+            ]
+        }));
     }
 
     private getScanAddBlockOffsetsU32Pipeline(): ComputePipeline {
-        const key = "kernels:scan:addBlockOffsetsU32";
-        return this.getPipeline(key, () => {
-            return new ComputePipeline(this.device, {
-                label: key,
-                code: scanAddBlockOffsetsU32WGSL,
-                entryPoint: "main",
-                bindGroups: [
-                    {
-                        label: `${key}:bg0`,
-                        entries: [
-                            storageBufferLayout({ binding: 0, readOnly: false }),
-                            storageBufferLayout({ binding: 1, readOnly: true })
-                        ]
-                    }
-                ]
-            });
-        });
+        return this.getPipeline("kernels:scan:addBlockOffsetsU32", () => ({
+            code: scanAddBlockOffsetsU32WGSL,
+            entries: [
+                storageBufferLayout({ binding: 0, readOnly: false }),
+                storageBufferLayout({ binding: 1, readOnly: true })
+            ]
+        }));
     }
 
     private encodeScanExclusiveU32Into(commands: ComputeDispatchCommand[], input: KernelResource, count: number, out: KernelResource, labelPrefix: string): void {
@@ -491,607 +512,327 @@ export class ComputeKernels {
     }
 
     private getHistogramClearPipeline(): ComputePipeline {
-        const key = "kernels:histogram:clearAtomicU32";
-        return this.getPipeline(key, () => {
-            return new ComputePipeline(this.device, {
-                label: key,
-                code: histogramClearAtomicU32WGSL,
-                entryPoint: "main",
-                bindGroups: [
-                    {
-                        label: `${key}:bg0`,
-                        entries: [
-                            storageBufferLayout({ binding: 0, readOnly: false })
-                        ]
-                    }
-                ]
-            });
-        });
+        return this.getPipeline("kernels:histogram:clearAtomicU32", () => ({
+            code: histogramClearAtomicU32WGSL,
+            entries: [storageBufferLayout({ binding: 0, readOnly: false })]
+        }));
     }
 
     private getHistogramPipeline(local256: boolean = false): ComputePipeline {
-        const key = local256 ? "kernels:histogram:u32:local256" : "kernels:histogram:u32";
-        return this.getPipeline(key, () => {
-            return new ComputePipeline(this.device, {
-                label: key,
-                code: histogramU32WGSL,
-                entryPoint: local256 ? "main_local_256" : "main",
-                bindGroups: [
-                    {
-                        label: `${key}:bg0`,
-                        entries: [
-                            storageBufferLayout({ binding: 0, readOnly: true }),
-                            storageBufferLayout({ binding: 1, readOnly: false })
-                        ]
-                    }
-                ]
-            });
-        });
+        return this.getPipeline(local256 ? "kernels:histogram:u32:local256" : "kernels:histogram:u32", () => ({
+            code: histogramU32WGSL,
+            entryPoint: local256 ? "main_local_256" : "main",
+            entries: [
+                storageBufferLayout({ binding: 0, readOnly: true }),
+                storageBufferLayout({ binding: 1, readOnly: false })
+            ]
+        }));
     }
 
     private getCompactPipeline(type: "u32" | "f32"): ComputePipeline {
-        const key = `kernels:compact:${type}`;
-        return this.getPipeline(key, () => {
-            return new ComputePipeline(this.device, {
-                label: key,
-                code: (type === "u32") ? compactU32WGSL : compactF32WGSL,
-                entryPoint: "main",
-                bindGroups: [
-                    {
-                        label: `${key}:bg0`,
-                        entries: [
-                            storageBufferLayout({ binding: 0, readOnly: true }),
-                            storageBufferLayout({ binding: 1, readOnly: true }),
-                            storageBufferLayout({ binding: 2, readOnly: true }),
-                            storageBufferLayout({ binding: 3, readOnly: false }),
-                            storageBufferLayout({ binding: 4, readOnly: false })
-                        ]
-                    }
-                ]
-            });
-        });
+        return this.getPipeline(`kernels:compact:${type}`, () => ({
+            code: (type === "u32") ? compactU32WGSL : compactF32WGSL,
+            entries: [
+                storageBufferLayout({ binding: 0, readOnly: true }),
+                storageBufferLayout({ binding: 1, readOnly: true }),
+                storageBufferLayout({ binding: 2, readOnly: true }),
+                storageBufferLayout({ binding: 3, readOnly: false }),
+                storageBufferLayout({ binding: 4, readOnly: false })
+            ]
+        }));
     }
 
     private getRadixFlagsPipeline(): ComputePipeline {
-        const key = "kernels:radix:flags";
-        return this.getPipeline(key, () => {
-            return new ComputePipeline(this.device, {
-                label: key,
-                code: sortRadixFlagsU32WGSL,
-                entryPoint: "main",
-                bindGroups: [
-                    {
-                        label: `${key}:bg0`,
-                        entries: [
-                            storageBufferLayout({ binding: 0, readOnly: true }),
-                            storageBufferLayout({ binding: 1, readOnly: false }),
-                            storageBufferLayout({ binding: 2, readOnly: false }),
-                            uniformBufferLayout({ binding: 3, minBindingSize: 4 })
-                        ]
-                    }
-                ]
-            });
-        });
+        return this.getPipeline("kernels:radix:flags", () => ({
+            code: sortRadixFlagsU32WGSL,
+            entries: [
+                storageBufferLayout({ binding: 0, readOnly: true }),
+                storageBufferLayout({ binding: 1, readOnly: false }),
+                storageBufferLayout({ binding: 2, readOnly: false }),
+                uniformBufferLayout({ binding: 3, minBindingSize: 4 })
+            ]
+        }));
     }
 
     private getRadixScatterPipeline(shift: number): ComputePipeline {
         const s = shift | 0;
-        const key = `kernels:radix:scatter:shift${s}`;
-        return this.getPipeline(key, () => {
-            return new ComputePipeline(this.device, {
-                label: key,
-                code: sortRadixScatterU32WGSL,
-                entryPoint: "main",
-                constants: { SHIFT: s },
-                bindGroups: [
-                    {
-                        label: `${key}:bg0`,
-                        entries: [
-                            storageBufferLayout({ binding: 0, readOnly: true }),
-                            storageBufferLayout({ binding: 1, readOnly: true }),
-                            storageBufferLayout({ binding: 2, readOnly: false }),
-                            storageBufferLayout({ binding: 3, readOnly: true })
-                        ]
-                    }
-                ]
-            });
-        });
+        return this.getPipeline(`kernels:radix:scatter:shift${s}`, () => ({
+            code: sortRadixScatterU32WGSL,
+            constants: { SHIFT: s },
+            entries: [
+                storageBufferLayout({ binding: 0, readOnly: true }),
+                storageBufferLayout({ binding: 1, readOnly: true }),
+                storageBufferLayout({ binding: 2, readOnly: false }),
+                storageBufferLayout({ binding: 3, readOnly: true })
+            ]
+        }));
     }
 
     private getRadixScatterPairsPipeline(shift: number): ComputePipeline {
         const s = shift | 0;
-        const key = `kernels:radix:scatterPairs:shift${s}`;
-        return this.getPipeline(key, () => {
-            return new ComputePipeline(this.device, {
-                label: key,
-                code: sortRadixScatterPairsU32WGSL,
-                entryPoint: "main",
-                constants: { SHIFT: s },
-                bindGroups: [
-                    {
-                        label: `${key}:bg0`,
-                        entries: [
-                            storageBufferLayout({ binding: 0, readOnly: true }),
-                            storageBufferLayout({ binding: 1, readOnly: true }),
-                            storageBufferLayout({ binding: 2, readOnly: true }),
-                            storageBufferLayout({ binding: 3, readOnly: false }),
-                            storageBufferLayout({ binding: 4, readOnly: false }),
-                            storageBufferLayout({ binding: 5, readOnly: true })
-                        ]
-                    }
-                ]
-            });
-        });
+        return this.getPipeline(`kernels:radix:scatterPairs:shift${s}`, () => ({
+            code: sortRadixScatterPairsU32WGSL,
+            constants: { SHIFT: s },
+            entries: [
+                storageBufferLayout({ binding: 0, readOnly: true }),
+                storageBufferLayout({ binding: 1, readOnly: true }),
+                storageBufferLayout({ binding: 2, readOnly: true }),
+                storageBufferLayout({ binding: 3, readOnly: false }),
+                storageBufferLayout({ binding: 4, readOnly: false }),
+                storageBufferLayout({ binding: 5, readOnly: true })
+            ]
+        }));
     }
 
     private getCopyU32Pipeline(): ComputePipeline {
-        const key = "kernels:copy:u32";
-        return this.getPipeline(key, () => {
-            return new ComputePipeline(this.device, {
-                label: key,
-                code: copyU32WGSL,
-                entryPoint: "main",
-                bindGroups: [
-                    {
-                        label: `${key}:bg0`,
-                        entries: [
-                            storageBufferLayout({ binding: 0, readOnly: true }),
-                            storageBufferLayout({ binding: 1, readOnly: false })
-                        ]
-                    }
-                ]
-            });
-        });
+        return this.getPipeline("kernels:copy:u32", () => ({
+            code: copyU32WGSL,
+            entries: [
+                storageBufferLayout({ binding: 0, readOnly: true }),
+                storageBufferLayout({ binding: 1, readOnly: false })
+            ]
+        }));
     }
 
     private getScaleExtractF32Pipeline(): ComputePipeline {
-        const key = "kernels:scale:extractF32";
-        return this.getPipeline(key, () => {
-            return new ComputePipeline(this.device, {
-                label: key,
-                code: scaleExtractF32WGSL,
-                entryPoint: "main",
-                bindGroups: [
-                    {
-                        label: `${key}:bg0`,
-                        entries: [
-                            storageBufferLayout({ binding: 0, readOnly: true }),
-                            storageBufferLayout({ binding: 1, readOnly: false }),
-                            storageBufferLayout({ binding: 2, readOnly: false }),
-                            uniformBufferLayout({ binding: 3 })
-                        ]
-                    }
-                ]
-            });
-        });
+        return this.getPipeline("kernels:scale:extractF32", () => ({
+            code: scaleExtractF32WGSL,
+            entries: [
+                storageBufferLayout({ binding: 0, readOnly: true }),
+                storageBufferLayout({ binding: 1, readOnly: false }),
+                storageBufferLayout({ binding: 2, readOnly: false }),
+                uniformBufferLayout({ binding: 3 })
+            ]
+        }));
     }
 
     private getScaleHistogramF32Pipeline(local256: boolean = false): ComputePipeline {
-        const key = local256 ? "kernels:scale:histogramF32:local256" : "kernels:scale:histogramF32";
-        return this.getPipeline(key, () => {
-            return new ComputePipeline(this.device, {
-                label: key,
-                code: scaleHistogramF32WGSL,
-                entryPoint: local256 ? "main_local_256" : "main",
-                bindGroups: [
-                    {
-                        label: `${key}:bg0`,
-                        entries: [
-                            storageBufferLayout({ binding: 0, readOnly: true }),
-                            storageBufferLayout({ binding: 1, readOnly: false }),
-                            uniformBufferLayout({ binding: 2 })
-                        ]
-                    }
-                ]
-            });
-        });
+        return this.getPipeline(local256 ? "kernels:scale:histogramF32:local256" : "kernels:scale:histogramF32", () => ({
+            code: scaleHistogramF32WGSL,
+            entryPoint: local256 ? "main_local_256" : "main",
+            entries: [
+                storageBufferLayout({ binding: 0, readOnly: true }),
+                storageBufferLayout({ binding: 1, readOnly: false }),
+                uniformBufferLayout({ binding: 2 })
+            ]
+        }));
     }
 
     private getScaleRemapF32Pipeline(): ComputePipeline {
-        const key = "kernels:scale:remapF32";
-        return this.getPipeline(key, () => {
-            return new ComputePipeline(this.device, {
-                label: key,
-                code: scaleRemapF32WGSL,
-                entryPoint: "main",
-                bindGroups: [
-                    {
-                        label: `${key}:bg0`,
-                        entries: [
-                            storageBufferLayout({ binding: 0, readOnly: true }),
-                            storageBufferLayout({ binding: 1, readOnly: false }),
-                            uniformBufferLayout({ binding: 2 })
-                        ]
-                    }
-                ]
-            });
-        });
+        return this.getPipeline("kernels:scale:remapF32", () => ({
+            code: scaleRemapF32WGSL,
+            entries: [
+                storageBufferLayout({ binding: 0, readOnly: true }),
+                storageBufferLayout({ binding: 1, readOnly: false }),
+                uniformBufferLayout({ binding: 2 })
+            ]
+        }));
     }
 
     private getElementwisePipeline(op: ElementwiseOp, kind: KernelKind): ComputePipeline {
-        const key = ELEMENTWISE_KEYS[op][kind];
-        return this.getPipeline(key, () => {
-            return new ComputePipeline(this.device, {
-                label: key,
-                code: ELEMENTWISE_WGSL[op][kind],
-                entryPoint: "main",
-                bindGroups: [
-                    {
-                        label: `${key}:bg0`,
-                        entries: [
-                            storageBufferLayout({ binding: 0, readOnly: true }),
-                            storageBufferLayout({ binding: 1, readOnly: true }),
-                            storageBufferLayout({ binding: 2, readOnly: false })
-                        ]
-                    }
-                ]
-            });
-        });
+        return this.getPipeline(ELEMENTWISE_KEYS[op][kind], () => ({
+            code: ELEMENTWISE_WGSL[op][kind],
+            entries: [
+                storageBufferLayout({ binding: 0, readOnly: true }),
+                storageBufferLayout({ binding: 1, readOnly: true }),
+                storageBufferLayout({ binding: 2, readOnly: false })
+            ]
+        }));
     }
 
     private getSclPipeline(kind: KernelKind): ComputePipeline {
-        const key = SCL_KEYS[kind];
-        return this.getPipeline(key, () => {
-            return new ComputePipeline(this.device, {
-                label: key,
-                code: SCL_WGSL[kind],
-                entryPoint: "main",
-                bindGroups: [
-                    {
-                        label: `${key}:bg0`,
-                        entries: [
-                            storageBufferLayout({ binding: 0, readOnly: true }),
-                            storageBufferLayout({ binding: 1, readOnly: false }),
-                            storageBufferLayout({ binding: 2, readOnly: true })
-                        ]
-                    }
-                ]
-            });
-        });
+        return this.getPipeline(SCL_KEYS[kind], () => ({
+            code: SCL_WGSL[kind],
+            entries: [
+                storageBufferLayout({ binding: 0, readOnly: true }),
+                storageBufferLayout({ binding: 1, readOnly: false }),
+                storageBufferLayout({ binding: 2, readOnly: true })
+            ]
+        }));
     }
 
     private getDotPipeline(kind: KernelKind): ComputePipeline {
-        const key = DOT_KEYS[kind];
-        return this.getPipeline(key, () => {
-            return new ComputePipeline(this.device, {
-                label: key,
-                code: DOT_WGSL[kind],
-                entryPoint: "main",
-                bindGroups: [
-                    {
-                        label: `${key}:bg0`,
-                        entries: [
-                            storageBufferLayout({ binding: 0, readOnly: true }),
-                            storageBufferLayout({ binding: 1, readOnly: true }),
-                            storageBufferLayout({ binding: 2, readOnly: false })
-                        ]
-                    }
-                ]
-            });
-        });
+        return this.getPipeline(DOT_KEYS[kind], () => ({
+            code: DOT_WGSL[kind],
+            entries: [
+                storageBufferLayout({ binding: 0, readOnly: true }),
+                storageBufferLayout({ binding: 1, readOnly: true }),
+                storageBufferLayout({ binding: 2, readOnly: false })
+            ]
+        }));
     }
 
     private getAxpyPipeline(kind: KernelKind): ComputePipeline {
-        const key = AXPY_KEYS[kind];
-        return this.getPipeline(key, () => {
-            return new ComputePipeline(this.device, {
-                label: key,
-                code: AXPY_WGSL[kind],
-                entryPoint: "main",
-                bindGroups: [
-                    {
-                        label: `${key}:bg0`,
-                        entries: [
-                            storageBufferLayout({ binding: 0, readOnly: true }),
-                            storageBufferLayout({ binding: 1, readOnly: true }),
-                            storageBufferLayout({ binding: 2, readOnly: false }),
-                            storageBufferLayout({ binding: 3, readOnly: true })
-                        ]
-                    }
-                ]
-            });
-        });
+        return this.getPipeline(AXPY_KEYS[kind], () => ({
+            code: AXPY_WGSL[kind],
+            entries: [
+                storageBufferLayout({ binding: 0, readOnly: true }),
+                storageBufferLayout({ binding: 1, readOnly: true }),
+                storageBufferLayout({ binding: 2, readOnly: false }),
+                storageBufferLayout({ binding: 3, readOnly: true })
+            ]
+        }));
     }
 
     private getMatmulPipeline(kind: KernelKind): ComputePipeline {
-        const key = MATMUL_KEYS[kind];
-        return this.getPipeline(key, () => {
-            return new ComputePipeline(this.device, {
-                label: key,
-                code: MATMUL_WGSL[kind],
-                entryPoint: "main",
-                bindGroups: [
-                    {
-                        label: `${key}:bg0`,
-                        entries: [
-                            storageBufferLayout({ binding: 0, readOnly: true }),
-                            storageBufferLayout({ binding: 1, readOnly: true }),
-                            storageBufferLayout({ binding: 2, readOnly: false }),
-                            storageBufferLayout({ binding: 3, readOnly: true })
-                        ]
-                    }
-                ]
-            });
-        });
+        return this.getPipeline(MATMUL_KEYS[kind], () => ({
+            code: MATMUL_WGSL[kind],
+            entries: [
+                storageBufferLayout({ binding: 0, readOnly: true }),
+                storageBufferLayout({ binding: 1, readOnly: true }),
+                storageBufferLayout({ binding: 2, readOnly: false }),
+                storageBufferLayout({ binding: 3, readOnly: true })
+            ]
+        }));
     }
 
     private getStridedPipeline(op: StridedOp, kind: KernelKind): ComputePipeline {
-        const key = STRIDED_KEYS[op][kind];
-        return this.getPipeline(key, () => {
-            return new ComputePipeline(this.device, {
-                label: key,
-                code: elementwiseStridedWGSL,
-                entryPoint: "main",
-                constants: { OPERATION: STRIDED_OPERATION[op], KIND: STRIDED_KIND[kind] },
-                bindGroups: [
-                    {
-                        label: `${key}:bg0`,
-                        entries: [
-                            storageBufferLayout({ binding: 0, readOnly: true }),
-                            storageBufferLayout({ binding: 1, readOnly: true }),
-                            storageBufferLayout({ binding: 2, readOnly: false }),
-                            storageBufferLayout({ binding: 3, readOnly: true })
-                        ]
-                    }
-                ]
-            });
-        });
+        return this.getPipeline(STRIDED_KEYS[op][kind], () => ({
+            code: elementwiseStridedWGSL,
+            constants: { OPERATION: STRIDED_OPERATION[op], KIND: STRIDED_KIND[kind] },
+            entries: [
+                storageBufferLayout({ binding: 0, readOnly: true }),
+                storageBufferLayout({ binding: 1, readOnly: true }),
+                storageBufferLayout({ binding: 2, readOnly: false }),
+                storageBufferLayout({ binding: 3, readOnly: true })
+            ]
+        }));
     }
 
     private getLuFactorRealPipeline(): ComputePipeline {
-        const key = "kernels:lu:factorReal";
-        return this.getPipeline(key, () => {
-            return new ComputePipeline(this.device, {
-                label: key,
-                code: luFactorRealWGSL,
-                entryPoint: "main",
-                bindGroups: [
-                    {
-                        label: `${key}:bg0`,
-                        entries: [
-                            uniformBufferLayout({ binding: 0, minBindingSize: 16 }),
-                            storageBufferLayout({ binding: 1, readOnly: false }),
-                            storageBufferLayout({ binding: 2, readOnly: false })
-                        ]
-                    }
-                ]
-            });
-        });
+        return this.getPipeline("kernels:lu:factorReal", () => ({
+            code: luFactorRealWGSL,
+            entries: [
+                uniformBufferLayout({ binding: 0, minBindingSize: 16 }),
+                storageBufferLayout({ binding: 1, readOnly: false }),
+                storageBufferLayout({ binding: 2, readOnly: false })
+            ]
+        }));
     }
 
     private getLuFactorRealLeadPipeline(): ComputePipeline {
-        const key = "kernels:lu:factorRealLead";
-        return this.getPipeline(key, () => {
-            return new ComputePipeline(this.device, {
-                label: key,
-                code: luFactorRealLeadWGSL,
-                entryPoint: "main",
-                bindGroups: [
-                    {
-                        label: `${key}:bg0`,
-                        entries: [
-                            uniformBufferLayout({ binding: 0, minBindingSize: 32 }),
-                            storageBufferLayout({ binding: 1, readOnly: false }),
-                            storageBufferLayout({ binding: 2, readOnly: false })
-                        ]
-                    }
-                ]
-            });
-        });
+        return this.getPipeline("kernels:lu:factorRealLead", () => ({
+            code: luFactorRealLeadWGSL,
+            entries: [
+                uniformBufferLayout({ binding: 0, minBindingSize: 32 }),
+                storageBufferLayout({ binding: 1, readOnly: false }),
+                storageBufferLayout({ binding: 2, readOnly: false })
+            ]
+        }));
     }
 
     private getLuFactorRealUpperPipeline(): ComputePipeline {
-        const key = "kernels:lu:factorRealUpper";
-        return this.getPipeline(key, () => {
-            return new ComputePipeline(this.device, {
-                label: key,
-                code: luFactorRealUpperWGSL,
-                entryPoint: "main",
-                bindGroups: [
-                    {
-                        label: `${key}:bg0`,
-                        entries: [
-                            uniformBufferLayout({ binding: 0, minBindingSize: 32 }),
-                            storageBufferLayout({ binding: 1, readOnly: false })
-                        ]
-                    }
-                ]
-            });
-        });
+        return this.getPipeline("kernels:lu:factorRealUpper", () => ({
+            code: luFactorRealUpperWGSL,
+            entries: [
+                uniformBufferLayout({ binding: 0, minBindingSize: 32 }),
+                storageBufferLayout({ binding: 1, readOnly: false })
+            ]
+        }));
     }
 
     private getLuFactorRealTrailingPipeline(): ComputePipeline {
-        const key = "kernels:lu:factorRealTrailing";
-        return this.getPipeline(key, () => {
-            return new ComputePipeline(this.device, {
-                label: key,
-                code: luFactorRealTrailingWGSL,
-                entryPoint: "main",
-                bindGroups: [
-                    {
-                        label: `${key}:bg0`,
-                        entries: [
-                            uniformBufferLayout({ binding: 0, minBindingSize: 32 }),
-                            storageBufferLayout({ binding: 1, readOnly: false })
-                        ]
-                    }
-                ]
-            });
-        });
+        return this.getPipeline("kernels:lu:factorRealTrailing", () => ({
+            code: luFactorRealTrailingWGSL,
+            entries: [
+                uniformBufferLayout({ binding: 0, minBindingSize: 32 }),
+                storageBufferLayout({ binding: 1, readOnly: false })
+            ]
+        }));
     }
 
     private getLuSolveRealPipeline(): ComputePipeline {
-        const key = "kernels:lu:solveReal";
-        return this.getPipeline(key, () => {
-            return new ComputePipeline(this.device, {
-                label: key,
-                code: luSolveRealWGSL,
-                entryPoint: "main",
-                bindGroups: [
-                    {
-                        label: `${key}:bg0`,
-                        entries: [
-                            uniformBufferLayout({ binding: 0, minBindingSize: 16 }),
-                            storageBufferLayout({ binding: 1, readOnly: true }),
-                            storageBufferLayout({ binding: 2, readOnly: true }),
-                            storageBufferLayout({ binding: 3, readOnly: false }),
-                            storageBufferLayout({ binding: 4, readOnly: true })
-                        ]
-                    }
-                ]
-            });
-        });
+        return this.getPipeline("kernels:lu:solveReal", () => ({
+            code: luSolveRealWGSL,
+            entries: [
+                uniformBufferLayout({ binding: 0, minBindingSize: 16 }),
+                storageBufferLayout({ binding: 1, readOnly: true }),
+                storageBufferLayout({ binding: 2, readOnly: true }),
+                storageBufferLayout({ binding: 3, readOnly: false }),
+                storageBufferLayout({ binding: 4, readOnly: true })
+            ]
+        }));
     }
 
     private getLuSolveRealSharedPipeline(): ComputePipeline {
-        const key = "kernels:lu:solveRealShared";
-        return this.getPipeline(key, () => {
-            return new ComputePipeline(this.device, {
-                label: key,
-                code: luSolveRealSharedWGSL,
-                entryPoint: "main",
-                bindGroups: [
-                    {
-                        label: `${key}:bg0`,
-                        entries: [
-                            uniformBufferLayout({ binding: 0, minBindingSize: 16 }),
-                            storageBufferLayout({ binding: 1, readOnly: true }),
-                            storageBufferLayout({ binding: 2, readOnly: true }),
-                            storageBufferLayout({ binding: 3, readOnly: false }),
-                            storageBufferLayout({ binding: 4, readOnly: true })
-                        ]
-                    }
-                ]
-            });
-        });
+        return this.getPipeline("kernels:lu:solveRealShared", () => ({
+            code: luSolveRealSharedWGSL,
+            entries: [
+                uniformBufferLayout({ binding: 0, minBindingSize: 16 }),
+                storageBufferLayout({ binding: 1, readOnly: true }),
+                storageBufferLayout({ binding: 2, readOnly: true }),
+                storageBufferLayout({ binding: 3, readOnly: false }),
+                storageBufferLayout({ binding: 4, readOnly: true })
+            ]
+        }));
     }
 
     private getLuFactorC64LeadPipeline(): ComputePipeline {
-        const key = "kernels:lu:factorC64Lead";
-        return this.getPipeline(key, () => {
-            return new ComputePipeline(this.device, {
-                label: key,
-                code: luFactorC64LeadWGSL,
-                entryPoint: "main",
-                bindGroups: [
-                    {
-                        label: `${key}:bg0`,
-                        entries: [
-                            uniformBufferLayout({ binding: 0, minBindingSize: 32 }),
-                            storageBufferLayout({ binding: 1, readOnly: false }),
-                            storageBufferLayout({ binding: 2, readOnly: false })
-                        ]
-                    }
-                ]
-            });
-        });
+        return this.getPipeline("kernels:lu:factorC64Lead", () => ({
+            code: luFactorC64LeadWGSL,
+            entries: [
+                uniformBufferLayout({ binding: 0, minBindingSize: 32 }),
+                storageBufferLayout({ binding: 1, readOnly: false }),
+                storageBufferLayout({ binding: 2, readOnly: false })
+            ]
+        }));
     }
 
     private getLuFactorC64UpperPipeline(): ComputePipeline {
-        const key = "kernels:lu:factorC64Upper";
-        return this.getPipeline(key, () => {
-            return new ComputePipeline(this.device, {
-                label: key,
-                code: luFactorC64UpperWGSL,
-                entryPoint: "main",
-                bindGroups: [
-                    {
-                        label: `${key}:bg0`,
-                        entries: [
-                            uniformBufferLayout({ binding: 0, minBindingSize: 32 }),
-                            storageBufferLayout({ binding: 1, readOnly: false })
-                        ]
-                    }
-                ]
-            });
-        });
+        return this.getPipeline("kernels:lu:factorC64Upper", () => ({
+            code: luFactorC64UpperWGSL,
+            entries: [
+                uniformBufferLayout({ binding: 0, minBindingSize: 32 }),
+                storageBufferLayout({ binding: 1, readOnly: false })
+            ]
+        }));
     }
 
     private getLuFactorC64TrailingPipeline(): ComputePipeline {
-        const key = "kernels:lu:factorC64Trailing";
-        return this.getPipeline(key, () => {
-            return new ComputePipeline(this.device, {
-                label: key,
-                code: luFactorC64TrailingWGSL,
-                entryPoint: "main",
-                bindGroups: [
-                    {
-                        label: `${key}:bg0`,
-                        entries: [
-                            uniformBufferLayout({ binding: 0, minBindingSize: 32 }),
-                            storageBufferLayout({ binding: 1, readOnly: false })
-                        ]
-                    }
-                ]
-            });
-        });
+        return this.getPipeline("kernels:lu:factorC64Trailing", () => ({
+            code: luFactorC64TrailingWGSL,
+            entries: [
+                uniformBufferLayout({ binding: 0, minBindingSize: 32 }),
+                storageBufferLayout({ binding: 1, readOnly: false })
+            ]
+        }));
     }
 
     private getLuFactorC64SmallPipeline(): ComputePipeline {
-        const key = "kernels:lu:factorC64Small";
-        return this.getPipeline(key, () => {
-            return new ComputePipeline(this.device, {
-                label: key,
-                code: luFactorC64SmallWGSL,
-                entryPoint: "main",
-                bindGroups: [
-                    {
-                        label: `${key}:bg0`,
-                        entries: [
-                            uniformBufferLayout({ binding: 0, minBindingSize: 16 }),
-                            storageBufferLayout({ binding: 1, readOnly: false }),
-                            storageBufferLayout({ binding: 2, readOnly: false })
-                        ]
-                    }
-                ]
-            });
-        });
+        return this.getPipeline("kernels:lu:factorC64Small", () => ({
+            code: luFactorC64SmallWGSL,
+            entries: [
+                uniformBufferLayout({ binding: 0, minBindingSize: 16 }),
+                storageBufferLayout({ binding: 1, readOnly: false }),
+                storageBufferLayout({ binding: 2, readOnly: false })
+            ]
+        }));
     }
 
     private getLuSolveC64LargePipeline(): ComputePipeline {
-        const key = "kernels:lu:solveC64Large";
-        return this.getPipeline(key, () => {
-            return new ComputePipeline(this.device, {
-                label: key,
-                code: luSolveC64LargeWGSL,
-                entryPoint: "main",
-                bindGroups: [
-                    {
-                        label: `${key}:bg0`,
-                        entries: [
-                            uniformBufferLayout({ binding: 0, minBindingSize: 16 }),
-                            storageBufferLayout({ binding: 1, readOnly: true }),
-                            storageBufferLayout({ binding: 2, readOnly: true }),
-                            storageBufferLayout({ binding: 3, readOnly: false }),
-                            storageBufferLayout({ binding: 4, readOnly: true })
-                        ]
-                    }
-                ]
-            });
-        });
+        return this.getPipeline("kernels:lu:solveC64Large", () => ({
+            code: luSolveC64LargeWGSL,
+            entries: [
+                uniformBufferLayout({ binding: 0, minBindingSize: 16 }),
+                storageBufferLayout({ binding: 1, readOnly: true }),
+                storageBufferLayout({ binding: 2, readOnly: true }),
+                storageBufferLayout({ binding: 3, readOnly: false }),
+                storageBufferLayout({ binding: 4, readOnly: true })
+            ]
+        }));
     }
 
     private getLuSolveC64Pipeline(): ComputePipeline {
-        const key = "kernels:lu:solveC64";
-        return this.getPipeline(key, () => {
-            return new ComputePipeline(this.device, {
-                label: key,
-                code: luSolveC64WGSL,
-                entryPoint: "main",
-                bindGroups: [
-                    {
-                        label: `${key}:bg0`,
-                        entries: [
-                            uniformBufferLayout({ binding: 0, minBindingSize: 16 }),
-                            storageBufferLayout({ binding: 1, readOnly: true }),
-                            storageBufferLayout({ binding: 2, readOnly: true }),
-                            storageBufferLayout({ binding: 3, readOnly: false }),
-                            storageBufferLayout({ binding: 4, readOnly: true })
-                        ]
-                    }
-                ]
-            });
-        });
+        return this.getPipeline("kernels:lu:solveC64", () => ({
+            code: luSolveC64WGSL,
+            entries: [
+                uniformBufferLayout({ binding: 0, minBindingSize: 16 }),
+                storageBufferLayout({ binding: 1, readOnly: true }),
+                storageBufferLayout({ binding: 2, readOnly: true }),
+                storageBufferLayout({ binding: 3, readOnly: false }),
+                storageBufferLayout({ binding: 4, readOnly: true })
+            ]
+        }));
     }
 
     private encodeCopyU32(commands: ComputeDispatchCommand[], src: KernelResource, count: number, dst: KernelResource, labelPrefix: string): void {
@@ -1274,7 +1015,7 @@ export class ComputeKernels {
         this.sameDType(x, y, op, "a and b");
         const shape = broadcastShapes(x.shape, y.shape, op);
         const owned: GPUndarray[] = [];
-        return this.run(opts, owned, ({ commands }) => {
+        return this.run(name, x.dtype, opts, owned, ({ commands }) => {
             const out = this.output(opts.out, x.dtype, shape, opts, op, owned);
             if (out.numel === 0) return out;
             if (!this.dense(a, b, shape)) { this.encodeStrided(commands, name, x.dtype, a, b, out, null, opts.encoder, op); return out; }
@@ -1296,7 +1037,7 @@ export class ComputeKernels {
         assert(alpha !== undefined, () => `${op}: alpha is required`);
         const scalar = scalarWords(alpha, 1, input.dtype, op, "alpha");
         const owned: GPUndarray[] = [];
-        return this.run(opts, owned, ({ commands }) => {
+        return this.run("scl", input.dtype, opts, owned, ({ commands }) => {
             const out = this.output(opts.out, input.dtype, x.shape, opts, op, owned);
             if (out.numel === 0) return out;
             const xb = this.operand(commands, x, opts.encoder, op);
@@ -1320,7 +1061,7 @@ export class ComputeKernels {
         const scalar = scalarWords(alpha, 1, xi.dtype, op, "alpha");
         const shape = broadcastShapes(xi.shape, yi.shape, op);
         const owned: GPUndarray[] = [];
-        return this.run(opts, owned, ({ commands }) => {
+        return this.run("axpy", xi.dtype, opts, owned, ({ commands }) => {
             const out = this.output(opts.out, xi.dtype, shape, opts, op, owned);
             if (out.numel === 0) return out;
             if (!this.dense(x, y, shape)) { this.encodeStrided(commands, "axpy", xi.dtype, x, y, out, scalar, opts.encoder, op); return out; }
@@ -1346,7 +1087,7 @@ export class ComputeKernels {
         assert(this.oneDimensional(y, op, "b") === n, () => `${op}: a and b must have the same length (got ${n} and ${y.shape[0]})`);
         const elemBytes = a.bytesPerElement;
         const owned: GPUndarray[] = [];
-        return this.run(opts, owned, (batch) => {
+        return this.run("dot", x.dtype, opts, owned, (batch) => {
             const { commands } = batch;
             const out = this.output(opts.out, x.dtype, [], opts, op, owned);
             if (n === 0) { this.zero(batch, out, owned, opts.encoder, op); return out; }
@@ -1389,7 +1130,7 @@ export class ComputeKernels {
         const maxWorkgroups = this.device.limits.maxComputeWorkgroupsPerDimension;
         assert(workgroups[0] <= maxWorkgroups && workgroups[1] <= maxWorkgroups, () => `${op}: a [${m}, ${n}] result needs ${workgroups[0]}x${workgroups[1]} workgroups, which exceeds device.limits.maxComputeWorkgroupsPerDimension (${maxWorkgroups})`);
         const owned: GPUndarray[] = [];
-        return this.run(opts, owned, ({ commands }) => {
+        return this.run("matmul", x.dtype, opts, owned, ({ commands }) => {
             const out = this.output(opts.out, x.dtype, shape, opts, op, owned);
             if (m === 0 || n === 0) return out;
             let la = this.matmulOperand(commands, a, (as.length === 2) ? 0 : -1, as.length - 1, x.dtype, opts.encoder, op);
@@ -1444,7 +1185,7 @@ export class ComputeKernels {
         const x = this.input(a, op, "a", (name === "sum") ? ARITHMETIC : REAL);
         assert(name === "sum" || a.numel > 0, () => `${op}: cannot reduce an empty array because ${name} has no identity`);
         const owned: GPUndarray[] = [];
-        return this.run(opts, owned, ({ commands }) => {
+        return this.run(name, x.dtype, opts, owned, ({ commands }) => {
             const out = this.output(opts.out, x.dtype, [], opts, op, owned);
             if (a.numel === 0 && owned.includes(out)) return out;
             this.reduceInto(commands, wholeArrayReduce(name, a, x.dtype, false, false), a, out, opts.encoder, op);
@@ -1466,7 +1207,7 @@ export class ComputeKernels {
         this.input(a, op, "a", F32);
         assert(a.numel > 0, () => `${op}: cannot reduce an empty array because ${name} has no identity`);
         const owned: GPUndarray[] = [];
-        return this.run(opts, owned, ({ commands }) => {
+        return this.run(name, "f32", opts, owned, ({ commands }) => {
             const out = this.output(opts.out, "u32", [], opts, op, owned);
             this.reduceInto(commands, wholeArrayReduce(name, a, "u32", true, false), a, out, opts.encoder, op);
             return out;
@@ -1482,7 +1223,7 @@ export class ComputeKernels {
         const op = kernelOp("scanExclusive");
         const n = this.oneDimensional(this.input(a, op, "a", U32), op, "a");
         const owned: GPUndarray[] = [];
-        return this.run(opts, owned, ({ commands }) => {
+        return this.run("scanExclusive", "u32", opts, owned, ({ commands }) => {
             const out = this.output(opts.out, "u32", [n], opts, op, owned);
             if (n === 0) return out;
             const ab = this.operand(commands, a, opts.encoder, op);
@@ -1515,7 +1256,7 @@ export class ComputeKernels {
         const n = this.oneDimensional(this.input(keys, op, "keys", U32), op, "keys");
         const clear = opts.clear ?? true;
         const owned: GPUndarray[] = [];
-        return this.run(opts, owned, (batch) => {
+        return this.run("histogram", "u32", opts, owned, (batch) => {
             const { commands } = batch;
             const out = this.output(opts.out, "u32", [bins], opts, op, owned);
             if (bins === 0) return out;
@@ -1538,7 +1279,7 @@ export class ComputeKernels {
         const n = this.oneDimensional(v, op, "values");
         assert(this.oneDimensional(this.input(flags, op, "flags", U32), op, "flags") === n, () => `${op}: values and flags must have the same length (got ${n} and ${flags.shape[0]})`);
         const owned: GPUndarray[] = [];
-        return this.run(opts, owned, (batch) => {
+        return this.run("compact", v.dtype, opts, owned, (batch) => {
             const { commands } = batch;
             const out = this.output(opts.out, v.dtype, [n], opts, op, owned, "out", ":values");
             const count = this.output(opts.outCount, "u32", [], opts, op, owned, "outCount", ":count");
@@ -1569,7 +1310,7 @@ export class ComputeKernels {
         const op = kernelOp("sort");
         const n = this.oneDimensional(this.input(keys, op, "keys", U32), op, "keys");
         const owned: GPUndarray[] = [];
-        return this.run(opts, owned, ({ commands }) => {
+        return this.run("sort", "u32", opts, owned, ({ commands }) => {
             const out = this.output(opts.out, "u32", [n], opts, op, owned);
             if (n === 0 || (n === 1 && out === keys)) return out;
             const kb = this.operand(commands, keys, opts.encoder, op);
@@ -1587,7 +1328,7 @@ export class ComputeKernels {
         const v = this.input(values, op, "values", REAL);
         assert(this.oneDimensional(v, op, "values") === n, () => `${op}: keys and values must have the same length (got ${n} and ${values.shape[0]})`);
         const owned: GPUndarray[] = [];
-        return this.run(opts, owned, ({ commands }) => {
+        return this.run("sortPairs", "u32", opts, owned, ({ commands }) => {
             const outKeys = this.output(opts.outKeys, "u32", [n], opts, op, owned, "outKeys", ":keys");
             const outValues = this.output(opts.outValues, v.dtype, [n], opts, op, owned, "outValues", ":values");
             assert(!overlaps(outKeys, outValues), () => `${op}: outKeys and outValues must not overlap`);
@@ -1630,7 +1371,7 @@ export class ComputeKernels {
         assert(!overwrite || opts.out === undefined, () => `${op}: out cannot be combined with overwrite: true`);
         assert(!overwrite || !mayAddressTwice(a.shape, a.stridesBytes, a.bytesPerElement), () => `${op}: overwrite: true requires a to address each element once (not a broadcast or overlapping view)`);
         const owned: GPUndarray[] = [];
-        return this.run(opts, owned, ({ commands }) => {
+        return this.run("luFactor", x.dtype, opts, owned, ({ commands }) => {
             const lu = overwrite ? a : this.output(opts.out, x.dtype, a.shape, opts, op, owned, "out", ":lu");
             const ipiv = this.output(opts.ipiv, "u32", [...batchShape, n], opts, op, owned, "ipiv", ":ipiv");
             assert(!overlaps(lu, ipiv), () => `${op}: ipiv must not overlap the factored matrices`);
@@ -1662,7 +1403,7 @@ export class ComputeKernels {
         assert(sameShape(p.shape, vectors), () => `${op}: ipiv must have shape [${vectors}] (got [${p.shape}])`);
         assert(sameShape(r.shape, vectors), () => `${op}: b must have shape [${vectors}] to match lu (got [${r.shape}]); batch dimensions are not broadcast`);
         const owned: GPUndarray[] = [];
-        return this.run(opts, owned, ({ commands }) => {
+        return this.run("luSolve", l.dtype, opts, owned, ({ commands }) => {
             const out = this.output(opts.out, r.dtype, b.shape, opts, op, owned);
             if (out.numel === 0) return out;
             const lb = this.operand(commands, lu, opts.encoder, op);
@@ -1686,7 +1427,7 @@ export class ComputeKernels {
         const valueMode = opts.valueMode ?? "component";
         assert(valueMode === "component" || valueMode === "magnitude", () => `${op}: invalid valueMode ${String(valueMode)}`);
         const owned: GPUndarray[] = [];
-        return this.run(opts, owned, ({ commands }) => {
+        return this.run("scaleExtract", "f32", opts, owned, ({ commands }) => {
             const values = this.output(opts.outValues, "f32", [count], opts, op, owned, "outValues", ":values");
             const flags = this.output(opts.outFlags, "u32", [count], opts, op, owned, "outFlags", ":flags");
             assert(!overlaps(values, flags), () => `${op}: outValues and outFlags must not overlap`);
@@ -1732,7 +1473,7 @@ export class ComputeKernels {
         const clear = opts.clear ?? true;
         const accumulate = n > 0 && Number.isFinite(opts.minValue) && Number.isFinite(opts.maxValue) && opts.maxValue > opts.minValue;
         const owned: GPUndarray[] = [];
-        return this.run(opts, owned, (batch) => {
+        return this.run("scaleHistogram", "f32", opts, owned, (batch) => {
             const { commands } = batch;
             const out = this.output(opts.out, "u32", [bins], opts, op, owned);
             if (bins === 0) return out;
@@ -1761,7 +1502,7 @@ export class ComputeKernels {
         this.input(x, op, "x", F32);
         const transform = normalizeScaleTransform(opts.transform);
         const owned: GPUndarray[] = [];
-        return this.run(opts, owned, ({ commands }) => {
+        return this.run("scaleRemap", "f32", opts, owned, ({ commands }) => {
             const out = this.output(opts.out, "f32", x.shape, opts, op, owned);
             const count = out.numel;
             if (count === 0) return out;

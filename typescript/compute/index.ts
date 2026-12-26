@@ -6,7 +6,7 @@
 
 import { assert } from "../utils";
 import { StorageBuffer, wrapStorageBuffer, type StorageBufferDescriptor, type WrapStorageBufferOptions, UniformBuffer, type UniformBufferDescriptor } from "./buffer";
-import { ComputePipeline, type ComputePipelineDescriptor } from "./pipeline";
+import { ComputePipeline, ComputePipelineRecorder, type ComputePipelineCache, type ComputePipelineDescriptor } from "./pipeline";
 import { workgroups1D, workgroups2D, workgroups3D, workgroupsFolded, type WorkgroupCounts, type WorkgroupExtent } from "./workgroups";
 import { encodeDispatch, encodeDispatchBatchWithLimit, type ComputeDispatchCommand, validateWorkgroupsForDevice } from "./dispatch";
 import { ComputeKernels } from "./kernels";
@@ -14,6 +14,7 @@ import { RGBA8BufferCanvasBlitter, type BlitRGBA8BufferToCanvasOptions, type RGB
 import { ReadbackRing, type ReadbackRingDescriptor } from "./readback";
 import { NdarrayGPUEngine, NdarrayNamespace, type NdarrayDescriptor } from "./ndarray";
 import { ScratchAllocator, type ScratchAllocatorDescriptor } from "./scratch";
+import { normalizeScaleTransform } from "../scaling/transform";
 
 export type ComputeDispatchOptions = {
     submit?: boolean;
@@ -24,6 +25,39 @@ export type ComputeDescriptor = {
     readback?: ReadbackRingDescriptor;
     scratch?: ScratchAllocatorDescriptor;
     ndarray?: NdarrayDescriptor;
+};
+
+const warmupDefaults = ({ kernels, ndarray }: { kernels: ComputeKernels; ndarray: NdarrayNamespace; }): void => {
+    const gpu = { residency: "gpu" } as const;
+    const indices = ndarray.empty("u32", { shape: [2] }, gpu), weights = ndarray.empty("f32", { shape: [2] }, gpu);
+    for (const dtype of ["f32", "u32", "c64"] as const) {
+        const vector = ndarray.empty(dtype, { shape: [2] }, gpu), matrix = ndarray.empty(dtype, { shape: [2, 2] }, gpu), volume = ndarray.empty(dtype, { shape: [2, 2, 2] }, gpu);
+        for (const op of ["add", "sub", "mul"] as const) kernels[op](vector, vector);
+        kernels.scl(vector, 2);
+        kernels.axpy(vector, vector, 2);
+        kernels.dot(vector, vector);
+        kernels.matmul(matrix, matrix);
+        kernels.sum(vector);
+        if (dtype !== "u32") { const { lu, ipiv } = kernels.luFactor(matrix); kernels.luSolve(lu, ipiv, vector); }
+        for (const target of ["f32", "u32", "c64"] as const) if (dtype !== "c64" || target === "c64") ndarray.cast(vector, target);
+        ndarray.pad(vector, { width: 1 });
+        for (const method of ["nearest", "linear"] as const) ndarray.resize(volume, { axes: [0, 1, 2], size: 3, method });
+        for (const op of ["sum", "prod", "mean", "var", "std", "varMean", "stdMean"] as const) ndarray[op](vector);
+        if (dtype === "c64") continue;
+        for (const op of ["min", "max"] as const) kernels[op](vector);
+        kernels.compact(vector, indices);
+        for (const op of ["min", "max", "argmin", "argmax", "minMax"] as const) ndarray[op](vector);
+        for (const options of [{ scale: 2 }, { mean: 1, std: 2 }, { mean: weights, std: weights }, { method: "minmax" }, { method: "zscore" }] as const) ndarray.normalize(vector, options);
+    }
+    kernels.argmin(weights);
+    kernels.argmax(weights);
+    kernels.scanExclusive(indices);
+    kernels.histogram(indices, { bins: 2 });
+    kernels.sort(indices);
+    kernels.sortPairs(indices, indices);
+    kernels.scaleExtract(ndarray.empty("f32", { shape: [2, 1] }, gpu));
+    kernels.scaleHistogram(weights, { bins: 2, minValue: 0, maxValue: 1 });
+    kernels.scaleRemap(weights, { transform: normalizeScaleTransform({ mode: "linear" }) });
 };
 
 export class Compute {
@@ -64,6 +98,28 @@ export class Compute {
 
     createPipelineSync(desc: ComputePipelineDescriptor): ComputePipeline {
         return new ComputePipeline(this.device, desc);
+    }
+
+    async warmup(sample: true | ((context: { kernels: ComputeKernels; ndarray: NdarrayNamespace; }) => void)): Promise<void> {
+        assert(sample === true || typeof sample === "function", `Compute.warmup: expected true or a callback (got ${String(sample)})`);
+        const cache = this.engine.pipelines as ComputePipelineCache;
+        assert(!cache.destroyed, "Compute.warmup: the compute context has been destroyed");
+        const recorder = new ComputePipelineRecorder(cache);
+        const scratch = new ScratchAllocator(this.device, this.queue);
+        const engine = new NdarrayGPUEngine(this.device, this.queue, scratch, recorder);
+        const context: { kernels: ComputeKernels; ndarray: NdarrayNamespace; } = { kernels: new ComputeKernels(this.device, this.queue, scratch, engine), ndarray: new NdarrayNamespace(this.device, this.queue, null, scratch, engine) };
+        try {
+            const result: unknown = (sample === true) ? warmupDefaults(context) : sample(context);
+            if (result instanceof Promise) { result.catch(() => {}); throw new Error("Compute.warmup: the callback must be synchronous, because only the calls it makes before returning are recorded"); }
+            assert(recorder.recorded, 'Compute.warmup: the callback recorded no GPU operations; use the kernels and ndarray it receives, with sample arrays created with residency: "gpu"');
+        } finally {
+            recorder.close();
+            context.ndarray.destroy();
+            scratch.destroy();
+        }
+        const errors = (await Promise.all(recorder.requests)).filter((error) => error !== null);
+        assert(!cache.destroyed, "Compute.warmup: the compute context was destroyed before warmup finished");
+        if (errors.length > 0) throw new AggregateError(errors, `Compute.warmup: ${errors.length} pipeline${errors.length === 1 ? "" : "s"} failed to compile:\n${errors.map((error) => error.message).join("\n")}`);
     }
 
     createReadbackRing(desc: ReadbackRingDescriptor = {}): ReadbackRing {

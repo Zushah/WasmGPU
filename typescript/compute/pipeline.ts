@@ -80,3 +80,96 @@ export class ComputePipeline {
         return this.device.createBindGroup({ label, layout, entries });
     }
 }
+
+type PipelineSettled = Promise<Error | null>;
+
+export interface ComputePipelineSource {
+    get(key: string, describe: () => ComputePipelineDescriptor): ComputePipeline;
+}
+
+const MAX_CONCURRENT_COMPILES = 16;
+
+export class ComputePipelineCache implements ComputePipelineSource {
+    private readonly device: GPUDevice;
+    private readonly pipelines: Map<string, ComputePipeline> = new Map();
+    private readonly pending: Map<string, PipelineSettled> = new Map();
+    private readonly waiting: Array<() => void> = [];
+    private active: number = 0;
+    private _destroyed: boolean = false;
+
+    constructor(device: GPUDevice) {
+        this.device = device;
+    }
+
+    get destroyed(): boolean {
+        return this._destroyed;
+    }
+
+    get(key: string, describe: () => ComputePipelineDescriptor): ComputePipeline {
+        let pipeline = this.pipelines.get(key);
+        if (!pipeline) { pipeline = new ComputePipeline(this.device, describe()); this.pipelines.set(key, pipeline); }
+        return pipeline;
+    }
+
+    request(key: string, describe: () => ComputePipelineDescriptor): PipelineSettled | null {
+        if (this.pipelines.has(key)) return null;
+        let settled = this.pending.get(key);
+        if (!settled) {
+            settled = this.compile(key, describe).then(() => null, (error: Error) => error).finally(() => this.pending.delete(key));
+            this.pending.set(key, settled);
+        }
+        return settled;
+    }
+
+    destroy(): void {
+        this._destroyed = true;
+        this.pipelines.clear();
+    }
+
+    private async compile(key: string, describe: () => ComputePipelineDescriptor): Promise<void> {
+        if (this.active < MAX_CONCURRENT_COMPILES) this.active++;
+        else await new Promise<void>((resolve) => this.waiting.push(resolve));
+        try {
+            if (this._destroyed || this.pipelines.has(key)) return;
+            const pipeline = await ComputePipeline.create(this.device, describe());
+            if (!this._destroyed && !this.pipelines.has(key)) this.pipelines.set(key, pipeline);
+        } finally {
+            const next = this.waiting.shift();
+            if (next) next();
+            else this.active--;
+        }
+    }
+}
+
+const PLACEHOLDER = { createBindGroup: () => null } as unknown as ComputePipeline;
+
+export class ComputePipelineRecorder implements ComputePipelineSource {
+    readonly requests: Set<PipelineSettled> = new Set();
+    private readonly cache: ComputePipelineCache;
+    private readonly arrays: Array<{ destroy(): void }> = [];
+    private closed: boolean = false;
+    recorded: boolean = false;
+
+    constructor(cache: ComputePipelineCache) {
+        this.cache = cache;
+    }
+
+    get(key: string, describe: () => ComputePipelineDescriptor): ComputePipeline {
+        assert(!this.closed, "Compute.warmup: the callback's kernels and ndarray cannot be used after the callback returns");
+        this.recorded = true;
+        const settled = this.cache.request(key, describe);
+        if (settled) this.requests.add(settled);
+        return PLACEHOLDER;
+    }
+
+    own<T extends { destroy(): void }>(array: T): T {
+        this.arrays.push(array);
+        return array;
+    }
+
+    close(): void {
+        this.closed = true;
+        for (const array of this.arrays) array.destroy();
+        this.arrays.length = 0;
+    }
+}

@@ -10,7 +10,7 @@ import { PerformanceStats } from "./stats";
 import type { PerformanceStatsDescriptor } from "./stats";
 import { Transform } from "./transform";
 import { Compute } from "../compute";
-import type { ComputeDescriptor } from "../compute";
+import type { ComputeDescriptor, ComputeKernels, NdarrayNamespace } from "../compute";
 import { RenderEffects } from "../effects";
 import { loadGltf, importGltf, parseGLB, readAccessor, readAccessorAsFloat32, readAccessorAsUint16, readIndicesAsUint32 } from "../gltf";
 import type { GltfDocument, LoadGltfOptions, ImportGltfOptions, GltfImportResult, ParsedGLB, AccessorView } from "../gltf";
@@ -60,7 +60,7 @@ export type WasmGPUWarmupDescriptor = {
     camera?: Camera;
     render?: boolean;
     picking?: boolean;
-    compute?: false;
+    compute?: boolean | ((context: { kernels: ComputeKernels; ndarray: NdarrayNamespace; }) => void);
 };
 
 export class WasmGPU {
@@ -224,14 +224,19 @@ export class WasmGPU {
     }
 
     async warmup(options: WasmGPUWarmupDescriptor = {}): Promise<void> {
-        const compute = (options as WasmGPUWarmupDescriptor & { compute?: boolean }).compute ?? false;
-        if (compute) throw new Error("WasmGPU.warmup: compute warmup is not implemented yet.");
-        const render = options.render ?? true;
-        if (!render) return;
-        const { scene, camera } = options;
-        if (!scene || !camera) throw new Error("WasmGPU.warmup: scene and camera are required when render warmup is enabled.");
+        const { scene, camera, picking = false, compute = false } = options;
+        const render = options.render ?? (!!scene || !!camera || picking);
+        if (render && (!scene || !camera)) throw new Error("WasmGPU.warmup: scene and camera are required when render warmup is enabled.");
+        if (!render && !compute && options.render === undefined) throw new Error("WasmGPU.warmup: nothing to warm up; provide scene and camera, compute, or both.");
+        const results = await Promise.allSettled([render ? this.warmupRender(scene!, camera!, picking) : null, compute ? this.compute.warmup(compute) : null]);
+        const errors = results.flatMap((result) => (result.status === "rejected") ? [result.reason as Error] : []);
+        if (errors.length === 1) throw errors[0];
+        if (errors.length > 1) throw new AggregateError(errors.flatMap((error) => (error instanceof AggregateError) ? error.errors : [error]), errors.map((error) => error.message).join("\n"));
+    }
+
+    private async warmupRender(scene: Scene, camera: Camera, picking: boolean): Promise<void> {
         if (!this._isRunning) frameArena.reset();
-        await this.renderer.compilePipelines(scene, camera, { picking: options.picking });
+        await this.renderer.compilePipelines(scene, camera, { picking });
         if (!this._isRunning) frameArena.reset();
         this.renderer.warmResources(scene, camera);
     }
