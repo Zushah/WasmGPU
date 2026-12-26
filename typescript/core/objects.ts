@@ -22,14 +22,12 @@ import glyphFieldWGSL from "../../wgsl/world/glyphfield.wgsl";
 import nodeLinkWGSL from "../../wgsl/world/nodelink.wgsl";
 import splatFieldWGSL from "../../wgsl/world/splatfield.wgsl";
 import splatFieldSortWGSL from "../../wgsl/world/splatfield-sort.wgsl";
-import splatFieldRadixFlagsWGSL from "../../wgsl/world/splatfield-radix-flags.wgsl";
-import splatFieldRadixScatterPairsWGSL from "../../wgsl/world/splatfield-radix-scatter-pairs.wgsl";
 import latticeSpaceWGSL from "../../wgsl/world/latticespace.wgsl";
 import latticeSpaceSortWGSL from "../../wgsl/world/latticespace-sort.wgsl";
-import latticeSpaceRadixFlagsWGSL from "../../wgsl/world/latticespace-radix-flags.wgsl";
-import latticeSpaceRadixScatterPairsWGSL from "../../wgsl/world/latticespace-radix-scatter-pairs.wgsl";
 import scanBlockExclusiveU32WGSL from "../../wgsl/compute/scan-block-exclusive-u32.wgsl";
 import scanAddBlockOffsetsU32WGSL from "../../wgsl/compute/scan-add-block-offsets-u32.wgsl";
+import sortRadixFlagsU32WGSL from "../../wgsl/compute/sort-radix-flags-u32.wgsl";
+import sortRadixScatterPairsU32WGSL from "../../wgsl/compute/sort-radix-scatter-pairs-u32.wgsl";
 import type { RendererContext } from "./context";
 import type { DrawItem, GlyphFieldDrawItem, LatticeSpaceDrawItem, LatticeSpaceSortScanLevel, LatticeSpaceSortState, NodeLinkDrawItem, PointCloudDrawItem, SortScanStep, SplatFieldDrawItem, SplatFieldSortScanLevel, SplatFieldSortState } from "./types";
 import { bindModelUniform, ensureInstanceBuffer, getObjectId } from "./resources";
@@ -730,7 +728,7 @@ export const getOrCreateSplatSortFlagsPipeline = (ctx: RendererContext): GPUComp
     return createComputePipeline(ctx, key, {
         layout: ctx.device.createPipelineLayout({ bindGroupLayouts: [getSplatSortFlagsBindGroupLayout(ctx)] }),
         compute: {
-            module: getOrCreateShaderModule(ctx, splatFieldRadixFlagsWGSL),
+            module: getOrCreateShaderModule(ctx, sortRadixFlagsU32WGSL),
             entryPoint: "main"
         }
     });
@@ -769,7 +767,7 @@ export const getOrCreateSplatSortScatterPipeline = (ctx: RendererContext, shift:
     return createComputePipeline(ctx, key, {
         layout: ctx.device.createPipelineLayout({ bindGroupLayouts: [getSplatSortScatterBindGroupLayout(ctx)] }),
         compute: {
-            module: getOrCreateShaderModule(ctx, splatFieldRadixScatterPairsWGSL),
+            module: getOrCreateShaderModule(ctx, sortRadixScatterPairsU32WGSL),
             entryPoint: "main",
             constants: { SHIFT: shift | 0 }
         }
@@ -1149,13 +1147,13 @@ const latticePipeline = (ctx: RendererContext, key: string, shader: string, layo
 
 const getOrCreateLatticeSortKeygenPipeline = (ctx: RendererContext): GPUComputePipeline => latticePipeline(ctx, "lattice:sort:keygen", latticeSpaceSortWGSL, getLatticeSortKeygenLayout(ctx));
 
-const getOrCreateLatticeSortFlagsPipeline = (ctx: RendererContext): GPUComputePipeline => latticePipeline(ctx, "lattice:sort:flags", latticeSpaceRadixFlagsWGSL, getLatticeSortFlagsLayout(ctx));
+const getOrCreateLatticeSortFlagsPipeline = (ctx: RendererContext): GPUComputePipeline => latticePipeline(ctx, "lattice:sort:flags", sortRadixFlagsU32WGSL, getLatticeSortFlagsLayout(ctx));
 
 const getOrCreateLatticeSortScanBlockPipeline = (ctx: RendererContext): GPUComputePipeline => latticePipeline(ctx, "lattice:sort:scan:block", scanBlockExclusiveU32WGSL, getLatticeSortScanBlockLayout(ctx));
 
 const getOrCreateLatticeSortScanAddPipeline = (ctx: RendererContext): GPUComputePipeline => latticePipeline(ctx, "lattice:sort:scan:add", scanAddBlockOffsetsU32WGSL, getLatticeSortScanAddLayout(ctx));
 
-const getOrCreateLatticeSortScatterPipeline = (ctx: RendererContext, shift: number): GPUComputePipeline => latticePipeline(ctx, `lattice:sort:scatter:${shift}`, latticeSpaceRadixScatterPairsWGSL, getLatticeSortScatterLayout(ctx), { SHIFT: shift });
+const getOrCreateLatticeSortScatterPipeline = (ctx: RendererContext, shift: number): GPUComputePipeline => latticePipeline(ctx, `lattice:sort:scatter:${shift}`, sortRadixScatterPairsU32WGSL, getLatticeSortScatterLayout(ctx), { SHIFT: shift });
 
 const getOrCreateLatticeSortIdentityPipeline = (ctx: RendererContext): GPUComputePipeline => latticePipeline(ctx, "lattice:sort:identity", latticeSpaceSortWGSL, getLatticeIdentityLayout(ctx), undefined, "identity");
 

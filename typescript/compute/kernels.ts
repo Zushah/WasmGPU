@@ -193,6 +193,13 @@ const AXPY_WGSL: Record<KernelKind, string> = { f32: axpyF32WGSL, u32: axpyU32WG
 const DOT_WGSL: Record<KernelKind, string> = { f32: dotF32WGSL, u32: dotU32WGSL, c64: dotC64WGSL };
 const MATMUL_WGSL: Record<KernelKind, string> = { f32: matmulF32WGSL, u32: matmulU32WGSL, c64: matmulC64WGSL };
 
+const RADIX_BITS = 4;
+const RADIX = 1 << RADIX_BITS;
+const RADIX_PASSES = 32 / RADIX_BITS;
+const RADIX_SHIFT_STRIDE = 256;
+const RADIX_SHIFTS = new Uint32Array(RADIX_PASSES * RADIX_SHIFT_STRIDE / 4);
+for (let pass = 0; pass < RADIX_PASSES; pass++) RADIX_SHIFTS[pass * RADIX_SHIFT_STRIDE / 4] = pass * RADIX_BITS;
+
 const kernelOp = (op: string): string => `compute.kernels.${op}`;
 const rawBuffer = (res: KernelResource): GPUBuffer => { const buffer = ("offset" in res) ? res.buffer : res; return isGPUBuffer(buffer) ? buffer : buffer.buffer; };
 const product = (shape: ReadonlyArray<number>): number => shape.reduce((n, d) => n * d, 1);
@@ -483,37 +490,6 @@ export class ComputeKernels {
         }
     }
 
-    private encodeRadixZeroScanInto(commands: ComputeDispatchCommand[], keys: KernelResource, count: number, prefix: KernelResource, bit: number, labelPrefix: string): void {
-        const numBlocks = ceilDiv(count, 1024);
-        const blockSums: KernelResource = this.scratch.acquire(numBlocks * 4, `${labelPrefix}:blockSums`);
-        const pipeline = this.getRadixFlagsPipeline(bit);
-        const bg = pipeline.createBindGroup(0, {
-            0: this.bindSized(keys, count * 4),
-            1: this.bindSized(prefix, count * 4),
-            2: this.bindSized(blockSums, numBlocks * 4)
-        }, `${labelPrefix}:scanBlocks:bg`);
-        commands.push({
-            pipeline,
-            bindGroups: [bg],
-            workgroups: this.workgroups(count, 1024),
-            label: `${labelPrefix}:scanBlocks`
-        });
-        if (numBlocks <= 1) return;
-        const blockOffsets: KernelResource = this.scratch.acquire(numBlocks * 4, `${labelPrefix}:blockOffsets`);
-        this.encodeScanExclusiveU32Into(commands, blockSums, numBlocks, blockOffsets, `${labelPrefix}:scanBlockSums`);
-        const addPipeline = this.getScanAddBlockOffsetsU32Pipeline();
-        const addBg = addPipeline.createBindGroup(0, {
-            0: this.bindSized(prefix, count * 4),
-            1: this.bindSized(blockOffsets, numBlocks * 4)
-        }, `${labelPrefix}:addOffsets:bg`);
-        commands.push({
-            pipeline: addPipeline,
-            bindGroups: [addBg],
-            workgroups: this.workgroups(count, 256),
-            label: `${labelPrefix}:addOffsets`
-        });
-    }
-
     private getHistogramClearPipeline(): ComputePipeline {
         const key = "kernels:histogram:clearAtomicU32";
         return this.getPipeline(key, () => {
@@ -576,22 +552,21 @@ export class ComputeKernels {
         });
     }
 
-    private getRadixFlagsPipeline(bit: number): ComputePipeline {
-        const b = bit | 0;
-        const key = `kernels:radix:flags:bit${b}`;
+    private getRadixFlagsPipeline(): ComputePipeline {
+        const key = "kernels:radix:flags";
         return this.getPipeline(key, () => {
             return new ComputePipeline(this.device, {
                 label: key,
                 code: sortRadixFlagsU32WGSL,
                 entryPoint: "main",
-                constants: { BIT: b },
                 bindGroups: [
                     {
                         label: `${key}:bg0`,
                         entries: [
                             storageBufferLayout({ binding: 0, readOnly: true }),
                             storageBufferLayout({ binding: 1, readOnly: false }),
-                            storageBufferLayout({ binding: 2, readOnly: false })
+                            storageBufferLayout({ binding: 2, readOnly: false }),
+                            uniformBufferLayout({ binding: 3, minBindingSize: 4 })
                         ]
                     }
                 ]
@@ -599,22 +574,23 @@ export class ComputeKernels {
         });
     }
 
-    private getRadixScatterPipeline(bit: number): ComputePipeline {
-        const b = bit | 0;
-        const key = `kernels:radix:scatter:bit${b}`;
+    private getRadixScatterPipeline(shift: number): ComputePipeline {
+        const s = shift | 0;
+        const key = `kernels:radix:scatter:shift${s}`;
         return this.getPipeline(key, () => {
             return new ComputePipeline(this.device, {
                 label: key,
                 code: sortRadixScatterU32WGSL,
                 entryPoint: "main",
-                constants: { BIT: b },
+                constants: { SHIFT: s },
                 bindGroups: [
                     {
                         label: `${key}:bg0`,
                         entries: [
                             storageBufferLayout({ binding: 0, readOnly: true }),
                             storageBufferLayout({ binding: 1, readOnly: true }),
-                            storageBufferLayout({ binding: 2, readOnly: false })
+                            storageBufferLayout({ binding: 2, readOnly: false }),
+                            storageBufferLayout({ binding: 3, readOnly: true })
                         ]
                     }
                 ]
@@ -622,15 +598,15 @@ export class ComputeKernels {
         });
     }
 
-    private getRadixScatterPairsPipeline(bit: number): ComputePipeline {
-        const b = bit | 0;
-        const key = `kernels:radix:scatterPairs:bit${b}`;
+    private getRadixScatterPairsPipeline(shift: number): ComputePipeline {
+        const s = shift | 0;
+        const key = `kernels:radix:scatterPairs:shift${s}`;
         return this.getPipeline(key, () => {
             return new ComputePipeline(this.device, {
                 label: key,
                 code: sortRadixScatterPairsU32WGSL,
                 entryPoint: "main",
-                constants: { BIT: b },
+                constants: { SHIFT: s },
                 bindGroups: [
                     {
                         label: `${key}:bg0`,
@@ -639,7 +615,8 @@ export class ComputeKernels {
                             storageBufferLayout({ binding: 1, readOnly: true }),
                             storageBufferLayout({ binding: 2, readOnly: true }),
                             storageBufferLayout({ binding: 3, readOnly: false }),
-                            storageBufferLayout({ binding: 4, readOnly: false })
+                            storageBufferLayout({ binding: 4, readOnly: false }),
+                            storageBufferLayout({ binding: 5, readOnly: true })
                         ]
                     }
                 ]
@@ -1133,63 +1110,49 @@ export class ComputeKernels {
         });
     }
 
-    private encodeRadixSortInto(commands: ComputeDispatchCommand[], keys: KernelResource, count: number, out: KernelResource, labelPrefix: string): void {
-        const prefix: BufferResource = this.scratch.acquire(count * 4, `${labelPrefix}:prefix`);
-        const bufA: KernelResource = this.scratch.acquire(count * 4, `${labelPrefix}:keysScratch`);
-        const bufB: KernelResource = out;
-        let inBuf: KernelResource = keys;
-        let outBuf: KernelResource = bufA;
-        for (let bit = 0; bit < 32; bit++) {
-            this.encodeRadixZeroScanInto(commands, inBuf, count, prefix, bit, `radix:bit${bit}:scan`);
-            const pipeline = this.getRadixScatterPipeline(bit);
-            const bg = pipeline.createBindGroup(0, {
-                0: this.bindSized(inBuf, count * 4),
-                1: this.bindSized(prefix, count * 4),
-                2: this.bindSized(outBuf, count * 4)
-            }, `radix:bit${bit}:scatter:bg`);
-            commands.push({
-                pipeline,
-                bindGroups: [bg],
-                workgroups: this.workgroups(count, 256),
-                label: `radix:bit${bit}:scatter`
-            });
-            inBuf = outBuf;
-            outBuf = (outBuf === bufA) ? bufB : bufA;
-        }
-        if (inBuf !== out) this.encodeCopyU32(commands, inBuf, count, out, `${labelPrefix}:finalize`);
-    }
-
-    private encodeRadixSortPairsInto(commands: ComputeDispatchCommand[], keys: KernelResource, values: KernelResource, count: number, outKeys: KernelResource, outValues: KernelResource, labelPrefix: string): void {
-        const prefix: BufferResource = this.scratch.acquire(count * 4, `${labelPrefix}:prefix`);
-        const keyBufA: KernelResource = this.scratch.acquire(count * 4, `${labelPrefix}:keysScratch`);
-        const valueBufA: KernelResource = this.scratch.acquire(count * 4, `${labelPrefix}:valuesScratch`);
-        let inKeys: KernelResource = keys;
-        let outKeysBuf: KernelResource = keyBufA;
-        let inValues: KernelResource = values;
-        let outValuesBuf: KernelResource = valueBufA;
-        for (let bit = 0; bit < 32; bit++) {
-            this.encodeRadixZeroScanInto(commands, inKeys, count, prefix, bit, `radixPairs:bit${bit}:scan`);
-            const pipeline = this.getRadixScatterPairsPipeline(bit);
-            const bg = pipeline.createBindGroup(0, {
+    private encodeRadixSortInto(commands: ComputeDispatchCommand[], keys: KernelResource, values: KernelResource | null, count: number, outKeys: KernelResource, outValues: KernelResource | null, encoder: GPUCommandEncoder | undefined, labelPrefix: string): void {
+        const digits = RADIX * ceilDiv(count, 1024);
+        const ranks: KernelResource = this.scratch.acquire(count * 4, `${labelPrefix}:ranks`);
+        const keysScratch: KernelResource = this.scratch.acquire(count * 4, `${labelPrefix}:keysScratch`);
+        const valuesScratch: KernelResource | null = values && this.scratch.acquire(count * 4, `${labelPrefix}:valuesScratch`);
+        const counts: KernelResource = this.scratch.acquire(digits * 4, `${labelPrefix}:counts`);
+        const offsets: KernelResource = this.scratch.acquire(digits * 4, `${labelPrefix}:offsets`);
+        const shifts = this.scratch.params(RADIX_SHIFTS, encoder);
+        const scan: ComputeDispatchCommand[] = [];
+        this.encodeScanExclusiveU32Into(scan, counts, digits, offsets, `${labelPrefix}:scan`);
+        const flagsPipeline = this.getRadixFlagsPipeline();
+        let inKeys = keys;
+        let inValues = values;
+        for (let pass = 0; pass < RADIX_PASSES; pass++) {
+            const label = `${labelPrefix}:pass${pass}`;
+            const dstKeys = (pass & 1) ? outKeys : keysScratch;
+            const dstValues = (pass & 1) ? outValues : valuesScratch;
+            const flagsBg = flagsPipeline.createBindGroup(0, {
                 0: this.bindSized(inKeys, count * 4),
-                1: this.bindSized(inValues, count * 4),
-                2: this.bindSized(prefix, count * 4),
-                3: this.bindSized(outKeysBuf, count * 4),
-                4: this.bindSized(outValuesBuf, count * 4)
-            }, `radixPairs:bit${bit}:scatter:bg`);
-            commands.push({
-                pipeline,
-                bindGroups: [bg],
-                workgroups: this.workgroups(count, 256),
-                label: `radixPairs:bit${bit}:scatter`
-            });
-            inKeys = outKeysBuf;
-            outKeysBuf = (outKeysBuf === keyBufA) ? outKeys : keyBufA;
-            inValues = outValuesBuf;
-            outValuesBuf = (outValuesBuf === valueBufA) ? outValues : valueBufA;
+                1: this.bindSized(ranks, count * 4),
+                2: this.bindSized(counts, digits * 4),
+                3: { buffer: shifts.buffer, offset: shifts.offset + pass * RADIX_SHIFT_STRIDE, size: 4 }
+            }, `${label}:flags:bg`);
+            commands.push({ pipeline: flagsPipeline, bindGroups: [flagsBg], workgroups: this.workgroups(count, 1024), label: `${label}:flags` }, ...scan);
+            const pairs = inValues !== null && dstValues !== null;
+            const pipeline = pairs ? this.getRadixScatterPairsPipeline(pass * RADIX_BITS) : this.getRadixScatterPipeline(pass * RADIX_BITS);
+            const bg = pipeline.createBindGroup(0, pairs ? {
+                0: this.bindSized(inKeys, count * 4),
+                1: this.bindSized(inValues!, count * 4),
+                2: this.bindSized(ranks, count * 4),
+                3: this.bindSized(dstKeys, count * 4),
+                4: this.bindSized(dstValues!, count * 4),
+                5: this.bindSized(offsets, digits * 4)
+            } : {
+                0: this.bindSized(inKeys, count * 4),
+                1: this.bindSized(ranks, count * 4),
+                2: this.bindSized(dstKeys, count * 4),
+                3: this.bindSized(offsets, digits * 4)
+            }, `${label}:scatter:bg`);
+            commands.push({ pipeline, bindGroups: [bg], workgroups: this.workgroups(count, 256), label: `${label}:scatter` });
+            inKeys = dstKeys;
+            inValues = dstValues;
         }
-        if (inKeys !== outKeys) this.encodeCopyU32(commands, inKeys, count, outKeys, `${labelPrefix}:finalizeKeys`);
-        if (inValues !== outValues) this.encodeCopyU32(commands, inValues, count, outValues, `${labelPrefix}:finalizeValues`);
     }
 
     private encodeLuFactor(commands: ComputeDispatchCommand[], kind: KernelKind, matrices: KernelResource, ipiv: KernelResource, batchCount: number, n: number, encoder: GPUCommandEncoder | undefined, labelPrefix: string): void {
@@ -1612,7 +1575,7 @@ export class ComputeKernels {
             const kb = this.operand(commands, keys, opts.encoder, op);
             const t = this.target(commands, out, (n === 1) ? [kb] : [], opts.encoder, op);
             if (n === 1) this.encodeCopyU32(commands, kb, 1, t.binding, op);
-            else this.encodeRadixSortInto(commands, kb, n, t.binding, op);
+            else this.encodeRadixSortInto(commands, kb, null, n, t.binding, null, opts.encoder, op);
             this.finish(commands, t, opts.encoder, op);
             return out;
         });
@@ -1642,7 +1605,7 @@ export class ComputeKernels {
             }
             const tk = this.target(commands, outKeys, [], opts.encoder, op);
             const tv = this.target(commands, outValues, [], opts.encoder, op);
-            this.encodeRadixSortPairsInto(commands, kb, vb, n, tk.binding, tv.binding, op);
+            this.encodeRadixSortInto(commands, kb, vb, n, tk.binding, tv.binding, opts.encoder, op);
             this.finish(commands, tk, opts.encoder, op);
             this.finish(commands, tv, opts.encoder, op);
             return { keys: outKeys, values: outValues };
