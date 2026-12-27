@@ -12,8 +12,6 @@ mod anim;
 mod bounds;
 mod cull;
 #[cfg(target_arch = "wasm32")]
-mod frame_arena;
-#[cfg(target_arch = "wasm32")]
 mod heap;
 mod mat4;
 mod mesh;

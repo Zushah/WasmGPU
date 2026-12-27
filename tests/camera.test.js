@@ -6,7 +6,7 @@
 
 import assert from "./utils/assert.js";
 import { createApproxHelpers, createWebGPUCanvasDouble, setupTest } from "./utils/helpers.js";
-import { initWebAssembly, PerspectiveCamera, OrthographicCamera, Renderer, Scene, Transform, Mesh, Geometry, UnlitMaterial, FlyControls, OrbitControls, importGltf, mat4, quat, frameArena, wasm } from "../release/WasmGPU.js";
+import { initWebAssembly, PerspectiveCamera, OrthographicCamera, Renderer, Scene, Transform, Mesh, Geometry, UnlitMaterial, FlyControls, OrbitControls, importGltf, mat4, quat, driver, wasm } from "../release/WasmGPU.js";
 
 const { arraysApproxEqual, numberApproxEqual } = createApproxHelpers();
 const mat3DetFromMat4 = (m) => (m[0] * (m[5] * m[10] - m[9] * m[6]) - m[4] * (m[1] * m[10] - m[9] * m[2]) + m[8] * (m[1] * m[6] - m[5] * m[2]));
@@ -409,7 +409,7 @@ await setupTest({ initWebAssembly });
         Transform.updateAll();
         const pubView = cam.viewMatrix;
         const pubViewProj = cam.viewProjectionMatrix;
-        const stagingPtr = frameArena.allocF32(16);
+        const stagingPtr = driver.frame.allocF32(16).ptr;
         cam.writeViewMatrixTo(stagingPtr);
         const stagedPtr = Array.from(wasm.f32view(stagingPtr, 16));
         const staged = new Float32Array(16);

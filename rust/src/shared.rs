@@ -131,9 +131,3 @@ pub(crate) unsafe fn copy_f32(dst: u32, src: u32, len: usize) {
 pub(crate) unsafe fn copy_f64(dst: u32, src: u32, len: usize) {
     unsafe { core::ptr::copy(src as *const f64, dst as *mut f64, len) };
 }
-
-#[cfg(any(target_arch = "wasm32", test))]
-#[inline(always)]
-pub(crate) fn align_up(x: usize, align: usize) -> usize {
-    (x + (align - 1)) & !(align - 1)
-}

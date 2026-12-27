@@ -29,7 +29,7 @@ import { OverlaySystem, AxisTriadLayer, GridLayer, LegendLayer } from "../overla
 import type { OverlaySystemDescriptor, AxisTriadLayerDescriptor, GridLayerDescriptor, LegendLayerDescriptor } from "../overlay";
 import { PythonInterop } from "../python";
 import { ScaleService } from "../scaling";
-import { driver, frameArena, initWebAssembly, mat4, mat4d, mat4f, quat, quatd, quatf, vec3, vec3d, vec3f, WasmHeapArena, webassemblyInterop } from "../wasm";
+import { driver, initWebAssembly, mat4, mat4d, mat4f, quat, quatd, quatf, vec3, vec3d, vec3f, webassemblyInterop } from "../wasm";
 import { webgpuInterop } from "../wgsl";
 import { Camera, PerspectiveCamera, OrthographicCamera } from "../world/camera";
 import type { PerspectiveCameraDescriptor, OrthographicCameraDescriptor } from "../world/camera";
@@ -96,7 +96,7 @@ export class WasmGPU {
         this._lastTime = performance.now();
         const loop = (now: number) => {
             if (this._frameLoop !== loop) return;
-            frameArena.reset();
+            driver.frame.reset();
             const dt = (now - this._lastTime) / 1000;
             this._lastTime = now;
             const cpuStart = performance.now();
@@ -170,22 +170,6 @@ export class WasmGPU {
         return color;
     }
 
-    static createHeapArena(capBytes: number, align: number = 16): WasmHeapArena {
-        return driver.createHeapArena(capBytes, align);
-    }
-
-    createHeapArena(capBytes: number, align: number = 16): WasmHeapArena {
-        return driver.createHeapArena(capBytes, align);
-    }
-
-    static get frameArena() {
-        return frameArena;
-    }
-
-    get frameArena() {
-        return frameArena;
-    }
-
     static createSelectionStore(): SelectionStore {
         return new SelectionStore();
     }
@@ -199,7 +183,8 @@ export class WasmGPU {
         this.renderer.enableGpuTiming(desc.showGpuTime ?? true);
         const stats = new PerformanceStats({
             getGpuTimeNs: () => this.renderer.gpuTimeNs,
-            getCullingStats: () => this.renderer.cullingStats
+            getCullingStats: () => this.renderer.cullingStats,
+            getScratchBytes: () => ({ used: this.renderer.scratch.usedBytes(), cap: this.renderer.scratch.capBytes() })
         }, {
             canvas: this.renderer.canvas,
             ...desc
@@ -219,7 +204,7 @@ export class WasmGPU {
     }
 
     render(scene: Scene, camera: Camera): void {
-        if (!this._isRunning) frameArena.reset();
+        if (!this._isRunning) driver.frame.reset();
         this.renderer.render(scene, camera);
     }
 
@@ -235,9 +220,7 @@ export class WasmGPU {
     }
 
     private async warmupRender(scene: Scene, camera: Camera, picking: boolean): Promise<void> {
-        if (!this._isRunning) frameArena.reset();
         await this.renderer.compilePipelines(scene, camera, { picking });
-        if (!this._isRunning) frameArena.reset();
         this.renderer.warmResources(scene, camera);
     }
 

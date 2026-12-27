@@ -15,7 +15,7 @@ import { GlyphField } from "../world/glyphfield";
 import { NodeLink } from "../world/nodelink";
 import { SplatField } from "../world/splatfield";
 import { LatticeSpace } from "../world/latticespace";
-import { animf, driver, frameArena, mat4f, transformf, wasm } from "../wasm";
+import { animf, driver, mat4f, wasm } from "../wasm";
 import type { WasmPtr } from "../wasm";
 import pointCloudWGSL from "../../wgsl/world/pointcloud.wgsl";
 import glyphFieldWGSL from "../../wgsl/world/glyphfield.wgsl";
@@ -30,7 +30,7 @@ import sortRadixFlagsU32WGSL from "../../wgsl/compute/sort-radix-flags-u32.wgsl"
 import sortRadixScatterPairsU32WGSL from "../../wgsl/compute/sort-radix-scatter-pairs-u32.wgsl";
 import type { RendererContext } from "./context";
 import type { DrawItem, GlyphFieldDrawItem, LatticeSpaceDrawItem, LatticeSpaceSortScanLevel, LatticeSpaceSortState, NodeLinkDrawItem, PointCloudDrawItem, SortScanStep, SplatFieldDrawItem, SplatFieldSortScanLevel, SplatFieldSortState } from "./types";
-import { bindModelUniform, ensureInstanceBuffer, getObjectId } from "./resources";
+import { allocModelMatrices, bindModelUniform, ensureInstanceBuffer, getObjectId, packModelMatrices } from "./resources";
 import { bindSizedBuffer, ensureMaterialBindGroup, getBlendState, getCullMode, getOrCreatePipeline, getPremultipliedAlphaBlendState, materialSupportsInstancing } from "./materials";
 import { createComputePipeline, createRenderPipeline, findComputePipeline, findRenderPipeline, getOrCreateShaderModule } from "./pipelines";
 
@@ -93,7 +93,7 @@ export const warmSkinResources = (ctx: RendererContext, skin: Mesh["skin"]): voi
     if (ctx.framePreparedSkins.has(skin)) return;
     skin.ensureGpuResources(ctx.device, ctx.skinBindGroupLayout);
     const jointCount = skin.jointCount | 0;
-    const jointMatPtr = frameArena.allocF32(jointCount * 16) as WasmPtr;
+    const jointMatPtr = ctx.scratch.allocF32(jointCount * 16);
     animf.computeJointMatricesTo(jointMatPtr, skin.skin.jointIndicesPtr, jointCount, skin.skin.invBindPtr, TransformStore.global().worldPtr as WasmPtr, skin.meshWorldMatrixPtr);
     const bytes = driver.bytes();
     ctx.queue.writeBuffer(skin.boneBuffer!, 0, bytes, jointMatPtr, jointCount * 64);
@@ -102,12 +102,9 @@ export const warmSkinResources = (ctx: RendererContext, skin: Mesh["skin"]): voi
 };
 
 export const warmInstancedRunResources = (ctx: RendererContext, items: DrawItem[], start: number, count: number): void => {
-    const ptrsPtr = frameArena.alloc(count * 4, 4) as WasmPtr;
-    const u32 = TransformStore.global().u32();
-    const ptrsBase = ptrsPtr >>> 2;
-    for (let i = 0; i < count; i++) u32[ptrsBase + i] = items[start + i].mesh.transform.worldMatrixPtr >>> 0;
-    const outPtr = frameArena.allocF32(count * 32) as WasmPtr;
-    transformf.packModelNormalMat4FromPtrs(outPtr, ptrsPtr, count);
+    const batch = allocModelMatrices(ctx, count);
+    for (let i = 0; i < count; i++) batch.ptrs[i] = items[start + i].mesh.transform.worldMatrixPtr >>> 0;
+    const outPtr = packModelMatrices(batch, count);
     const outBytes = count * ctx.INSTANCE_STRIDE_BYTES;
     const dstOffset = ctx.instanceBufferOffset;
     const dstEnd = dstOffset + outBytes;
@@ -377,9 +374,9 @@ export const drawInstancedRun = (ctx: RendererContext, pass: GPURenderPassEncode
     const cacheIndex = ctx.instanceRunCacheIndex++;
     let cache = ctx.instanceRunCache[cacheIndex];
     const store = TransformStore.global();
-    const world = store.u32();
     let reusable = !!cache && cache.generation === ctx.instanceBufferGeneration && cache.offset === dstOffset && cache.count === count;
     if (reusable) {
+        const world = store.u32();
         for (let i = 0; i < count && reusable; i++) {
             const mesh = items[start + i].mesh;
             if (cache.meshes[i] !== mesh) { reusable = false; break; }
@@ -389,10 +386,10 @@ export const drawInstancedRun = (ctx: RendererContext, pass: GPURenderPassEncode
         }
     }
     if (!reusable) {
-        const ptrsPtr = frameArena.alloc(count * 4, 4) as WasmPtr;
-        const u32 = world;
-        const ptrsBase = ptrsPtr >>> 2;
+        const batch = allocModelMatrices(ctx, count);
+        const world = store.u32();
         if (!cache || cache.count !== count) {
+            ctx.instanceRunCache.length = cacheIndex;
             cache = { generation: ctx.instanceBufferGeneration, offset: dstOffset, count, meshes: new Array<Mesh>(count), matrices: new Uint32Array(count * 16) };
             ctx.instanceRunCache[cacheIndex] = cache;
         }
@@ -402,12 +399,11 @@ export const drawInstancedRun = (ctx: RendererContext, pass: GPURenderPassEncode
         for (let i = 0; i < count; i++) {
             const mesh = items[start + i].mesh;
             const ptr = mesh.transform.worldMatrixPtr;
-            u32[ptrsBase + i] = ptr >>> 0;
+            batch.ptrs[i] = ptr >>> 0;
             cache.meshes[i] = mesh;
             cache.matrices.set(world.subarray(ptr >>> 2, (ptr >>> 2) + 16), i * 16);
         }
-        const outPtr = frameArena.allocF32(count * 32) as WasmPtr;
-        transformf.packModelNormalMat4FromPtrs(outPtr, ptrsPtr, count);
+        const outPtr = packModelMatrices(batch, count);
         ctx.queue.writeBuffer(ctx.instanceBuffer!, dstOffset, driver.bytes(), outPtr, outBytes);
         ctx.instanceRunUploadCount++;
     }
@@ -806,7 +802,7 @@ export const encodeSplatFieldSort = (ctx: RendererContext, pass: GPUComputePassE
     const count = field.splatCount | 0;
     if (count <= 0) return null;
     ensureSplatSortCapacity(ctx, count);
-    const mvpPtr = frameArena.allocF32(16) as WasmPtr;
+    const mvpPtr = ctx.scratch.allocF32(16);
     mat4f.mul(mvpPtr, ctx.cameraUniformStagingPtr, field.transform.worldMatrixPtr as WasmPtr);
     ctx.queue.writeBuffer(state.transformBuffer, 0, driver.bytes(), mvpPtr, 16 * 4);
     const digits = SORT_RADIX * ceilDiv(count, 1024);
@@ -886,7 +882,7 @@ export const encodeSplatFieldSorts = (ctx: RendererContext, encoder: GPUCommandE
         if (!field.centerOpacityBuffer || !field.rotationBuffer || !field.scaleBuffer) continue;
         if (field.splatCount <= 0) continue;
         const state = getOrCreateSplatFieldSortState(ctx, field);
-        const signaturePtr = frameArena.allocF32(16) as WasmPtr;
+        const signaturePtr = ctx.scratch.allocF32(16);
         mat4f.mul(signaturePtr, ctx.cameraUniformStagingPtr, field.transform.worldMatrixPtr as WasmPtr);
         const signature = wasm.f32view(signaturePtr, 16);
         let unchanged = state.valid && state.lastRevision === field.sortRevision && state.lastCount === field.splatCount;
@@ -897,11 +893,11 @@ export const encodeSplatFieldSorts = (ctx: RendererContext, encoder: GPUCommandE
         computePass.end();
         if (finalIndices && state.sortedIndexBuffer) {
             encoder.copyBufferToBuffer(finalIndices, 0, state.sortedIndexBuffer, 0, field.splatCount * 4);
-            state.lastMvp.set(signature);
+            state.lastMvp.set(wasm.f32view(signaturePtr, 16));
             state.lastRevision = field.sortRevision;
             state.lastCount = field.splatCount;
-            state.valid = true;
-            state.sortCount++;
+            state.valid = false;
+            ctx.encodedSortStates.push(state);
         }
     }
 };
@@ -1188,7 +1184,7 @@ export const encodeLatticeSpaceSort = (ctx: RendererContext, pass: GPUComputePas
     const count = space.drawCellCount;
     if (space.dimensionCount !== 3 || count <= 0 || !space.uniformBuffer || !state.transformBuffer || !state.sortedIndexBuffer) return null;
     ensureLatticeSortCapacity(ctx, count);
-    const mvpPtr = frameArena.allocF32(16) as WasmPtr;
+    const mvpPtr = ctx.scratch.allocF32(16);
     mat4f.mul(mvpPtr, ctx.cameraUniformStagingPtr, space.transform.worldMatrixPtr as WasmPtr);
     ctx.queue.writeBuffer(state.transformBuffer, 0, driver.bytes(), mvpPtr, 64);
     const digits = SORT_RADIX * ceilDiv(count, 1024);
@@ -1261,7 +1257,7 @@ export const encodeLatticeSpaceSorts = (ctx: RendererContext, encoder: GPUComman
         if (space.dimensionCount !== 3 || space.drawCellCount <= 0) continue;
         ensureLatticeSpaceBindGroup(ctx, space);
         const state = getOrCreateLatticeSpaceSortState(ctx, space);
-        const signaturePtr = frameArena.allocF32(16) as WasmPtr;
+        const signaturePtr = ctx.scratch.allocF32(16);
         mat4f.mul(signaturePtr, ctx.cameraUniformStagingPtr, space.transform.worldMatrixPtr as WasmPtr);
         const signature = wasm.f32view(signaturePtr, 16);
         let unchanged = state.valid && state.lastRevision === space.sortRevision && state.lastCount === space.drawCellCount;
@@ -1272,14 +1268,19 @@ export const encodeLatticeSpaceSorts = (ctx: RendererContext, encoder: GPUComman
         pass.end();
         if (result && state.sortedIndexBuffer) {
             encoder.copyBufferToBuffer(result, 0, state.sortedIndexBuffer, 0, space.drawCellCount * 4);
-            state.lastMvp.set(signature);
+            state.lastMvp.set(wasm.f32view(signaturePtr, 16));
             state.lastRevision = space.sortRevision;
             state.lastCount = space.drawCellCount;
-            state.valid = true;
-            state.sortCount++;
+            state.valid = false;
+            ctx.encodedSortStates.push(state);
             state.identityRevision = -1;
         }
     }
+};
+
+export const commitEncodedSorts = (ctx: RendererContext): void => {
+    for (const state of ctx.encodedSortStates) { state.valid = true; state.sortCount++; }
+    ctx.encodedSortStates.length = 0;
 };
 
 export const getPointCloudBindGroupLayout = (ctx: RendererContext): GPUBindGroupLayout => {

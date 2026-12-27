@@ -15,7 +15,7 @@ import { SplatField } from "../world/splatfield";
 import { GlyphField } from "../world/glyphfield";
 import { NodeLink } from "../world/nodelink";
 import { LatticeSpace } from "../world/latticespace";
-import { cullf, frameArena, frustumf, wasm } from "../wasm";
+import { cullf, wasm } from "../wasm";
 import type { WasmPtr } from "../wasm";
 import type { RendererContext } from "./context";
 import type { DrawItem, GlyphFieldDrawItem, LatticeSpaceDrawItem, NodeLinkDrawItem, PointCloudDrawItem, SplatFieldDrawItem, TransparentDrawItem } from "./types";
@@ -118,35 +118,6 @@ export const acquireLatticeSpaceDrawItem = (ctx: RendererContext): LatticeSpaceD
     return item;
 };
 
-export const ensureCullingCapacity = (ctx: RendererContext, count: number): void => {
-    if (count <= ctx.cullCapacity) return;
-    let cap = Math.max(1, ctx.cullCapacity);
-    while (cap < count) cap *= 2;
-    const centersPtr = wasm.allocF32(cap * 3) as WasmPtr;
-    if (!centersPtr) throw new Error(`Renderer culling center allocation failed (${cap * 3} f32 elements).`);
-    const radiiPtr = wasm.allocF32(cap) as WasmPtr;
-    if (!radiiPtr) { wasm.freeF32(centersPtr, cap * 3); throw new Error(`Renderer culling radius allocation failed (${cap} f32 elements).`); }
-    const oldCentersPtr = ctx.cullCentersPtr;
-    const oldRadiiPtr = ctx.cullRadiiPtr;
-    const oldCap = ctx.cullCapacity;
-    ctx.cullCentersPtr = centersPtr;
-    ctx.cullRadiiPtr = radiiPtr;
-    ctx.cullCapacity = cap;
-    if (oldCentersPtr) wasm.freeF32(oldCentersPtr, oldCap * 3);
-    if (oldRadiiPtr) wasm.freeF32(oldRadiiPtr, oldCap);
-};
-
-export const destroyCullingScratch = (ctx: RendererContext): void => {
-    const centersPtr = ctx.cullCentersPtr;
-    const radiiPtr = ctx.cullRadiiPtr;
-    const cap = ctx.cullCapacity;
-    if (centersPtr) wasm.freeF32(centersPtr, cap * 3);
-    if (radiiPtr) wasm.freeF32(radiiPtr, cap);
-    ctx.cullCentersPtr = 0;
-    ctx.cullRadiiPtr = 0;
-    ctx.cullCapacity = 0;
-};
-
 export const recordFrustumCounts = (ctx: RendererContext, tested: number, visible: number): void => {
     ctx.frameFrustumTested += tested;
     ctx.frameFrustumVisible += visible;
@@ -180,6 +151,69 @@ const isSkinnedMeshInFrustum = (f32: Float32Array, planesPtr: WasmPtr, mesh: Mes
     return true;
 };
 
+type CullSphere = {
+    readonly boundsCenter: ArrayLike<number>;
+    readonly boundsRadius: number;
+};
+
+export type WorldSphereBatch = {
+    worldPtrsPtr: WasmPtr;
+    localCentersPtr: WasmPtr;
+    localRadiiPtr: WasmPtr;
+    centersPtr: WasmPtr;
+    radiiPtr: WasmPtr;
+    visiblePtr: WasmPtr;
+    worldPtrs: Uint32Array;
+    localCenters: Float32Array;
+    localRadii: Float32Array;
+};
+
+export const allocWorldSpheres = (ctx: RendererContext, count: number): WorldSphereBatch => {
+    const worldPtrsPtr = ctx.scratch.alloc(count * 4, 4);
+    const localCentersPtr = ctx.scratch.allocF32(count * 3);
+    const localRadiiPtr = ctx.scratch.allocF32(count);
+    const centersPtr = ctx.scratch.allocF32(count * 3);
+    const radiiPtr = ctx.scratch.allocF32(count);
+    const visiblePtr = ctx.scratch.alloc(count * 4, 4);
+    return {
+        worldPtrsPtr, localCentersPtr, localRadiiPtr, centersPtr, radiiPtr, visiblePtr,
+        worldPtrs: wasm.u32view(worldPtrsPtr, count),
+        localCenters: wasm.f32view(localCentersPtr, count * 3),
+        localRadii: wasm.f32view(localRadiiPtr, count)
+    };
+};
+
+export const transformWorldSpheres = (batch: WorldSphereBatch, count: number): void => cullf.prepareWorldSpheresFromPtrs(batch.centersPtr, batch.radiiPtr, batch.worldPtrsPtr, batch.localCentersPtr, batch.localRadiiPtr, count);
+
+const cullObjects = <T extends { transform: { worldMatrixPtr: number } }>(ctx: RendererContext, objects: T[], sphereOf: (object: T) => CullSphere): T[] => {
+    if (!ctx.frustumCullingEnabled || objects.length === 0) { recordFrustumCounts(ctx, objects.length, objects.length); return objects; }
+    const batch = allocWorldSpheres(ctx, objects.length);
+    const { worldPtrs, localCenters, localRadii } = batch;
+    const bounded: T[] = [];
+    const unbounded: T[] = [];
+    for (const object of objects) {
+        const { boundsCenter, boundsRadius } = sphereOf(object);
+        if (!(boundsRadius > 0)) { unbounded.push(object); continue; }
+        const i = bounded.push(object) - 1;
+        const base = i * 3;
+        worldPtrs[i] = object.transform.worldMatrixPtr >>> 0;
+        localCenters[base + 0] = boundsCenter[0];
+        localCenters[base + 1] = boundsCenter[1];
+        localCenters[base + 2] = boundsCenter[2];
+        localRadii[i] = boundsRadius;
+    }
+    const visible: T[] = [];
+    if (bounded.length > 0) {
+        transformWorldSpheres(batch, bounded.length);
+        const visibleCount = cullf.spheresFrustum(batch.visiblePtr, batch.centersPtr, batch.radiiPtr, bounded.length, ctx.frustumPlanesPtr);
+        const indices = wasm.u32view(batch.visiblePtr, visibleCount);
+        for (let i = 0; i < visibleCount; i++) visible.push(bounded[indices[i]]);
+    }
+    for (const object of unbounded) visible.push(object);
+    recordFrustumCounts(ctx, objects.length, visible.length);
+    return visible;
+};
+
 export const buildDrawLists = (ctx: RendererContext, scene: Scene, camera: Camera): void => {
     ctx.drawItemPoolUsed = 0;
     ctx.opaqueDrawList.length = 0;
@@ -194,7 +228,7 @@ export const buildDrawLists = (ctx: RendererContext, scene: Scene, camera: Camer
     }
     const count = candidates.length;
     if (count === 0) return;
-    if (ctx.frustumCullingEnabled) ensureCullingCapacity(ctx, count);
+    const batch = ctx.frustumCullingEnabled ? allocWorldSpheres(ctx, count) : null;
     let visibleIndicesBase = 0;
     let visibleCount = count;
     const store = TransformStore.global();
@@ -204,13 +238,8 @@ export const buildDrawLists = (ctx: RendererContext, scene: Scene, camera: Camer
     const camX = storeF32[camWb + 12];
     const camY = storeF32[camWb + 13];
     const camZ = storeF32[camWb + 14];
-    if (ctx.frustumCullingEnabled) {
-        const worldPtrsPtr = frameArena.alloc(count * 4, 4) as WasmPtr;
-        const localCentersPtr = frameArena.allocF32(count * 3) as WasmPtr;
-        const localRadiiPtr = frameArena.allocF32(count) as WasmPtr;
-        const worldPtrs = storeU32.subarray(worldPtrsPtr >>> 2, (worldPtrsPtr >>> 2) + count);
-        const localCenters = storeF32.subarray(localCentersPtr >>> 2, (localCentersPtr >>> 2) + count * 3);
-        const localRadii = storeF32.subarray(localRadiiPtr >>> 2, (localRadiiPtr >>> 2) + count);
+    if (batch) {
+        const { worldPtrs, localCenters, localRadii } = batch;
         for (let i = 0; i < count; i++) {
             const mesh = candidates[i];
             const bounds = getMeshLocalBoundsSource(mesh);
@@ -222,13 +251,10 @@ export const buildDrawLists = (ctx: RendererContext, scene: Scene, camera: Camer
             localCenters[centerBase + 2] = lc[2];
             localRadii[i] = bounds.boundsRadius;
         }
-        cullf.prepareWorldSpheresFromPtrs(ctx.cullCentersPtr, ctx.cullRadiiPtr, worldPtrsPtr, localCentersPtr, localRadiiPtr, count);
-        const frustumPtr = frameArena.allocF32(24) as WasmPtr;
-        frustumf.writePlanesFromViewProjection(frustumPtr, ctx.cameraUniformStagingPtr);
-        for (let i = 0; i < count; i++) if (isSkinnedMesh(ctx, candidates[i])) storeF32[(ctx.cullRadiiPtr >>> 2) + i] = isSkinnedMeshInFrustum(storeF32, frustumPtr, candidates[i]) ? Infinity : -1;
-        const outPtr = frameArena.alloc(count * 4, 4) as WasmPtr;
-        visibleCount = cullf.spheresFrustum(outPtr, ctx.cullCentersPtr, ctx.cullRadiiPtr, count, frustumPtr);
-        visibleIndicesBase = outPtr >>> 2;
+        transformWorldSpheres(batch, count);
+        for (let i = 0; i < count; i++) if (isSkinnedMesh(ctx, candidates[i])) storeF32[(batch.radiiPtr >>> 2) + i] = isSkinnedMeshInFrustum(storeF32, ctx.frustumPlanesPtr, candidates[i]) ? Infinity : -1;
+        visibleCount = cullf.spheresFrustum(batch.visiblePtr, batch.centersPtr, batch.radiiPtr, count, ctx.frustumPlanesPtr);
+        visibleIndicesBase = batch.visiblePtr >>> 2;
     }
     recordFrustumCounts(ctx, count, visibleCount);
     const pushMesh = (mesh: Mesh): void => {
@@ -286,53 +312,12 @@ export const buildPointCloudDrawLists = (ctx: RendererContext, scene: Scene): vo
         ctx.cullPointCloudScratch.push(pc);
     }
     if (ctx.cullPointCloudScratch.length === 0) return;
-    if (ctx.frustumCullingEnabled) ensureCullingCapacity(ctx, ctx.cullPointCloudScratch.length);
-    const ts = TransformStore.global();
-    const storeF32 = ts.f32();
-    const storeU32 = ts.u32();
+    const visible = cullObjects(ctx, ctx.cullPointCloudScratch, (pc) => pc);
+    const storeF32 = TransformStore.global().f32();
     const camBase = ctx.cameraUniformStagingPtr >>> 2;
     const camX = storeF32[camBase + 16];
     const camY = storeF32[camBase + 17];
     const camZ = storeF32[camBase + 18];
-    const visible: PointCloud[] = [];
-    if (ctx.frustumCullingEnabled) {
-        const bounded: PointCloud[] = [];
-        const unbounded: PointCloud[] = [];
-        for (const pc of ctx.cullPointCloudScratch) {
-            if (pc.boundsRadius > 0) bounded.push(pc);
-            else unbounded.push(pc);
-        }
-        if (bounded.length > 0) {
-            const bcount = bounded.length;
-            const worldPtrsPtr = frameArena.alloc(bcount * 4, 4) as WasmPtr;
-            const localCentersPtr = frameArena.allocF32(bcount * 3) as WasmPtr;
-            const localRadiiPtr = frameArena.allocF32(bcount) as WasmPtr;
-            const worldPtrs = storeU32.subarray(worldPtrsPtr >>> 2, (worldPtrsPtr >>> 2) + bcount);
-            const localCenters = storeF32.subarray(localCentersPtr >>> 2, (localCentersPtr >>> 2) + bcount * 3);
-            const localRadii = storeF32.subarray(localRadiiPtr >>> 2, (localRadiiPtr >>> 2) + bcount);
-            for (let i = 0; i < bounded.length; i++) {
-                const pc = bounded[i];
-                const cx = pc.boundsCenter[0];
-                const cy = pc.boundsCenter[1];
-                const cz = pc.boundsCenter[2];
-                const base = i * 3;
-                worldPtrs[i] = pc.transform.worldMatrixPtr >>> 0;
-                localCenters[base + 0] = cx;
-                localCenters[base + 1] = cy;
-                localCenters[base + 2] = cz;
-                localRadii[i] = pc.boundsRadius;
-            }
-            cullf.prepareWorldSpheresFromPtrs(ctx.cullCentersPtr, ctx.cullRadiiPtr, worldPtrsPtr, localCentersPtr, localRadiiPtr, bcount);
-            const frustumPtr = frameArena.allocF32(24) as WasmPtr;
-            frustumf.writePlanesFromViewProjection(frustumPtr, ctx.cameraUniformStagingPtr);
-            const outPtr = frameArena.alloc(bounded.length * 4, 4) as WasmPtr;
-            const numVisible = cullf.spheresFrustum(outPtr, ctx.cullCentersPtr, ctx.cullRadiiPtr, bounded.length, frustumPtr);
-            const outBase = outPtr >>> 2;
-            for (let i = 0; i < numVisible; i++) visible.push(bounded[storeU32[outBase + i]]);
-        }
-        for (const pc of unbounded) visible.push(pc);
-    } else for (const pc of ctx.cullPointCloudScratch) visible.push(pc);
-    recordFrustumCounts(ctx, ctx.cullPointCloudScratch.length, visible.length);
     for (const pc of visible) {
         const pipeline = getOrCreatePointCloudPipeline(ctx, pc);
         const pipelineId = getObjectId(ctx, pipeline);
@@ -366,74 +351,36 @@ export const buildPointCloudDrawLists = (ctx: RendererContext, scene: Scene): vo
 
 export const buildSplatFieldDrawLists = (ctx: RendererContext, scene: Scene, camera: Camera): void => {
     const sceneFields = new Set(scene.splatFields);
-    for (const [field, state] of ctx.splatFieldSortStates) {
-        if (sceneFields.has(field)) continue;
-        destroySplatFieldSortState(ctx, field, state);
-        ctx.splatFieldSortStates.delete(field);
+    for (const [sf, state] of ctx.splatFieldSortStates) {
+        if (sceneFields.has(sf)) continue;
+        destroySplatFieldSortState(ctx, sf, state);
+        ctx.splatFieldSortStates.delete(sf);
     }
     ctx.splatFieldDrawItemPoolUsed = 0;
     ctx.transparentSplatFieldDrawList.length = 0;
     ctx.cullSplatFieldScratch.length = 0;
-    for (const field of scene.splatFields) {
-        if (!field.visible) continue;
-        if (field.splatCount <= 0) continue;
-        ctx.cullSplatFieldScratch.push(field);
+    for (const sf of scene.splatFields) {
+        if (!sf.visible) continue;
+        if (sf.splatCount <= 0) continue;
+        ctx.cullSplatFieldScratch.push(sf);
     }
     if (ctx.cullSplatFieldScratch.length === 0) return;
-    if (ctx.frustumCullingEnabled) ensureCullingCapacity(ctx, ctx.cullSplatFieldScratch.length);
-    const ts = TransformStore.global();
-    const f32 = ts.f32();
+    const visible = cullObjects(ctx, ctx.cullSplatFieldScratch, (sf) => sf);
+    const f32 = TransformStore.global().f32();
     const camX = camera.position[0];
     const camY = camera.position[1];
     const camZ = camera.position[2];
-    const visible: SplatField[] = [];
-    if (ctx.frustumCullingEnabled) {
-        const bounded: SplatField[] = [];
-        const unbounded: SplatField[] = [];
-        for (const field of ctx.cullSplatFieldScratch) {
-            if (field.boundsRadius > 0) bounded.push(field);
-            else unbounded.push(field);
-        }
-        if (bounded.length > 0) {
-            const bcount = bounded.length;
-            const worldPtrsPtr = frameArena.alloc(bcount * 4, 4) as WasmPtr;
-            const localCentersPtr = frameArena.allocF32(bcount * 3) as WasmPtr;
-            const localRadiiPtr = frameArena.allocF32(bcount) as WasmPtr;
-            const worldPtrs = ts.u32().subarray(worldPtrsPtr >>> 2, (worldPtrsPtr >>> 2) + bcount);
-            const localCenters = ts.f32().subarray(localCentersPtr >>> 2, (localCentersPtr >>> 2) + bcount * 3);
-            const localRadii = ts.f32().subarray(localRadiiPtr >>> 2, (localRadiiPtr >>> 2) + bcount);
-            for (let i = 0; i < bounded.length; i++) {
-                const field = bounded[i];
-                const base = i * 3;
-                worldPtrs[i] = field.transform.worldMatrixPtr >>> 0;
-                localCenters[base + 0] = field.boundsCenter[0];
-                localCenters[base + 1] = field.boundsCenter[1];
-                localCenters[base + 2] = field.boundsCenter[2];
-                localRadii[i] = field.boundsRadius;
-            }
-            cullf.prepareWorldSpheresFromPtrs(ctx.cullCentersPtr, ctx.cullRadiiPtr, worldPtrsPtr, localCentersPtr, localRadiiPtr, bcount);
-            const planesPtr = frameArena.allocF32(24) as WasmPtr;
-            frustumf.writePlanesFromViewProjection(planesPtr, ctx.cameraUniformStagingPtr);
-            const outPtr = frameArena.alloc(bounded.length * 4, 4) as WasmPtr;
-            const numVisible = cullf.spheresFrustum(outPtr, ctx.cullCentersPtr, ctx.cullRadiiPtr, bounded.length, planesPtr);
-            const u32 = ts.u32();
-            const outBase = outPtr >>> 2;
-            for (let i = 0; i < numVisible; i++) visible.push(bounded[u32[outBase + i]]);
-        }
-        for (const field of unbounded) visible.push(field);
-    } else for (const field of ctx.cullSplatFieldScratch) visible.push(field);
-    recordFrustumCounts(ctx, ctx.cullSplatFieldScratch.length, visible.length);
-    for (const field of visible) {
+    for (const sf of visible) {
         const pipeline = getOrCreateSplatFieldPipeline(ctx);
         const item = acquireSplatFieldDrawItem(ctx);
-        item.field = field;
+        item.field = sf;
         item.pipeline = pipeline;
         item.pipelineId = getObjectId(ctx, pipeline);
-        item.fieldId = getObjectId(ctx, field);
-        const worldBase = field.transform.worldMatrixPtr >>> 2;
-        const cx = field.boundsCenter[0];
-        const cy = field.boundsCenter[1];
-        const cz = field.boundsCenter[2];
+        item.fieldId = getObjectId(ctx, sf);
+        const worldBase = sf.transform.worldMatrixPtr >>> 2;
+        const cx = sf.boundsCenter[0];
+        const cy = sf.boundsCenter[1];
+        const cz = sf.boundsCenter[2];
         const cwx = f32[worldBase + 0] * cx + f32[worldBase + 4] * cy + f32[worldBase + 8] * cz + f32[worldBase + 12];
         const cwy = f32[worldBase + 1] * cx + f32[worldBase + 5] * cy + f32[worldBase + 9] * cz + f32[worldBase + 13];
         const cwz = f32[worldBase + 2] * cx + f32[worldBase + 6] * cy + f32[worldBase + 10] * cz + f32[worldBase + 14];
@@ -457,52 +404,11 @@ export const buildGlyphFieldDrawLists = (ctx: RendererContext, scene: Scene, cam
         ctx.cullGlyphFieldScratch.push(gf);
     }
     if (ctx.cullGlyphFieldScratch.length === 0) return;
-    if (ctx.frustumCullingEnabled) ensureCullingCapacity(ctx, ctx.cullGlyphFieldScratch.length);
-    const store = TransformStore.global();
-    const f32 = store.f32();
+    const visible = cullObjects(ctx, ctx.cullGlyphFieldScratch, (gf) => gf);
+    const f32 = TransformStore.global().f32();
     const camX = camera.position[0];
     const camY = camera.position[1];
     const camZ = camera.position[2];
-    const visible: GlyphField[] = [];
-    if (ctx.frustumCullingEnabled) {
-        const bounded: GlyphField[] = [];
-        const unbounded: GlyphField[] = [];
-        for (const gf of ctx.cullGlyphFieldScratch) {
-            if (gf.boundsRadius > 0) bounded.push(gf);
-            else unbounded.push(gf);
-        }
-        if (bounded.length > 0) {
-            const bcount = bounded.length;
-            const worldPtrsPtr = frameArena.alloc(bcount * 4, 4) as WasmPtr;
-            const localCentersPtr = frameArena.allocF32(bcount * 3) as WasmPtr;
-            const localRadiiPtr = frameArena.allocF32(bcount) as WasmPtr;
-            const worldPtrs = store.u32().subarray(worldPtrsPtr >>> 2, (worldPtrsPtr >>> 2) + bcount);
-            const localCenters = store.f32().subarray(localCentersPtr >>> 2, (localCentersPtr >>> 2) + bcount * 3);
-            const localRadii = store.f32().subarray(localRadiiPtr >>> 2, (localRadiiPtr >>> 2) + bcount);
-            for (let i = 0; i < bounded.length; i++) {
-                const field = bounded[i];
-                const cx = field.boundsCenter[0];
-                const cy = field.boundsCenter[1];
-                const cz = field.boundsCenter[2];
-                const base = i * 3;
-                worldPtrs[i] = field.transform.worldMatrixPtr >>> 0;
-                localCenters[base + 0] = cx;
-                localCenters[base + 1] = cy;
-                localCenters[base + 2] = cz;
-                localRadii[i] = field.boundsRadius;
-            }
-            cullf.prepareWorldSpheresFromPtrs(ctx.cullCentersPtr, ctx.cullRadiiPtr, worldPtrsPtr, localCentersPtr, localRadiiPtr, bcount);
-            const planesPtr = frameArena.allocF32(24) as WasmPtr;
-            frustumf.writePlanesFromViewProjection(planesPtr, ctx.cameraUniformStagingPtr);
-            const outPtr = frameArena.alloc(bounded.length * 4, 4) as WasmPtr;
-            const numVisible = cullf.spheresFrustum(outPtr, ctx.cullCentersPtr, ctx.cullRadiiPtr, bounded.length, planesPtr);
-            const u32 = store.u32();
-            const outBase = outPtr >>> 2;
-            for (let i = 0; i < numVisible; i++) visible.push(bounded[u32[outBase + i]]);
-        }
-        for (const gf of unbounded) visible.push(gf);
-    } else for (const gf of ctx.cullGlyphFieldScratch) visible.push(gf);
-    recordFrustumCounts(ctx, ctx.cullGlyphFieldScratch.length, visible.length);
     for (const gf of visible) {
         const geometry = gf.geometry;
         const pipeline = getOrCreateGlyphFieldPipeline(ctx, gf);
@@ -546,53 +452,17 @@ export const buildNodeLinkDrawLists = (ctx: RendererContext, scene: Scene, camer
     ctx.opaqueNodeLinkDrawList.length = 0;
     ctx.transparentNodeLinkDrawList.length = 0;
     ctx.cullNodeLinkScratch.length = 0;
-    for (const link of scene.nodeLinks) {
-        if (!link.visible) continue;
-        if (link.nodeCount <= 0 && link.edgeCount <= 0) continue;
-        ctx.cullNodeLinkScratch.push(link);
+    for (const nl of scene.nodeLinks) {
+        if (!nl.visible) continue;
+        if (nl.nodeCount <= 0 && nl.edgeCount <= 0) continue;
+        ctx.cullNodeLinkScratch.push(nl);
     }
     if (ctx.cullNodeLinkScratch.length === 0) return;
     const ts = TransformStore.global();
+    const visible = cullObjects(ctx, ctx.cullNodeLinkScratch, (nl) => nl);
     const camX = camera.position[0];
     const camY = camera.position[1];
     const camZ = camera.position[2];
-    const visible: NodeLink[] = [];
-    if (ctx.frustumCullingEnabled) {
-        const bounded: NodeLink[] = [];
-        const unbounded: NodeLink[] = [];
-        for (const link of ctx.cullNodeLinkScratch) {
-            if (link.boundsRadius > 0) bounded.push(link);
-            else unbounded.push(link);
-        }
-        if (bounded.length > 0) {
-            ensureCullingCapacity(ctx, bounded.length);
-            const bcount = bounded.length;
-            const worldPtrsPtr = frameArena.alloc(bcount * 4, 4) as WasmPtr;
-            const localCentersPtr = frameArena.allocF32(bcount * 3) as WasmPtr;
-            const localRadiiPtr = frameArena.allocF32(bcount) as WasmPtr;
-            const worldPtrs = ts.u32().subarray(worldPtrsPtr >>> 2, (worldPtrsPtr >>> 2) + bcount);
-            const localCenters = ts.f32().subarray(localCentersPtr >>> 2, (localCentersPtr >>> 2) + bcount * 3);
-            const localRadii = ts.f32().subarray(localRadiiPtr >>> 2, (localRadiiPtr >>> 2) + bcount);
-            for (let i = 0; i < bounded.length; i++) {
-                const link = bounded[i];
-                worldPtrs[i] = link.transform.worldMatrixPtr >>> 0;
-                localCenters[i * 3 + 0] = link.boundsCenter[0];
-                localCenters[i * 3 + 1] = link.boundsCenter[1];
-                localCenters[i * 3 + 2] = link.boundsCenter[2];
-                localRadii[i] = link.boundsRadius;
-            }
-            cullf.prepareWorldSpheresFromPtrs(ctx.cullCentersPtr, ctx.cullRadiiPtr, worldPtrsPtr, localCentersPtr, localRadiiPtr, bcount);
-            const planesPtr = frameArena.allocF32(24) as WasmPtr;
-            frustumf.writePlanesFromViewProjection(planesPtr, ctx.cameraUniformStagingPtr);
-            const outPtr = frameArena.alloc(bounded.length * 4, 4) as WasmPtr;
-            const numVisible = cullf.spheresFrustum(outPtr, ctx.cullCentersPtr, ctx.cullRadiiPtr, bounded.length, planesPtr);
-            const u32 = ts.u32();
-            const outBase = outPtr >>> 2;
-            for (let i = 0; i < numVisible; i++) visible.push(bounded[u32[outBase + i]]);
-        }
-        for (const link of unbounded) visible.push(link);
-    } else for (const link of ctx.cullNodeLinkScratch) visible.push(link);
-    recordFrustumCounts(ctx, ctx.cullNodeLinkScratch.length, visible.length);
     const pushItem = (link: NodeLink, passKind: NodeLinkDrawItem["passKind"], geometry: Geometry | null): void => {
         const pipeline = getOrCreateNodeLinkPipeline(ctx, link, passKind);
         const item = acquireNodeLinkDrawItem(ctx);
@@ -618,14 +488,14 @@ export const buildNodeLinkDrawLists = (ctx: RendererContext, scene: Scene, camer
         if (link.blendMode === BlendMode.Opaque) ctx.opaqueNodeLinkDrawList.push(item);
         else ctx.transparentNodeLinkDrawList.push(item);
     };
-    for (const link of visible) {
-        if (link.nodeCount > 0) {
-            if (link.nodeGeometryMode === "points") pushItem(link, "node-points", null);
-            else pushItem(link, "node-solid", getNodeLinkNodeGeometry(ctx, link.nodeGeometryMode));
+    for (const nl of visible) {
+        if (nl.nodeCount > 0) {
+            if (nl.nodeGeometryMode === "points") pushItem(nl, "node-points", null);
+            else pushItem(nl, "node-solid", getNodeLinkNodeGeometry(ctx, nl.nodeGeometryMode));
         }
-        if (link.edgeCount > 0) {
-            if (link.edgeGeometryMode === "lines") pushItem(link, "edge-lines", null);
-            else pushItem(link, "edge-cylinders", getNodeLinkLinkGeometry(ctx));
+        if (nl.edgeCount > 0) {
+            if (nl.edgeGeometryMode === "lines") pushItem(nl, "edge-lines", null);
+            else pushItem(nl, "edge-cylinders", getNodeLinkLinkGeometry(ctx));
         }
     }
     ctx.opaqueNodeLinkDrawList.sort((a, b) => a.pipelineId - b.pipelineId || a.geometryId - b.geometryId || a.linkId - b.linkId);
@@ -634,58 +504,32 @@ export const buildNodeLinkDrawLists = (ctx: RendererContext, scene: Scene, camer
 
 export const buildLatticeSpaceDrawLists = (ctx: RendererContext, scene: Scene, camera: Camera): void => {
     const sceneSpaces = new Set(scene.latticeSpaces);
-    for (const [space, state] of ctx.latticeSpaceSortStates) {
-        if (sceneSpaces.has(space)) continue;
-        destroyLatticeSpaceSortState(ctx, space, state);
-        ctx.latticeSpaceSortStates.delete(space);
+    for (const [ls, state] of ctx.latticeSpaceSortStates) {
+        if (sceneSpaces.has(ls)) continue;
+        destroyLatticeSpaceSortState(ctx, ls, state);
+        ctx.latticeSpaceSortStates.delete(ls);
     }
     ctx.latticeSpaceDrawItemPoolUsed = 0;
     ctx.opaqueLatticeSpaceDrawList.length = 0;
     ctx.transparentLatticeSpaceDrawList.length = 0;
     ctx.cullLatticeSpaceScratch.length = 0;
-    for (const space of scene.latticeSpaces) if (space.visible && space.drawCellCount > 0 && (space.hasData || space.colorMode === "solid")) ctx.cullLatticeSpaceScratch.push(space);
-    const visible: LatticeSpace[] = [];
-    if (ctx.frustumCullingEnabled && ctx.cullLatticeSpaceScratch.length > 0) {
-        const count = ctx.cullLatticeSpaceScratch.length;
-        ensureCullingCapacity(ctx, count);
-        const store = TransformStore.global();
-        const worldPtrsPtr = frameArena.alloc(count * 4, 4) as WasmPtr;
-        const centersPtr = frameArena.allocF32(count * 3) as WasmPtr;
-        const radiiPtr = frameArena.allocF32(count) as WasmPtr;
-        const worldPtrs = store.u32().subarray(worldPtrsPtr >>> 2, (worldPtrsPtr >>> 2) + count);
-        const centers = store.f32().subarray(centersPtr >>> 2, (centersPtr >>> 2) + count * 3);
-        const radii = store.f32().subarray(radiiPtr >>> 2, (radiiPtr >>> 2) + count);
-        for (let i = 0; i < count; i++) {
-            const space = ctx.cullLatticeSpaceScratch[i];
-            const bounds = space.getLocalBounds();
-            worldPtrs[i] = space.transform.worldMatrixPtr >>> 0;
-            centers[i * 3] = bounds.sphereCenter[0];
-            centers[i * 3 + 1] = bounds.sphereCenter[1];
-            centers[i * 3 + 2] = bounds.sphereCenter[2];
-            radii[i] = bounds.sphereRadius;
-        }
-        cullf.prepareWorldSpheresFromPtrs(ctx.cullCentersPtr, ctx.cullRadiiPtr, worldPtrsPtr, centersPtr, radiiPtr, count);
-        const planesPtr = frameArena.allocF32(24) as WasmPtr;
-        frustumf.writePlanesFromViewProjection(planesPtr, ctx.cameraUniformStagingPtr);
-        const outPtr = frameArena.alloc(count * 4, 4) as WasmPtr;
-        const visibleCount = cullf.spheresFrustum(outPtr, ctx.cullCentersPtr, ctx.cullRadiiPtr, count, planesPtr);
-        const out = store.u32();
-        for (let i = 0; i < visibleCount; i++) visible.push(ctx.cullLatticeSpaceScratch[out[(outPtr >>> 2) + i]]);
-    } else visible.push(...ctx.cullLatticeSpaceScratch);
-    recordFrustumCounts(ctx, ctx.cullLatticeSpaceScratch.length, visible.length);
-    for (const space of visible) {
-        const pipeline = getOrCreateLatticeSpacePipeline(ctx, space);
+    for (const ls of scene.latticeSpaces) {
+        if (ls.visible && ls.drawCellCount > 0 && (ls.hasData || ls.colorMode === "solid")) ctx.cullLatticeSpaceScratch.push(ls);
+    }
+    const visible = cullObjects(ctx, ctx.cullLatticeSpaceScratch, (ls) => { const { sphereCenter, sphereRadius } = ls.getLocalBounds(); return { boundsCenter: sphereCenter, boundsRadius: sphereRadius }; });
+    for (const ls of visible) {
+        const pipeline = getOrCreateLatticeSpacePipeline(ctx, ls);
         const item = acquireLatticeSpaceDrawItem(ctx);
-        item.space = space;
+        item.space = ls;
         item.pipeline = pipeline;
         item.pipelineId = getObjectId(ctx, pipeline);
-        item.spaceId = getObjectId(ctx, space);
-        const bounds = space.getWorldBounds();
+        item.spaceId = getObjectId(ctx, ls);
+        const bounds = ls.getWorldBounds();
         const dx = bounds.sphereCenter[0] - camera.position[0];
         const dy = bounds.sphereCenter[1] - camera.position[1];
         const dz = bounds.sphereCenter[2] - camera.position[2];
         item.sortKey = dx * dx + dy * dy + dz * dz;
-        if (space.blendMode === BlendMode.Opaque) ctx.opaqueLatticeSpaceDrawList.push(item); else ctx.transparentLatticeSpaceDrawList.push(item);
+        if (ls.blendMode === BlendMode.Opaque) ctx.opaqueLatticeSpaceDrawList.push(item); else ctx.transparentLatticeSpaceDrawList.push(item);
     }
     ctx.opaqueLatticeSpaceDrawList.sort((a, b) => a.pipelineId - b.pipelineId || a.spaceId - b.spaceId);
     ctx.transparentLatticeSpaceDrawList.sort(compareTransparentDrawItems);

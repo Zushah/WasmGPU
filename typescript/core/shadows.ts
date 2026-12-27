@@ -6,8 +6,7 @@
 
 import { StandardMaterial, UnlitMaterial } from "../graphics/material";
 import { getShadowRuntimeState, setShadowRuntimeClean, ShadowRuntimeState } from "../effects/shadows";
-import { driver, frameArena, transformf, wasm } from "../wasm";
-import type { WasmPtr } from "../wasm";
+import { driver, wasm } from "../wasm";
 import { Camera, OrthographicCamera, PerspectiveCamera } from "../world/camera";
 import { DirectionalLight, resolveLightDirection } from "../world/light";
 import { getMeshLocalBoundsSource, getMeshVertexBuffers, hasMeshMorphRuntime, Mesh } from "../world/mesh";
@@ -16,6 +15,7 @@ import { TransformStore } from "./transform";
 import type { RendererContext } from "./context";
 import { warmSkinResources } from "./objects";
 import { createRenderPipeline, findRenderPipeline, getOrCreateShaderModule } from "./pipelines";
+import { allocModelMatrices, packModelMatrices } from "./resources";
 import shadowCasterWGSL from "../../wgsl/effects/shadow-caster.wgsl";
 import shadowCasterInstancedWGSL from "../../wgsl/effects/shadow-caster-instanced.wgsl";
 import shadowCasterSkinnedWGSL from "../../wgsl/effects/shadow-caster-skinned.wgsl";
@@ -227,7 +227,13 @@ export class RendererShadows {
                 } else pass.draw(geometry.vertexCount, caster.instanceCount);
             }
             pass.end();
-            if (view.light) { this.layerOwners[view.layer] = view.light; setShadowRuntimeClean(this.ctx.effects.shadows, view.light); }
+        }
+    }
+
+    commit(): void {
+        for (let i = 0; i < this.activeViewsUsed; i++) {
+            const view = this.activeViews[i];
+            if (view.update && view.light) { this.layerOwners[view.layer] = view.light; setShadowRuntimeClean(this.ctx.effects.shadows, view.light); }
         }
     }
 
@@ -484,8 +490,7 @@ export class RendererShadows {
         }
         this.ensureModelCapacity(Math.max(1, this.castersUsed));
         this.modelScratch.fill(0, 0, this.castersUsed * DYNAMIC_UNIFORM_STRIDE_FLOATS);
-        const store = TransformStore.global();
-        const storeF32 = store.f32();
+        const storeF32 = TransformStore.global().f32();
         for (let i = 0; i < this.castersUsed; i++) {
             const source = this.casters[i].mesh!.transform.worldMatrixPtr >>> 2;
             const destination = i * DYNAMIC_UNIFORM_STRIDE_FLOATS;
@@ -519,12 +524,9 @@ export class RendererShadows {
             const caster = this.casters[i];
             if (caster.instanceCount <= 1) continue;
             const count = caster.instanceCount;
-            const ptrsPtr = frameArena.alloc(count * 4, 4) as WasmPtr;
-            const ptrs = store.u32();
-            const ptrBase = ptrsPtr >>> 2;
-            for (let j = 0; j < count; j++) ptrs[ptrBase + j] = this.casters[i + j].mesh!.transform.worldMatrixPtr >>> 0;
-            const outPtr = frameArena.allocF32(count * 32) as WasmPtr;
-            transformf.packModelNormalMat4FromPtrs(outPtr, ptrsPtr, count);
+            const batch = allocModelMatrices(this.ctx, count);
+            for (let j = 0; j < count; j++) batch.ptrs[j] = this.casters[i + j].mesh!.transform.worldMatrixPtr >>> 0;
+            const outPtr = packModelMatrices(batch, count);
             const byteLength = count * this.ctx.INSTANCE_STRIDE_BYTES;
             this.ctx.queue.writeBuffer(this.instanceBuffer!, caster.instanceOffset, driver.bytes(), outPtr, byteLength);
         }

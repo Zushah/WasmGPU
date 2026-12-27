@@ -5,7 +5,7 @@
  */
 
 import assert from "./utils/assert.js";
-import { PythonInterop, WasmGPU, WasmMemoryView, WasmModule, driver, frameArena, initWebAssembly, wasm, webassemblyInterop } from "../release/WasmGPU.js";
+import { PythonInterop, WasmGPU, WasmMemoryView, WasmModule, driver, frustumf, initWebAssembly, wasm, webassemblyInterop } from "../release/WasmGPU.js";
 import * as generatedWasm from "../wasm/wasm.js";
 
 const encoder = new TextEncoder();
@@ -220,14 +220,6 @@ const RUST_ABI = {
     wasmgpu_alloc_f32: 1,
     wasmgpu_alloc_f64: 1,
     wasmgpu_alloc_u32: 1,
-    wasmgpu_frame_alloc: 2,
-    wasmgpu_frame_alloc_f32: 1,
-    wasmgpu_frame_alloc_f64: 1,
-    wasmgpu_frame_arena_cap: 0,
-    wasmgpu_frame_arena_epoch: 0,
-    wasmgpu_frame_arena_init: 1,
-    wasmgpu_frame_arena_reset: 0,
-    wasmgpu_frame_arena_used: 0,
     wasmgpu_free: 2,
     wasmgpu_free_f32: 2,
     wasmgpu_free_f64: 2,
@@ -484,35 +476,44 @@ const makeFixture = () => {
     generatedWasm.wasmgpu_free(guardPtr, 64);
 }
 
-// 10) The frame arena enforces capacity and alignment and invalidates transient allocations on reset.
+// 10) The frame arena enforces capacity and alignment and invalidates transient slices on reset.
 {
-    const base = generatedWasm.wasmgpu_frame_arena_init(256);
-    assert.ok(base > 0, "Frame arena initialization must return a nonzero base pointer");
-    assert.strictEqual(generatedWasm.wasmgpu_frame_arena_init(512), base, "Frame arena initialization must be idempotent");
-    assert.strictEqual(generatedWasm.wasmgpu_frame_arena_cap(), 256);
-    assert.strictEqual(generatedWasm.wasmgpu_frame_arena_used(), 0);
-    const epochBefore = generatedWasm.wasmgpu_frame_arena_epoch();
-    assert.ok(epochBefore > 0, "Initialized frame arena epoch must be nonzero");
+    assert.throws(() => driver.frame, /not initialized/i, "The frame arena must require driver initialization");
+    await initWebAssembly(new URL("../release/", import.meta.url).toString());
+    const { frame } = driver;
+    frame.reset();
+    assert.strictEqual(frame.usedBytes(), 0);
+    const epoch = frame.epoch();
+    assert.ok(epoch > 0, "The frame arena epoch must be nonzero");
 
-    const bytePtr = generatedWasm.wasmgpu_frame_alloc(1, 1);
-    const alignedPtr = generatedWasm.wasmgpu_frame_alloc(4, 4);
-    const f32Ptr = generatedWasm.wasmgpu_frame_alloc_f32(2);
-    const f64Ptr = generatedWasm.wasmgpu_frame_alloc_f64(2);
-    assert.strictEqual(bytePtr, base);
-    assert.strictEqual(alignedPtr % 4, 0);
-    assert.strictEqual(f32Ptr % 16, 0);
-    assert.strictEqual(f64Ptr % 16, 0);
-    const used = generatedWasm.wasmgpu_frame_arena_used();
-    assert.ok(used > 0 && used <= 256);
-    assert.strictEqual(generatedWasm.wasmgpu_frame_alloc(1, 3), 0, "Non-power-of-two alignment must be rejected");
-    assert.strictEqual(generatedWasm.wasmgpu_frame_alloc(257, 1), 0, "Out-of-capacity allocation must be rejected");
-    assert.strictEqual(generatedWasm.wasmgpu_frame_arena_used(), used, "Rejected allocations must not consume arena space");
+    const bytePtr = frame.alloc(1, 1);
+    assert.strictEqual(bytePtr, frame.basePtr);
+    assert.strictEqual(frame.alloc(4, 4) % 4, 0);
+    const slices = [frame.allocF32(2), frame.allocF64(2), frame.allocU32(2), frame.allocI32(2), frame.allocU8(2)];
+    for (const slice of slices) {
+        assert.strictEqual(slice.kind, "frame");
+        assert.strictEqual(slice.ptr % 16, 0);
+        assert.strictEqual(slice.handle().epoch, epoch);
+        assert.throws(() => slice.free(), /cannot free a frame allocation/);
+    }
+    const used = frame.usedBytes();
+    assert.ok(used > 0 && used <= frame.capBytes);
+    assert.throws(() => frame.alloc(1, 3), /power of two/, "Non-power-of-two alignment must be rejected");
+    assert.throws(() => frame.alloc(frame.capBytes + 1, 1), /out of memory/, "Out-of-capacity allocation must be rejected");
+    assert.throws(() => frame.allocF32(frame.capBytes / 4), /out of memory/, "Out-of-capacity slices must be rejected");
+    assert.strictEqual(frame.usedBytes(), used, "Rejected allocations must not consume arena space");
 
-    generatedWasm.wasmgpu_frame_arena_reset();
-    const epochAfter = generatedWasm.wasmgpu_frame_arena_epoch();
-    assert.ok(epochAfter > 0 && epochAfter !== epochBefore, "Reset must advance to another nonzero epoch");
-    assert.strictEqual(generatedWasm.wasmgpu_frame_arena_used(), 0);
-    assert.strictEqual(generatedWasm.wasmgpu_frame_alloc(1, 1), base, "Reset must make frame storage reusable");
+    frame.reset();
+    assert.ok(frame.epoch() > 0 && frame.epoch() !== epoch, "Reset must advance to another nonzero epoch");
+    assert.strictEqual(frame.usedBytes(), 0);
+    for (const slice of slices) assert.throws(() => slice.view(), /epoch changed/i, "Frame slices must expire on reset");
+    assert.strictEqual(frame.alloc(1, 1), bytePtr, "Reset must make frame storage reusable");
+
+    const planesPtr = wasm.allocF32(24);
+    const usedBeforePlanes = frame.usedBytes();
+    frustumf.writePlanesFromViewProjection(planesPtr, [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+    assert.strictEqual(frame.usedBytes(), usedBeforePlanes, "Internal helpers must not consume user frame memory");
+    wasm.freeF32(planesPtr, 24);
 }
 
 // 11) Representative pointer-based kernels read and write through the generated 32-bit ABI.
@@ -672,11 +673,11 @@ const makeFixture = () => {
     assert.ok(loaded.some((path) => path.endsWith("/release/wasm.wasm")), "The driver must instantiate wasm.wasm when it can fetch it");
     assert.ok(!loaded.some((path) => path.endsWith("/release/wasm.js")), "The driver must not also download the base64 copy in wasm.js");
 
-    frameArena.reset();
+    driver.frame.reset();
     const frameF64Slice = driver.frame.allocF64(2);
     frameF64Slice.write([Math.PI, 1 + Number.EPSILON]);
     assert.ok(frameF64Slice.view() instanceof Float64Array);
-    frameArena.reset();
+    driver.frame.reset();
     assert.throws(() => frameF64Slice.view(), /epoch changed/i, "f64 frame slices must expire with the frame epoch");
 
     const slice = driver.heap.allocF32(4);

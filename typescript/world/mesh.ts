@@ -383,20 +383,22 @@ type MeshSceneOwner = {
 
 const meshSceneOwners = new WeakMap<object, Set<MeshSceneOwner>>();
 
-export const registerMeshSceneOwner = (mesh: object, owner: MeshSceneOwner): void => {
+export const registerMeshSceneOwner = (mesh: object, owner: MeshSceneOwner): boolean => {
     let owners = meshSceneOwners.get(mesh);
     if (!owners) {
         owners = new Set<MeshSceneOwner>();
         meshSceneOwners.set(mesh, owners);
     }
+    if (owners.has(owner)) return false;
     owners.add(owner);
+    return true;
 };
 
-export const unregisterMeshSceneOwner = (mesh: object, owner: MeshSceneOwner): void => {
+export const unregisterMeshSceneOwner = (mesh: object, owner: MeshSceneOwner): boolean => {
     const owners = meshSceneOwners.get(mesh);
-    if (!owners) return;
-    owners.delete(owner);
+    if (!owners?.delete(owner)) return false;
     if (owners.size === 0) meshSceneOwners.delete(mesh);
+    return true;
 };
 
 export const detachMeshFromSceneOwners = (mesh: object): void => {

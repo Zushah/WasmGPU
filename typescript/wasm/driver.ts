@@ -22,13 +22,11 @@ export interface WasmTypedArrayConstructor<T extends WasmTypedArray> { readonly 
 
 export type WebAssemblyDriverHost = { memory: () => WebAssembly.Memory; allocF32: (len: number) => WasmPtr; freeF32: (ptr: WasmPtr, len: number) => void; allocF64: (len: number) => WasmPtr; freeF64: (ptr: WasmPtr, len: number) => void; allocU32: (len: number) => WasmPtr; freeU32: (ptr: WasmPtr, len: number) => void; allocBytes: (bytes: number) => WasmPtr; freeBytes: (ptr: WasmPtr, bytes: number) => void; };
 
-export type FrameArenaHost = { alloc: (bytes: number, align?: number) => WasmPtr; allocF32: (len: number) => WasmPtr; allocF64: (len: number) => WasmPtr; epoch: () => number; };
-
-type WebAssemblyDriverHostState = { wasm: WebAssemblyDriverHost; frameArena: FrameArenaHost; };
+type WebAssemblyDriverHostState = { wasm: WebAssemblyDriverHost; };
 
 let HOST: WebAssemblyDriverHostState | null = null;
 
-export const setWebAssemblyDriverHost = (wasm: WebAssemblyDriverHost, frameArena: FrameArenaHost): void => { HOST = { wasm, frameArena }; };
+export const setWebAssemblyDriverHost = (wasm: WebAssemblyDriverHost): void => { HOST = { wasm }; };
 
 const ensureHost = (): WebAssemblyDriverHostState => { if (!HOST) throw new Error("WebAssembly driver host not set. This is an internal error: WasmGPU/typescript/wasm/driver.ts should call setWebAssemblyDriverHost()."); return HOST; };
 
@@ -129,7 +127,7 @@ export class WasmSlice<T extends WasmTypedArray> {
     }
 
     free(): void {
-        if (this.kind !== "heap") throw new Error(`WasmSlice.free(): cannot free a ${this.kind} allocation. Use reset() for arena-like allocators (frameArena.reset() / WasmHeapArena.reset()).`);
+        if (this.kind !== "heap") throw new Error(`WasmSlice.free(): cannot free a ${this.kind} allocation. Use reset() for arena-like allocators (driver.frame.reset() / WasmHeapArena.reset()).`);
         if (this.freed) return;
         const { wasm } = ensureHost();
         const ptr = this.ptr >>> 0;
@@ -161,7 +159,7 @@ export class WasmHeapArena {
     private _epoch: number = 1;
     private destroyed: boolean = false;
 
-    constructor(capBytes: number, align: number = 16) {
+    constructor(capBytes: number, align: number = 16, private readonly kind: "frame" | "arena" = "arena") {
         const cap = capBytes >>> 0;
         if (cap === 0) throw new Error("WasmHeapArena: capBytes must be > 0");
         const { wasm } = ensureHost();
@@ -218,35 +216,35 @@ export class WasmHeapArena {
         const l = len >>> 0;
         const ptr = this.alloc(l * 4, 16);
         const epoch = this.epoch();
-        return new WasmSlice("arena", "f32", ptr, l, Float32Array, epoch, () => this.epoch());
+        return new WasmSlice(this.kind, "f32", ptr, l, Float32Array, epoch, () => this.epoch());
     }
 
     allocF64(len: number): WasmSlice<Float64Array> {
         const l = len >>> 0;
         const ptr = this.alloc(l * 8, 16);
         const epoch = this.epoch();
-        return new WasmSlice("arena", "f64", ptr, l, Float64Array, epoch, () => this.epoch());
+        return new WasmSlice(this.kind, "f64", ptr, l, Float64Array, epoch, () => this.epoch());
     }
 
     allocU32(len: number): WasmSlice<Uint32Array> {
         const l = len >>> 0;
         const ptr = this.alloc(l * 4, 16);
         const epoch = this.epoch();
-        return new WasmSlice("arena", "u32", ptr, l, Uint32Array, epoch, () => this.epoch());
+        return new WasmSlice(this.kind, "u32", ptr, l, Uint32Array, epoch, () => this.epoch());
     }
 
     allocI32(len: number): WasmSlice<Int32Array> {
         const l = len >>> 0;
         const ptr = this.alloc(l * 4, 16);
         const epoch = this.epoch();
-        return new WasmSlice("arena", "i32", ptr, l, Int32Array, epoch, () => this.epoch());
+        return new WasmSlice(this.kind, "i32", ptr, l, Int32Array, epoch, () => this.epoch());
     }
 
     allocU8(len: number, alignBytes: number = 16): WasmSlice<Uint8Array> {
         const l = len >>> 0;
         const ptr = this.alloc(l, alignBytes);
         const epoch = this.epoch();
-        return new WasmSlice("arena", "u8", ptr, l, Uint8Array, epoch, () => this.epoch());
+        return new WasmSlice(this.kind, "u8", ptr, l, Uint8Array, epoch, () => this.epoch());
     }
 
     private assertAlive(): void {
@@ -333,41 +331,9 @@ export const driver = {
             return new WasmSlice("heap", "u8", ptr, len, Uint8Array, 0, null);
         }
     },
-    frame: {
-        allocF32: (len: number): WasmSlice<Float32Array> => {
-            const { frameArena } = ensureHost();
-            const ptr = frameArena.allocF32(len);
-            if (!ptr && (len >>> 0) !== 0) throw new Error(`driver.frame.allocF32(${len}) failed`);
-            return new WasmSlice("frame", "f32", ptr, len, Float32Array, frameArena.epoch(), () => frameArena.epoch());
-        },
-
-        allocF64: (len: number): WasmSlice<Float64Array> => {
-            const { frameArena } = ensureHost();
-            const ptr = frameArena.allocF64(len);
-            if (!ptr && (len >>> 0) !== 0) throw new Error(`driver.frame.allocF64(${len}) failed`);
-            return new WasmSlice("frame", "f64", ptr, len, Float64Array, frameArena.epoch(), () => frameArena.epoch());
-        },
-
-        allocU32: (len: number): WasmSlice<Uint32Array> => {
-            const { frameArena } = ensureHost();
-            const ptr = frameArena.alloc((len >>> 0) * 4, 16);
-            if (!ptr && (len >>> 0) !== 0) throw new Error(`driver.frame.allocU32(${len}) failed`);
-            return new WasmSlice("frame", "u32", ptr, len, Uint32Array, frameArena.epoch(), () => frameArena.epoch());
-        },
-
-        allocI32: (len: number): WasmSlice<Int32Array> => {
-            const { frameArena } = ensureHost();
-            const ptr = frameArena.alloc((len >>> 0) * 4, 16);
-            if (!ptr && (len >>> 0) !== 0) throw new Error(`driver.frame.allocI32(${len}) failed`);
-            return new WasmSlice("frame", "i32", ptr, len, Int32Array, frameArena.epoch(), () => frameArena.epoch());
-        },
-
-        allocU8: (len: number, align: number = 16): WasmSlice<Uint8Array> => {
-            const { frameArena } = ensureHost();
-            const ptr = frameArena.alloc(len >>> 0, align >>> 0);
-            if (!ptr && (len >>> 0) !== 0) throw new Error(`driver.frame.allocU8(${len}) failed`);
-            return new WasmSlice("frame", "u8", ptr, len, Uint8Array, frameArena.epoch(), () => frameArena.epoch());
-        }
+    get frame(): Omit<WasmHeapArena, "destroy"> {
+        if (!frameArena) throw new Error("WebAssembly driver not initialized. Call await initWebAssembly() first.");
+        return frameArena;
     }
 };
 
@@ -375,7 +341,7 @@ let modPromise: Promise<WebAssemblyDriver> | null = null;
 
 let mod: WebAssemblyDriver | null = null;
 
-let frameArenaEpoch: number = 0;
+let frameArena: WasmHeapArena | null = null;
 
 const DEFAULT_FRAME_ARENA_BYTES = 8 * 1024 * 1024;
 
@@ -506,13 +472,10 @@ export const initWebAssembly = async (baseURL?: string): Promise<void> => {
     const binaryURL = new URL("wasm.wasm", base).toString(), loaderURL = new URL("wasm.js", base).toString();
     modPromise ??= loadWebAssembly(binaryURL, loaderURL);
     mod = await modPromise;
-    mod.wasmgpu_frame_arena_init(DEFAULT_FRAME_ARENA_BYTES);
-    frameArenaEpoch = mod.wasmgpu_frame_arena_epoch() >>> 0;
+    frameArena ??= new WasmHeapArena(DEFAULT_FRAME_ARENA_BYTES, 16, "frame");
 };
 
 const ensure = (): WebAssemblyDriver => { if (!mod) throw new Error("WebAssembly driver not initialized. Call await initWebAssembly() first."); return mod; };
-
-const refreshFrameArenaEpoch = (): number => { frameArenaEpoch = ensure().wasmgpu_frame_arena_epoch() >>> 0; return frameArenaEpoch; };
 
 const bool = (x: unknown): boolean => !!x;
 
@@ -546,41 +509,7 @@ export const wasm = {
     readF64Array: (ptr: WasmPtr, len: number): number[] => Array.from(ensure().f64view(ptr >>> 0, len >>> 0))
 };
 
-export const frameArena = {
-    init: (capBytes: number = DEFAULT_FRAME_ARENA_BYTES): WasmPtr => {
-        const base = ensure().wasmgpu_frame_arena_init(capBytes >>> 0) >>> 0;
-        if (!base) throw new Error(`wasmgpu_frame_arena_init(${capBytes}) failed`);
-        refreshFrameArenaEpoch();
-        return base;
-    },
-    reset: (): void => {
-        ensure().wasmgpu_frame_arena_reset();
-        refreshFrameArenaEpoch();
-    },
-    alloc: (bytes: number, align: number = 16): WasmPtr => {
-        const ptr = ensure().wasmgpu_frame_alloc(bytes >>> 0, align >>> 0) >>> 0;
-        if (!ptr) throw new Error(`wasmgpu_frame_alloc(${bytes}, ${align}) failed`);
-        return ptr;
-    },
-    allocF32: (len: number): WasmPtr => {
-        const ptr = ensure().wasmgpu_frame_alloc_f32(len >>> 0) >>> 0;
-        if (!ptr) throw new Error(`wasmgpu_frame_alloc_f32(${len}) failed`);
-        return ptr;
-    },
-    allocF64: (len: number): WasmPtr => {
-        const ptr = ensure().wasmgpu_frame_alloc_f64(len >>> 0) >>> 0;
-        if (!ptr) throw new Error(`wasmgpu_frame_alloc_f64(${len}) failed`);
-        return ptr;
-    },
-    epoch: (): number => {
-        if (!frameArenaEpoch) refreshFrameArenaEpoch();
-        return frameArenaEpoch;
-    },
-    usedBytes: (): number => ensure().wasmgpu_frame_arena_used() >>> 0,
-    capBytes: (): number => ensure().wasmgpu_frame_arena_cap() >>> 0
-};
-
-setWebAssemblyDriverHost(wasm, frameArena);
+setWebAssemblyDriverHost(wasm);
 
 export const accessorf = {
     compact: (outPtr: WasmPtr, srcPtr: WasmPtr, count: number, rows: number, columns: number, componentBytes: number, elementStride: number): void => {
@@ -641,9 +570,12 @@ export const cullf = {
 export const frustumf = {
     writePlanesFromViewProjection: (outPlanesPtr: WasmPtr, viewProj: ArrayLike<number> | WasmPtr): void => {
         if (typeof viewProj === "number") { ensure().cull_write_planes_from_view_projection(outPlanesPtr >>> 0, viewProj >>> 0); return; }
-        const vpPtr = frameArena.allocF32(16);
-        wasm.writeF32(vpPtr, 16, viewProj);
-        ensure().cull_write_planes_from_view_projection(outPlanesPtr >>> 0, vpPtr >>> 0);
+        const vpPtr = wasm.allocF32(16);
+        if (!vpPtr) throw new Error("frustumf.writePlanesFromViewProjection: wasm.allocF32(16) failed");
+        try {
+            wasm.writeF32(vpPtr, 16, viewProj);
+            ensure().cull_write_planes_from_view_projection(outPlanesPtr >>> 0, vpPtr >>> 0);
+        } finally { wasm.freeF32(vpPtr, 16); }
     }
 };
 

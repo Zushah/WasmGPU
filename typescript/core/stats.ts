@@ -5,7 +5,7 @@
  */
 
 import { clamp, nowMs } from "../utils";
-import { frameArena, wasm } from "../wasm";
+import { driver, wasm } from "../wasm";
 
 export type PerformanceStatsPosition = "top-left" | "top-right" | "bottom-left" | "bottom-right";
 
@@ -38,6 +38,7 @@ export type PerformanceStatsSources = {
         frustum: { tested: number; visible: number };
         occlusion: { tested: number; visible: number; occluded: number };
     } | null;
+    getScratchBytes?: () => { used: number; cap: number };
 };
 
 class RollingAverage {
@@ -252,10 +253,12 @@ export class PerformanceStats {
         }
         if (this.show.showMemory) {
             try {
-                const used = frameArena.usedBytes();
-                const cap = frameArena.capBytes();
+                const used = driver.frame.usedBytes();
+                const cap = driver.frame.capBytes;
                 lines.push(`Frame arena: ${formatBytes(used, d)} / ${formatBytes(cap, d)}`);
             } catch { /* ignore */ }
+            const scratch = this.sources.getScratchBytes?.() ?? null;
+            if (scratch) lines.push(`Renderer scratch: ${formatBytes(scratch.used, d)} / ${formatBytes(scratch.cap, d)}`);
             try {
                 const memBytes = wasm.memory().buffer.byteLength;
                 lines.push(`WASM memory: ${formatBytes(memBytes, d)}`);

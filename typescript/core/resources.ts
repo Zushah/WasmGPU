@@ -8,7 +8,7 @@ import { Scene } from "../world/scene";
 import type { Camera } from "../world/camera";
 import { DirectionalLight, PointLight, SpotLight, resolveLightDirection, resolveLightPosition } from "../world/light";
 import { TransformStore } from "./transform";
-import { driver, frameArena, mat4f, transformf, wasm } from "../wasm";
+import { driver, mat4f, transformf, wasm } from "../wasm";
 import type { WasmPtr } from "../wasm";
 import type { RendererContext } from "./context";
 import type { DeviceLimitsDescriptor } from "./types";
@@ -25,17 +25,6 @@ export const resolveDeviceLimits = (requests: DeviceLimitsDescriptor, supported:
         else throw new Error(`Renderer limits.${name} must be a number, "max", or { prefer: number }.`);
     }
     return limits;
-};
-
-export const refreshWasmStagingViews = (ctx: RendererContext): void => {
-    const buf = wasm.memory().buffer as ArrayBuffer;
-    const needRefresh = buf !== ctx._wasmBuffer || !ctx.cameraUniformStagingView || ctx.cameraUniformStagingView.byteOffset !== ctx.cameraUniformStagingPtr || !ctx.lightingUniformStagingView || ctx.lightingUniformStagingView.byteOffset !== ctx.lightingUniformStagingPtr || !ctx.modelUniformStagingView || ctx.modelUniformStagingView.byteOffset !== ctx.modelUniformStagingPtr;
-    if (!needRefresh) return;
-    ctx._wasmBuffer = buf;
-    ctx.cameraUniformStagingView = wasm.f32view(ctx.cameraUniformStagingPtr, 20);
-    ctx.lightingUniformStagingView = wasm.f32view(ctx.lightingUniformStagingPtr, 8 + (Scene.MAX_LIGHTS * 16));
-    ctx.lightingCountView = wasm.u32view(ctx.lightingUniformStagingPtr + 16, 1);
-    ctx.modelUniformStagingView = wasm.f32view(ctx.modelUniformStagingPtr, 32);
 };
 
 export const getObjectId = (ctx: RendererContext, obj: object): number => {
@@ -103,10 +92,6 @@ export const createUniformBuffers = (ctx: RendererContext): void => {
             entries: [{ binding: 0, resource: { buffer: pickBuffer } }]
         }));
     }
-    ctx.cameraUniformStagingPtr = 0;
-    ctx.lightingUniformStagingPtr = 0;
-    ctx.modelUniformStagingPtr = 0;
-    ctx._wasmBuffer = null;
 };
 
 export const ensurePickUniformPool = (ctx: RendererContext, requiredCount: number): void => {
@@ -146,18 +131,33 @@ export const ensureModelUniformCapacity = (ctx: RendererContext, requiredCount: 
     });
 };
 
+export type ModelMatrixBatch = {
+    ptrsPtr: WasmPtr;
+    outPtr: WasmPtr;
+    ptrs: Uint32Array;
+};
+
+export const allocModelMatrices = (ctx: RendererContext, count: number): ModelMatrixBatch => {
+    const ptrsPtr = ctx.scratch.alloc(count * 4, 4);
+    const outPtr = ctx.scratch.allocF32(count * 32);
+    return { ptrsPtr, outPtr, ptrs: wasm.u32view(ptrsPtr, count) };
+};
+
+export const packModelMatrices = (batch: ModelMatrixBatch, count: number): WasmPtr => {
+    transformf.packModelNormalMat4FromPtrs(batch.outPtr, batch.ptrsPtr, count);
+    return batch.outPtr;
+};
+
 export const prepareModelUniforms = (ctx: RendererContext, modelPtrs: readonly WasmPtr[]): void => {
     ctx.modelUniformSlots.clear();
     for (const ptr of modelPtrs) if (!ctx.modelUniformSlots.has(ptr)) ctx.modelUniformSlots.set(ptr, ctx.modelUniformSlots.size);
     const count = ctx.modelUniformSlots.size;
     if (count <= 0) return;
     ensureModelUniformCapacity(ctx, count);
-    const ptrsPtr = frameArena.alloc(count * 4, 4) as WasmPtr;
-    const ptrs = wasm.u32view(ptrsPtr, count);
-    for (const [ptr, slot] of ctx.modelUniformSlots) ptrs[slot] = ptr >>> 0;
-    const packedPtr = frameArena.allocF32(count * 32) as WasmPtr;
-    transformf.packModelNormalMat4FromPtrs(packedPtr, ptrsPtr, count);
-    const uploadPtr = frameArena.alloc(count * ctx.modelUniformStride, ctx.modelUniformStride) as WasmPtr;
+    const uploadPtr = ctx.scratch.alloc(count * ctx.modelUniformStride, ctx.modelUniformStride);
+    const batch = allocModelMatrices(ctx, count);
+    for (const [ptr, slot] of ctx.modelUniformSlots) batch.ptrs[slot] = ptr >>> 0;
+    const packedPtr = packModelMatrices(batch, count);
     const src = wasm.u8view(packedPtr, count * 128);
     const dst = wasm.u8view(uploadPtr, count * ctx.modelUniformStride);
     for (let slot = 0; slot < count; slot++) dst.set(src.subarray(slot * 128, slot * 128 + 128), slot * ctx.modelUniformStride);
@@ -225,33 +225,35 @@ export const createFallbackTextures = (ctx: RendererContext): void => {
 };
 
 export const writeCameraUniforms = (ctx: RendererContext, camera: Camera): void => {
-    refreshWasmStagingViews(ctx);
-    const proj = camera.getProjectionMatrix();
-    ctx.modelUniformStagingView.set(proj, 0);
-    const viewPtr = (ctx.modelUniformStagingPtr + 16 * 4) as WasmPtr;
-    camera.writeViewMatrixTo(viewPtr);
-    mat4f.mul(ctx.cameraUniformStagingPtr, ctx.modelUniformStagingPtr, viewPtr);
+    const projPtr = ctx.scratch.allocF32(16);
+    const viewPtr = ctx.scratch.allocF32(16);
     const store = TransformStore.global();
-    const storeF32 = store.f32();
+    store.f32().set(camera.getProjectionMatrix(), projPtr >>> 2);
+    camera.writeViewMatrixTo(viewPtr);
+    mat4f.mul(ctx.cameraUniformStagingPtr, projPtr, viewPtr);
+    const f32 = store.f32();
+    const out = ctx.cameraUniformStagingPtr >>> 2;
     const base = (store.worldPtr >>> 2) + camera.transform.index * 16;
-    ctx.cameraUniformStagingView[16] = storeF32[base + 12];
-    ctx.cameraUniformStagingView[17] = storeF32[base + 13];
-    ctx.cameraUniformStagingView[18] = storeF32[base + 14];
-    ctx.cameraUniformStagingView[19] = ctx.height;
-    ctx.queue.writeBuffer(ctx.cameraUniformBuffer, 0, ctx.cameraUniformStagingView);
+    f32[out + 16] = f32[base + 12];
+    f32[out + 17] = f32[base + 13];
+    f32[out + 18] = f32[base + 14];
+    f32[out + 19] = ctx.height;
+    ctx.queue.writeBuffer(ctx.cameraUniformBuffer, 0, driver.bytes(), ctx.cameraUniformStagingPtr, 20 * 4);
 };
 
 export const writeLightingUniforms = (ctx: RendererContext, scene: Scene): void => {
     const { ambient, lights } = scene.getLightingData();
-    refreshWasmStagingViews(ctx);
-    const data = ctx.lightingUniformStagingView;
-    data.fill(0);
-    data[0] = ambient[0];
-    data[1] = ambient[1];
-    data[2] = ambient[2];
-    data[3] = 1;
-    ctx.lightingCountView[0] = lights.length;
-    let offset = 8;
+    const length = 8 + (Scene.MAX_LIGHTS * 16);
+    const start = ctx.lightingUniformStagingPtr >>> 2;
+    const store = TransformStore.global();
+    const data = store.f32();
+    data.fill(0, start, start + length);
+    data[start + 0] = ambient[0];
+    data[start + 1] = ambient[1];
+    data[start + 2] = ambient[2];
+    data[start + 3] = 1;
+    store.u32()[start + 4] = lights.length;
+    let offset = start + 8;
     for (let i = 0; i < lights.length && i < Scene.MAX_LIGHTS; i++) {
         const light = lights[i];
         if (light instanceof DirectionalLight) {
@@ -293,7 +295,7 @@ export const writeLightingUniforms = (ctx: RendererContext, scene: Scene): void 
         }
         offset += 16;
     }
-    ctx.queue.writeBuffer(ctx.lightingUniformBuffer, 0, data);
+    ctx.queue.writeBuffer(ctx.lightingUniformBuffer, 0, driver.bytes(), ctx.lightingUniformStagingPtr, length * 4);
 };
 
 export const ensureInstanceBuffer = (ctx: RendererContext, byteLength: number): void => {

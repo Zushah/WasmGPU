@@ -13,7 +13,6 @@ mod mat4;
 mod mesh;
 mod ndarray;
 mod quat;
-mod shared;
 mod transform;
 mod utils;
 mod vec3;

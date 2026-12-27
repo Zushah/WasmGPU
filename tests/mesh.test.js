@@ -96,6 +96,36 @@ await setupTest({ initWebAssembly });
     assert.throws(() => scene.add(visible), /destroyed mesh/);
     scene.destroy();
     assert.equal(scene.meshes.length, 0);
+
+    const first = new Scene();
+    const second = new Scene();
+    const meshes = Array.from({ length: 24 }, () => new Mesh(Geometry.box(), new UnlitMaterial()));
+    for (const mesh of meshes) { first.add(mesh).add(mesh); second.add(mesh); }
+    assert.deepEqual(first.meshes, meshes, "Duplicate adds must not change membership or order");
+    first.remove(meshes[3]).remove(meshes[3]).add(meshes[3]);
+    const reordered = [...meshes.filter((mesh) => mesh !== meshes[3]), meshes[3]];
+    assert.deepEqual(first.meshes, reordered, "A removed and re-added mesh must move to the end");
+    for (const mesh of reordered.slice(0, 12)) first.remove(mesh);
+    assert.deepEqual(first.meshes, reordered.slice(12), "Removing many meshes must preserve the order of the rest");
+    const visited = [];
+    for (const mesh of first.meshes) { visited.push(mesh); first.remove(mesh); }
+    assert.deepEqual(visited, reordered.slice(12), "Removing meshes while iterating must still visit every mesh");
+    assert.equal(first.meshes.length, 0);
+
+    first.add(meshes[0]).add(meshes[1]);
+    meshes[0].destroy();
+    assert.deepEqual(first.meshes, [meshes[1]]);
+    assert.deepEqual(second.meshes, meshes.slice(1), "Destroying a mesh must detach it from every scene");
+    first.destroy();
+    assert.equal(meshes[1].destroyed, true);
+    assert.deepEqual(second.meshes, meshes.slice(2));
+    second.clear();
+    assert.equal(second.meshes.length, 0);
+    assert.equal(meshes[2].destroyed, false, "Clearing a scene must not destroy its meshes");
+    second.add(meshes[2]);
+    assert.deepEqual(second.meshes, [meshes[2]]);
+    for (const mesh of meshes.slice(2)) mesh.destroy();
+    assert.equal(second.meshes.length, 0);
 }
 
 // 3) Cloning and material replacement retain ownership while preserving mesh state.

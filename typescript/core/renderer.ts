@@ -7,8 +7,8 @@
 import { createDepthTexture } from "../utils";
 import { Transform } from "./transform";
 import { Geometry } from "../graphics/geometry";
-import { Material, BlendMode, CullMode } from "../graphics/material";
-import { frameArena, wasm, WasmPtr } from "../wasm";
+import { Material } from "../graphics/material";
+import { frustumf, wasm, WasmPtr } from "../wasm";
 import { Scene } from "../world/scene";
 import { Camera, PerspectiveCamera } from "../world/camera";
 import { Mesh, hasMeshMorphRuntime } from "../world/mesh";
@@ -20,6 +20,7 @@ import { LatticeSpace } from "../world/latticespace";
 import type { PickLassoPoint, PickQuery, PickRegionQuery } from "../world/picking";
 import { RenderEffects } from "../effects";
 import { setShadowDeviceLimits } from "../effects/shadows";
+import { RendererScratch } from "./scratch";
 import { RendererShadows } from "./shadows";
 
 import type {
@@ -51,9 +52,7 @@ import {
     createSkinBindGroupLayout as createSkinBindGroupLayoutImpl,
     createUniformBuffers as createUniformBuffersImpl,
     ensureInstanceBuffer as ensureInstanceBufferImpl,
-    getObjectId as getObjectIdImpl,
     prepareModelUniforms as prepareModelUniformsImpl,
-    refreshWasmStagingViews as refreshWasmStagingViewsImpl,
     resolveDeviceLimits as resolveDeviceLimitsImpl,
     writeCameraUniforms as writeCameraUniformsImpl,
     writeLightingUniforms as writeLightingUniformsImpl
@@ -70,99 +69,39 @@ import {
 } from "./postprocessing";
 import {
     ensureTransmissionTargets as ensureTransmissionTargetsImpl,
-    hasOpticalTransmissionDrawItems as hasOpticalTransmissionDrawItemsImpl,
-    isOpticallyTransmissiveMaterial as isOpticallyTransmissiveMaterialImpl,
-    resizeTransmissionTargets as resizeTransmissionTargetsImpl
+    hasOpticalTransmissionDrawItems as hasOpticalTransmissionDrawItemsImpl
 } from "./transmission";
 import {
-    acquireDrawItem as acquireDrawItemImpl,
-    acquireGlyphFieldDrawItem as acquireGlyphFieldDrawItemImpl,
-    acquireNodeLinkDrawItem as acquireNodeLinkDrawItemImpl,
-    acquirePointCloudDrawItem as acquirePointCloudDrawItemImpl,
-    acquireSplatFieldDrawItem as acquireSplatFieldDrawItemImpl,
     buildDrawLists as buildDrawListsImpl,
     buildGlyphFieldDrawLists as buildGlyphFieldDrawListsImpl,
     buildLatticeSpaceDrawLists as buildLatticeSpaceDrawListsImpl,
     buildNodeLinkDrawLists as buildNodeLinkDrawListsImpl,
     buildPointCloudDrawLists as buildPointCloudDrawListsImpl,
     buildSplatFieldDrawLists as buildSplatFieldDrawListsImpl,
-    destroyCullingScratch as destroyCullingScratchImpl,
-    ensureCullingCapacity as ensureCullingCapacityImpl,
-    executeTransparentMergedDrawList as executeTransparentMergedDrawListImpl,
-    getNodeLinkLinkGeometry as getNodeLinkLinkGeometryImpl,
-    getNodeLinkNodeGeometry as getNodeLinkNodeGeometryImpl,
-    recordFrustumCounts as recordFrustumCountsImpl
+    executeTransparentMergedDrawList as executeTransparentMergedDrawListImpl
 } from "./drawlists";
-import {
-    bindSizedBuffer as bindSizedBufferImpl,
-    ensureMaterialBindGroup as ensureMaterialBindGroupImpl,
-    getBlendState as getBlendStateImpl,
-    getCullMode as getCullModeImpl,
-    getMaterialBindGroupKey as getMaterialBindGroupKeyImpl,
-    getOrCreatePipeline as getOrCreatePipelineImpl,
-    getPipelineCacheKey as getPipelineCacheKeyImpl,
-    getPremultipliedAlphaBlendState as getPremultipliedAlphaBlendStateImpl,
-    isMirroredWorldMatrix as isMirroredWorldMatrixImpl,
-    materialSupportsInstancing as materialSupportsInstancingImpl,
-    materialSupportsSkinning as materialSupportsSkinningImpl
-} from "./materials";
-import { compilePipelines as compilePipelinesImpl, getOrCreateShaderModule as getOrCreateShaderModuleImpl } from "./pipelines";
+import { materialSupportsInstancing as materialSupportsInstancingImpl } from "./materials";
+import { compilePipelines as compilePipelinesImpl } from "./pipelines";
 import type { PendingPipeline } from "./pipelines";
 import {
     destroySplatFieldSortState as destroySplatFieldSortStateImpl,
     destroyLatticeSpaceSortState as destroyLatticeSpaceSortStateImpl,
+    commitEncodedSorts as commitEncodedSortsImpl,
     encodeLatticeSpaceSorts as encodeLatticeSpaceSortsImpl,
-    drawInstancedRun as drawInstancedRunImpl,
-    encodeSplatFieldSort as encodeSplatFieldSortImpl,
     encodeSplatFieldSorts as encodeSplatFieldSortsImpl,
-    ensureGlyphFieldBindGroup as ensureGlyphFieldBindGroupImpl,
-    ensureNodeLinkBindGroup as ensureNodeLinkBindGroupImpl,
-    ensurePointCloudBindGroup as ensurePointCloudBindGroupImpl,
-    ensureSplatFieldBindGroup as ensureSplatFieldBindGroupImpl,
-    ensureSplatSortCapacity as ensureSplatSortCapacityImpl,
-    ensureSplatSortFrameCapacity as ensureSplatSortFrameCapacityImpl,
-    ensureSplatSortScanLevel as ensureSplatSortScanLevelImpl,
     executeDrawList as executeDrawListImpl,
     executeGlyphFieldDrawList as executeGlyphFieldDrawListImpl,
     executeLatticeSpaceDrawList as executeLatticeSpaceDrawListImpl,
     executeNodeLinkDrawList as executeNodeLinkDrawListImpl,
     executePointCloudDrawList as executePointCloudDrawListImpl,
-    executeSplatFieldDrawList as executeSplatFieldDrawListImpl,
-    getGlyphFieldBindGroupKey as getGlyphFieldBindGroupKeyImpl,
-    getGlyphFieldBindGroupLayout as getGlyphFieldBindGroupLayoutImpl,
-    getNodeLinkBindGroupKey as getNodeLinkBindGroupKeyImpl,
-    getNodeLinkBindGroupLayout as getNodeLinkBindGroupLayoutImpl,
-    getNodeLinkPipelineCacheKey as getNodeLinkPipelineCacheKeyImpl,
-    getOrCreateGlyphFieldPipeline as getOrCreateGlyphFieldPipelineImpl,
-    getOrCreateNodeLinkPipeline as getOrCreateNodeLinkPipelineImpl,
-    getOrCreatePointCloudPipeline as getOrCreatePointCloudPipelineImpl,
-    getOrCreateSplatFieldPipeline as getOrCreateSplatFieldPipelineImpl,
-    getOrCreateSplatFieldSortState as getOrCreateSplatFieldSortStateImpl,
-    getOrCreateSplatSortFlagsPipeline as getOrCreateSplatSortFlagsPipelineImpl,
-    getOrCreateSplatSortKeygenPipeline as getOrCreateSplatSortKeygenPipelineImpl,
-    getOrCreateSplatSortScanAddPipeline as getOrCreateSplatSortScanAddPipelineImpl,
-    getOrCreateSplatSortScanBlockPipeline as getOrCreateSplatSortScanBlockPipelineImpl,
-    getOrCreateSplatSortScatterPipeline as getOrCreateSplatSortScatterPipelineImpl,
-    getPointCloudBindGroupKey as getPointCloudBindGroupKeyImpl,
-    getPointCloudBindGroupLayout as getPointCloudBindGroupLayoutImpl,
-    getPointCloudPipelineCacheKey as getPointCloudPipelineCacheKeyImpl,
-    getSplatFieldBindGroupKey as getSplatFieldBindGroupKeyImpl,
-    getSplatFieldBindGroupLayout as getSplatFieldBindGroupLayoutImpl,
-    getSplatSortFlagsBindGroupLayout as getSplatSortFlagsBindGroupLayoutImpl,
-    getSplatSortKeygenBindGroupLayout as getSplatSortKeygenBindGroupLayoutImpl,
-    getSplatSortScanAddBindGroupLayout as getSplatSortScanAddBindGroupLayoutImpl,
-    getSplatSortScanBlockBindGroupLayout as getSplatSortScanBlockBindGroupLayoutImpl,
-    getSplatSortScatterBindGroupLayout as getSplatSortScatterBindGroupLayoutImpl,
     requestLatticeSortPipelines as requestLatticeSortPipelinesImpl,
     requestMeshPipelines as requestMeshPipelinesImpl,
     requestSplatSortPipelines as requestSplatSortPipelinesImpl,
     warmGlyphFieldDrawList as warmGlyphFieldDrawListImpl,
     warmLatticeSpaceDrawList as warmLatticeSpaceDrawListImpl,
-    warmInstancedRunResources as warmInstancedRunResourcesImpl,
     warmMeshDrawList as warmMeshDrawListImpl,
     warmNodeLinkDrawList as warmNodeLinkDrawListImpl,
     warmPointCloudDrawList as warmPointCloudDrawListImpl,
-    warmSkinResources as warmSkinResourcesImpl,
     warmSplatFieldDrawList as warmSplatFieldDrawListImpl
 } from "./objects";
 import {
@@ -199,6 +138,7 @@ export class Renderer {
     readonly canvas: HTMLCanvasElement;
     readonly effects: RenderEffects;
     readonly shadowRenderer: RendererShadows;
+    readonly scratch: RendererScratch = new RendererScratch();
     private context!: GPUCanvasContext;
     device!: GPUDevice;
     queue!: GPUQueue;
@@ -325,6 +265,7 @@ export class Renderer {
     latticeSortScatterBindGroupLayout: GPUBindGroupLayout | null = null;
     latticeSortIdentityBindGroupLayout: GPUBindGroupLayout | null = null;
     sortShiftBuffer: GPUBuffer | null = null;
+    readonly encodedSortStates: Array<SplatFieldSortState | LatticeSpaceSortState> = [];
     pointCloudPipelines: Map<number, GPURenderPipeline> = new Map();
     latticeSpacePipelines: Map<number, GPURenderPipeline> = new Map();
     materialPipelineMemos: WeakMap<Material, Array<MaterialPipelineMemo | undefined>> = new WeakMap();
@@ -336,12 +277,7 @@ export class Renderer {
     nextObjectId: number = 1;
     cameraUniformStagingPtr!: WasmPtr;
     lightingUniformStagingPtr!: WasmPtr;
-    modelUniformStagingPtr!: WasmPtr;
-    cameraUniformStagingView!: Float32Array<ArrayBuffer>;
-    lightingUniformStagingView!: Float32Array<ArrayBuffer>;
-    lightingCountView!: Uint32Array<ArrayBuffer>;
-    modelUniformStagingView!: Float32Array<ArrayBuffer>;
-    _wasmBuffer: ArrayBuffer | null = null;
+    frustumPlanesPtr!: WasmPtr;
     frustumCullingEnabled: boolean = true;
     private frustumCullingStatsEnabled: boolean = false;
     occlusionCullingEnabled: boolean = false;
@@ -349,9 +285,6 @@ export class Renderer {
     readonly cullingStats: RendererCullingStats = { frustum: { tested: 0, visible: 0 }, occlusion: { tested: 0, visible: 0, occluded: 0 } };
     frameFrustumTested: number = 0;
     frameFrustumVisible: number = 0;
-    cullCentersPtr: WasmPtr = 0;
-    cullRadiiPtr: WasmPtr = 0;
-    cullCapacity: number = 0;
     cullMeshScratch: Mesh[] = [];
     occlusionVisibleObjectIds: Set<number> = new Set();
     occlusionCandidateObjectIds: Set<number> = new Set();
@@ -516,38 +449,6 @@ export class Renderer {
         return this.width / this.height;
     }
 
-    private refreshWasmStagingViews(): void {
-        refreshWasmStagingViewsImpl(this);
-    }
-
-    private getObjectId(obj: object): number {
-        return getObjectIdImpl(this, obj);
-    }
-
-    private acquireDrawItem(): DrawItem {
-        return acquireDrawItemImpl(this);
-    }
-
-    private acquirePointCloudDrawItem(): PointCloudDrawItem {
-        return acquirePointCloudDrawItemImpl(this);
-    }
-
-    private acquireSplatFieldDrawItem(): SplatFieldDrawItem {
-        return acquireSplatFieldDrawItemImpl(this);
-    }
-
-    private acquireGlyphFieldDrawItem(): GlyphFieldDrawItem {
-        return acquireGlyphFieldDrawItemImpl(this);
-    }
-
-    private acquireNodeLinkDrawItem(): NodeLinkDrawItem {
-        return acquireNodeLinkDrawItemImpl(this);
-    }
-
-    private ensureCullingCapacity(count: number): void {
-        ensureCullingCapacityImpl(this, count);
-    }
-
     prepareSceneFrameBase(scene: Scene, camera: Camera, prepareShadows: boolean = false, prepareAllModels: boolean = false): void {
         this.pickUniformIndex = 0;
         this.instanceBufferOffset = 0;
@@ -557,12 +458,15 @@ export class Renderer {
         this.frameFrustumTested = 0;
         this.frameFrustumVisible = 0;
         this.pendingOcclusionFrameState = null;
-        this.cameraUniformStagingPtr = frameArena.allocF32(20);
-        this.lightingUniformStagingPtr = frameArena.allocF32(8 + (Scene.MAX_LIGHTS * 16));
-        this.modelUniformStagingPtr = frameArena.allocF32(32);
+        this.encodedSortStates.length = 0;
+        this.scratch.reset();
+        this.cameraUniformStagingPtr = this.scratch.allocF32(20);
+        this.lightingUniformStagingPtr = this.scratch.allocF32(8 + (Scene.MAX_LIGHTS * 16));
+        this.frustumPlanesPtr = this.scratch.allocF32(24);
         if (camera instanceof PerspectiveCamera && camera.autoAspect) camera.aspect = this.aspectRatio;
         Transform.updateAll();
         this.writeCameraUniforms(camera);
+        frustumf.writePlanesFromViewProjection(this.frustumPlanesPtr, this.cameraUniformStagingPtr);
         if (prepareShadows) this.shadowRenderer.prepare(scene, camera);
         this.writeLightingUniforms(scene);
         this.buildDrawLists(scene, camera);
@@ -726,6 +630,8 @@ export class Renderer {
             }
         }
         this.queue.submit([encoder.finish()]);
+        this.shadowRenderer.commit();
+        commitEncodedSortsImpl(this);
         this.tryReadGpuTiming();
         if (this.occlusionCullingEnabled) this.captureOcclusionHierarchy(camera);
     }
@@ -777,7 +683,11 @@ export class Renderer {
     }
 
     private schedulePick<T>(run: () => Promise<T>): Promise<T> {
-        const task = this.pickTail.then(run, run);
+        const start = (): Promise<T> => {
+            if (this.destroyed) throw new Error("Renderer.pick: the renderer was destroyed before picking started.");
+            return run();
+        };
+        const task = this.pickTail.then(start, start);
         this.pickTail = task.then(() => undefined, () => undefined);
         return task;
     }
@@ -796,7 +706,7 @@ export class Renderer {
 
     destroy(): void {
         if (this.destroyed) return;
-        destroyCullingScratchImpl(this);
+        this.scratch.destroy();
         this.destroyed = true;
         this.shadowRenderer.destroy();
         this.effects.destroy();
@@ -1022,10 +932,6 @@ export class Renderer {
         ensureTransmissionTargetsImpl(this, needSceneTarget);
     }
 
-    private resizeTransmissionTargets(needSceneTarget: boolean): void {
-        resizeTransmissionTargetsImpl(this, needSceneTarget);
-    }
-
     unprojectDepth(inv: readonly number[], width: number, height: number, px: number, py: number, depth: number): [number, number, number] {
         const x = ((px + 0.5) / Math.max(1, width)) * 2.0 - 1.0;
         const y = 1.0 - ((py + 0.5) / Math.max(1, height)) * 2.0;
@@ -1048,10 +954,6 @@ export class Renderer {
 
     private writeLightingUniforms(scene: Scene): void {
         writeLightingUniformsImpl(this, scene);
-    }
-
-    private recordFrustumCounts(tested: number, visible: number): void {
-        recordFrustumCountsImpl(this, tested, visible);
     }
 
     private destroyOcclusionTextures(): void {
@@ -1082,10 +984,6 @@ export class Renderer {
         buildDrawListsImpl(this, scene, camera);
     }
 
-    private isOpticallyTransmissiveMaterial(material: Material): boolean {
-        return isOpticallyTransmissiveMaterialImpl(material);
-    }
-
     private hasOpticalTransmissionDrawItems(): boolean {
         return hasOpticalTransmissionDrawItemsImpl(this);
     }
@@ -1102,14 +1000,6 @@ export class Renderer {
         buildGlyphFieldDrawListsImpl(this, scene, camera);
     }
 
-    private getNodeLinkNodeGeometry(mode: NodeLink["nodeGeometryMode"]): Geometry {
-        return getNodeLinkNodeGeometryImpl(this, mode);
-    }
-
-    private getNodeLinkLinkGeometry(): Geometry {
-        return getNodeLinkLinkGeometryImpl(this);
-    }
-
     private buildNodeLinkDrawLists(scene: Scene, camera: Camera): void {
         buildNodeLinkDrawListsImpl(this, scene, camera);
     }
@@ -1124,14 +1014,6 @@ export class Renderer {
 
     private warmMeshDrawList(items: DrawItem[]): void {
         warmMeshDrawListImpl(this, items);
-    }
-
-    private warmSkinResources(skin: Mesh["skin"]): void {
-        warmSkinResourcesImpl(this, skin);
-    }
-
-    private warmInstancedRunResources(items: DrawItem[], start: number, count: number): void {
-        warmInstancedRunResourcesImpl(this, items, start, count);
     }
 
     private warmPointCloudDrawList(items: PointCloudDrawItem[]): void {
@@ -1162,10 +1044,6 @@ export class Renderer {
         executePointCloudDrawListImpl(this, pass, items);
     }
 
-    private executeSplatFieldDrawList(pass: GPURenderPassEncoder, items: SplatFieldDrawItem[]): void {
-        executeSplatFieldDrawListImpl(this, pass, items);
-    }
-
     private executeGlyphFieldDrawList(pass: GPURenderPassEncoder, list: GlyphFieldDrawItem[]): void {
         executeGlyphFieldDrawListImpl(this, pass, list);
     }
@@ -1182,140 +1060,12 @@ export class Renderer {
         executeTransparentMergedDrawListImpl(this, pass);
     }
 
-    private drawInstancedRun(pass: GPURenderPassEncoder, geometry: Geometry, material: Material, items: DrawItem[], start: number, count: number): void {
-        drawInstancedRunImpl(this, pass, geometry, material, items, start, count);
-    }
-
-    private getOrCreatePipeline(material: Material, instanced: boolean = false, skinned: boolean = false, skinned8: boolean = false, mirrored: boolean = false, forceNoDepthWrite: boolean = false, receiveShadow: boolean = false): GPURenderPipeline {
-        return getOrCreatePipelineImpl(this, material, instanced, skinned, skinned8, mirrored, forceNoDepthWrite, receiveShadow);
-    }
-
-    private getPipelineCacheKey(material: Material, instanced: boolean, skinned: boolean, skinned8: boolean, mirrored: boolean, forceNoDepthWrite: boolean = false, receiveShadow: boolean = false): string {
-        return getPipelineCacheKeyImpl(this, material, instanced, skinned, skinned8, mirrored, forceNoDepthWrite, receiveShadow);
-    }
-
-    private isMirroredWorldMatrix(storeF32: Float32Array, base: number): boolean {
-        return isMirroredWorldMatrixImpl(this, storeF32, base);
-    }
-
-    private getBlendState(mode: BlendMode): GPUBlendState | undefined {
-        return getBlendStateImpl(this, mode);
-    }
-
-    private getCullMode(mode: CullMode): GPUCullMode {
-        return getCullModeImpl(this, mode);
-    }
-
-    private getPremultipliedAlphaBlendState(): GPUBlendState {
-        return getPremultipliedAlphaBlendStateImpl(this);
-    }
-
-    private bindSizedBuffer(buffer: GPUBuffer, size: number, offset: number = 0): GPUBufferBinding {
-        return bindSizedBufferImpl(this, buffer, size, offset);
-    }
-
-    private getOrCreateShaderModule(code: string): GPUShaderModule {
-        return getOrCreateShaderModuleImpl(this, code);
-    }
-
-    private getMaterialBindGroupKey(material: Material): string {
-        return getMaterialBindGroupKeyImpl(this, material);
-    }
-
-    private ensureMaterialBindGroup(material: Material): void {
-        ensureMaterialBindGroupImpl(this, material);
-    }
-
     private materialSupportsInstancing(material: Material): boolean {
         return materialSupportsInstancingImpl(this, material);
     }
 
-    private materialSupportsSkinning(material: Material): boolean {
-        return materialSupportsSkinningImpl(this, material);
-    }
-
-    private ensureInstanceBuffer(byteLength: number): void {
-        ensureInstanceBufferImpl(this, byteLength);
-    }
-
-    private getOrCreateSplatFieldSortState(field: SplatField): SplatFieldSortState {
-        return getOrCreateSplatFieldSortStateImpl(this, field);
-    }
-
     private destroySplatFieldSortState(field: SplatField, state: SplatFieldSortState): void {
         destroySplatFieldSortStateImpl(this, field, state);
-    }
-
-    private ensureSplatSortCapacity(count: number): void {
-        ensureSplatSortCapacityImpl(this, count);
-    }
-
-    private ensureSplatSortScanLevel(level: number, count: number): SplatFieldSortScanLevel {
-        return ensureSplatSortScanLevelImpl(this, level, count);
-    }
-
-    private ensureSplatSortFrameCapacity(count: number): void {
-        ensureSplatSortFrameCapacityImpl(this, count);
-    }
-
-    private getSplatFieldBindGroupLayout(): GPUBindGroupLayout {
-        return getSplatFieldBindGroupLayoutImpl(this);
-    }
-
-    private getOrCreateSplatFieldPipeline(): GPURenderPipeline {
-        return getOrCreateSplatFieldPipelineImpl(this);
-    }
-
-    private getSplatFieldBindGroupKey(field: SplatField, state: SplatFieldSortState): string {
-        return getSplatFieldBindGroupKeyImpl(this, field, state);
-    }
-
-    private ensureSplatFieldBindGroup(field: SplatField): void {
-        ensureSplatFieldBindGroupImpl(this, field);
-    }
-
-    private getSplatSortKeygenBindGroupLayout(): GPUBindGroupLayout {
-        return getSplatSortKeygenBindGroupLayoutImpl(this);
-    }
-
-    private getSplatSortFlagsBindGroupLayout(): GPUBindGroupLayout {
-        return getSplatSortFlagsBindGroupLayoutImpl(this);
-    }
-
-    private getSplatSortScanBlockBindGroupLayout(): GPUBindGroupLayout {
-        return getSplatSortScanBlockBindGroupLayoutImpl(this);
-    }
-
-    private getSplatSortScanAddBindGroupLayout(): GPUBindGroupLayout {
-        return getSplatSortScanAddBindGroupLayoutImpl(this);
-    }
-
-    private getSplatSortScatterBindGroupLayout(): GPUBindGroupLayout {
-        return getSplatSortScatterBindGroupLayoutImpl(this);
-    }
-
-    private getOrCreateSplatSortKeygenPipeline(): GPUComputePipeline {
-        return getOrCreateSplatSortKeygenPipelineImpl(this);
-    }
-
-    private getOrCreateSplatSortFlagsPipeline(): GPUComputePipeline {
-        return getOrCreateSplatSortFlagsPipelineImpl(this);
-    }
-
-    private getOrCreateSplatSortScanBlockPipeline(): GPUComputePipeline {
-        return getOrCreateSplatSortScanBlockPipelineImpl(this);
-    }
-
-    private getOrCreateSplatSortScanAddPipeline(): GPUComputePipeline {
-        return getOrCreateSplatSortScanAddPipelineImpl(this);
-    }
-
-    private getOrCreateSplatSortScatterPipeline(shift: number): GPUComputePipeline {
-        return getOrCreateSplatSortScatterPipelineImpl(this, shift);
-    }
-
-    private encodeSplatFieldSort(pass: GPUComputePassEncoder, field: SplatField, state: SplatFieldSortState): GPUBuffer | null {
-        return encodeSplatFieldSortImpl(this, pass, field, state);
     }
 
     private encodeSplatFieldSorts(encoder: GPUCommandEncoder): void {
@@ -1324,61 +1074,5 @@ export class Renderer {
 
     private encodeLatticeSpaceSorts(encoder: GPUCommandEncoder): void {
         encodeLatticeSpaceSortsImpl(this, encoder);
-    }
-
-    private getPointCloudBindGroupLayout(): GPUBindGroupLayout {
-        return getPointCloudBindGroupLayoutImpl(this);
-    }
-
-    private getPointCloudPipelineCacheKey(cloud: PointCloud): string {
-        return getPointCloudPipelineCacheKeyImpl(this, cloud);
-    }
-
-    private getOrCreatePointCloudPipeline(cloud: PointCloud): GPURenderPipeline {
-        return getOrCreatePointCloudPipelineImpl(this, cloud);
-    }
-
-    private getPointCloudBindGroupKey(cloud: PointCloud): string {
-        return getPointCloudBindGroupKeyImpl(this, cloud);
-    }
-
-    private ensurePointCloudBindGroup(cloud: PointCloud): void {
-        ensurePointCloudBindGroupImpl(this, cloud);
-    }
-
-    private getGlyphFieldBindGroupLayout(): GPUBindGroupLayout {
-        return getGlyphFieldBindGroupLayoutImpl(this);
-    }
-
-    private getOrCreateGlyphFieldPipeline(field: GlyphField): GPURenderPipeline {
-        return getOrCreateGlyphFieldPipelineImpl(this, field);
-    }
-
-    private getGlyphFieldBindGroupKey(field: GlyphField): string {
-        return getGlyphFieldBindGroupKeyImpl(this, field);
-    }
-
-    private ensureGlyphFieldBindGroup(field: GlyphField): void {
-        ensureGlyphFieldBindGroupImpl(this, field);
-    }
-
-    private getNodeLinkBindGroupLayout(): GPUBindGroupLayout {
-        return getNodeLinkBindGroupLayoutImpl(this);
-    }
-
-    private getNodeLinkPipelineCacheKey(link: NodeLink, passKind: NodeLinkDrawItem["passKind"]): string {
-        return getNodeLinkPipelineCacheKeyImpl(this, link, passKind);
-    }
-
-    private getOrCreateNodeLinkPipeline(link: NodeLink, passKind: NodeLinkDrawItem["passKind"]): GPURenderPipeline {
-        return getOrCreateNodeLinkPipelineImpl(this, link, passKind);
-    }
-
-    private getNodeLinkBindGroupKey(link: NodeLink): string {
-        return getNodeLinkBindGroupKeyImpl(this, link);
-    }
-
-    private ensureNodeLinkBindGroup(link: NodeLink): void {
-        ensureNodeLinkBindGroupImpl(this, link);
     }
 }

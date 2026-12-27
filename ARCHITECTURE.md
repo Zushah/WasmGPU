@@ -2,7 +2,7 @@
 
 Latest commit: Saturday, December 26, 2026, [**`current`**](https://github.com/Zushah/WasmGPU/commit/HEAD).
 
-Parent commit: Saturday, December 26, 2026, [**`afdb497`**](https://github.com/Zushah/WasmGPU/commit/afdb497).
+Parent commit: Saturday, December 26, 2026, [**`a82c1df`**](https://github.com/Zushah/WasmGPU/commit/a82c1df).
 
 Latest release: Monday, November 30, 2026, [**`v0.11.0`**](https://github.com/Zushah/WasmGPU/releases/tag/v0.11.0).
 
@@ -268,7 +268,7 @@ The runtime owns:
 
 It also exposes accessors from `./typescript/wasm/index.ts` for the WebAssembly driver (`driver`), external WebAssembly interop (`webassembly`), declarative WebGPU interop (`webgpu`), and instance-only Python interop (`python`).
 
-`WasmGPU.run(callback)` starts a browser animation loop. Each frame resets the WebAssembly frame arena, computes timing values, invokes the callback, and records frame statistics. `WasmGPU.render(scene, camera)` delegates to `Renderer.render()`. If the runtime is not inside `run()`, it resets the frame arena before rendering.
+`WasmGPU.run(callback)` starts a browser animation loop. Each frame resets `driver.frame`, the WebAssembly frame arena that belongs to user code, computes timing values, invokes the callback, and records frame statistics. `WasmGPU.render(scene, camera)` delegates to `Renderer.render()`. If the runtime is not inside `run()`, it resets the frame arena before rendering. Picking and warmup never reset it, and the renderer never allocates from it.
 
 `WasmGPU.warmup()` prepares a scene's rendering through the renderer, built-in compute pipelines through `Compute.warmup()`, or both at once. Render warmup is enabled when the call receives a scene, a camera, or a picking request, compute warmup only when `compute` is given, and `render` overrides the former.
 
@@ -280,7 +280,7 @@ The WebGPU engine coordinates the browser-facing parts of the runtime. Its main 
 
 The engine reads scene objects, transform state, camera state, material state, texture state, compute descriptors, overlay descriptors, and WebAssembly memory views. It mutates cached renderer state, GPU buffers, bind groups, draw lists, pick state, performance counters, per-frame staging memory, and optional occlusion hierarchy resources used by render-only previous-frame occlusion culling.
 
-`./typescript/core/renderer.ts` owns the public `Renderer` class and the renderer-facing orchestration path. It creates the WebGPU adapter, device, queue, context, fallback textures, global buffers, bind group layouts, pipeline caches, shader caches, draw-list pools, culling scratch state, pick resources, optional occlusion hierarchy textures and readback slots, and optional SMAA resources. Internal modules under `./typescript/core/` hold the mechanical helper bodies for resources, timing, postprocessing, transmission, shadows, drawlists, pipelines, materials, objects, picking, and occlusion. `Renderer` is the only public runtime renderer class.
+`./typescript/core/renderer.ts` owns the public `Renderer` class and the renderer-facing orchestration path. It creates the WebGPU adapter, device, queue, context, fallback textures, global buffers, bind group layouts, pipeline caches, shader caches, draw-list pools, WebAssembly scratch memory, pick resources, optional occlusion hierarchy textures and readback slots, and optional SMAA resources. Internal modules under `./typescript/core/` hold the mechanical helper bodies for resources, timing, postprocessing, transmission, shadows, drawlists, pipelines, materials, objects, picking, and occlusion. `Renderer` is the only public runtime renderer class.
 
 `./typescript/core/stats.ts` stores frame timing, GPU timing when timestamp queries are available, and frame counters. `./typescript/core/transform.ts` owns the global transform store and calls Rust functions for transform propagation.
 
@@ -357,18 +357,18 @@ Lights, cameras, and controls changes should be checked against renderer uniform
 
 ### 1.10. Rendering pipeline
 
-The public renderer class is implemented in `./typescript/core/renderer.ts`. It stores the WebGPU device, queue, canvas context, and swapchain format. It owns renderer-created bind group layouts, fallback resources, pipeline caches, shader caches, a growable packed model-uniform buffer, instance buffers, culling scratch memory, pick resources, optional shadow resources, optional occlusion hierarchy resources, and optional SMAA resources. The helper files under `./typescript/core/` split the implementation mechanically by responsibility: `./typescript/core/resources.ts`, `./typescript/core/timing.ts`, `./typescript/core/postprocessing.ts`, `./typescript/core/transmission.ts`, `./typescript/core/shadows.ts`, `./typescript/core/drawlists.ts`, `./typescript/core/pipelines.ts`, `./typescript/core/materials.ts`, `./typescript/core/objects.ts`, `./typescript/core/picking.ts`, and `./typescript/core/occlusion.ts`.
+The public renderer class is implemented in `./typescript/core/renderer.ts`. It stores the WebGPU device, queue, canvas context, and swapchain format. It owns renderer-created bind group layouts, fallback resources, pipeline caches, shader caches, a growable packed model-uniform buffer, instance buffers, WebAssembly scratch memory, pick resources, optional shadow resources, optional occlusion hierarchy resources, and optional SMAA resources. The helper files under `./typescript/core/` split the implementation mechanically by responsibility: `./typescript/core/scratch.ts`, `./typescript/core/resources.ts`, `./typescript/core/timing.ts`, `./typescript/core/postprocessing.ts`, `./typescript/core/transmission.ts`, `./typescript/core/shadows.ts`, `./typescript/core/drawlists.ts`, `./typescript/core/pipelines.ts`, `./typescript/core/materials.ts`, `./typescript/core/objects.ts`, `./typescript/core/picking.ts`, and `./typescript/core/occlusion.ts`.
 
 `Renderer.create()` requests a WebGPU adapter and device. It currently supports descriptor fields for antialiasing, power preference, canvas format, frustum culling, frustum culling stats, occlusion culling, occlusion culling stats, and all requestable WebGPU device limits.
 
 `Renderer.render(scene, camera)` currently performs these steps:
 
 - resize the canvas and recreate size-dependent resources when needed;
-- reset pick-uniform and instance-buffer offsets;
-- allocate camera, lighting, and packed model staging memory from the WebAssembly frame arena;
+- reset pick-uniform and instance-buffer offsets and the renderer's scratch memory;
+- allocate camera, lighting, and frustum plane staging memory from scratch;
 - update camera matrices and scene transforms;
 - resolve explicitly enabled directional shadow views, lazily create compatible shadow resources, and prepare shadow metadata and independent caster lists;
-- write camera and lighting uniforms;
+- write camera and lighting uniforms and extract the frustum planes that every object family shares;
 - build unfiltered draw lists for meshes, pointclouds, glyphfields, nodelinks, splatfields, and latticespaces;
 - collect distinct non-instanced model records, pack their model and normal matrices in one Rust call, and upload one aligned dynamic-uniform range;
 - aggregate render-only frustum culling stats when enabled;
@@ -377,12 +377,18 @@ The public renderer class is implemented in `./typescript/core/renderer.ts`. It 
 - encode required shadow depth layers before the main lighting pass;
 - encode render passes for opaque objects, transmission copies and passes when needed, transparent objects, and optional SMAA;
 - encode timestamp query resolve and readback when GPU timing is available;
-- submit the command buffer;
+- submit the command buffer, and only then record its shadow layers and GPU sorts as complete;
 - optionally capture a low-resolution opaque depth hierarchy for a later frame and schedule its readback without blocking the current frame.
 
 `Renderer.warmup(scene, camera)` compiles the pipelines that a scene needs asynchronously and then prepares its GPU resources, without rendering a frame or acquiring a swapchain texture. It covers every visible object, including those outside the camera's view, together with shadow, SMAA, occlusion, and GPU-sort pipelines, and `picking: true` adds the picking pipelines. `Renderer.render()` stays synchronous and creates any missing pipeline on demand, so warmup affects when shaders compile but never what is drawn.
 
 The renderer reads scene objects, transform world matrices, material state, texture views, geometry buffers, pointcloud buffers, glyphfield buffers, nodelink buffers, splatfield buffers, latticespace data and mask buffers, camera matrices, light data, and WebAssembly culling results. It mutates GPU buffers, bind groups, pipeline caches, draw-list pools, pick textures, timing query buffers, private splatfield and latticespace sort buffers, internal counters, and the bounded ring of occlusion readback slots. Splatfield bind groups include a spherical harmonic storage-buffer binding; non-SH splatfields use a renderer-owned dummy buffer for that binding. Picking helpers are in `./typescript/core/picking.ts` while render-only previous-frame occlusion helpers are in `./typescript/core/occlusion.ts`. Note that picking and warmup do not apply render-only previous-frame occlusion filtering.
+
+`RendererScratch` in `./typescript/core/scratch.ts` holds everything that the renderer writes to WebAssembly memory for a single render, pick, or warmup preparation: uniform staging, culling inputs and results, packed model matrices, joint matrices, and sort matrices. It is private to its `Renderer` and bump-allocates from a list of `WasmHeapArena` chunks, so it grows with the scene, never moves an earlier allocation, reuses its chunks on every later frame, and is released by `Renderer.destroy()`. The previous-frame occlusion hierarchy outlives a frame and is therefore allocated separately.
+
+Every object family is culled through the same sphere batch in `./typescript/core/drawlists.ts`, which allocates its inputs and outputs together before creating any view. Meshes and occlusion candidates fill the batch themselves because their bounds need extra work, while the other families share one function that also keeps objects without a positive bounding radius visible. Instance runs, model uniforms, and shadow casters share one matrix-packing path in `./typescript/core/resources.ts`.
+
+A frame that throws before submission leaves its sorts and manual shadow updates pending, so the next frame repeats them.
 
 Opaque mesh submission reuses packed instance runs while their exact membership, geometry identities, buffer generation, and world matrices remain unchanged. Transparent submission draws all six object-family lists in one global total order through a fixed-head merge rather than a combined list.
 
@@ -532,13 +538,15 @@ The Python helper owns only the work that needs NumPy: casts that must follow Nu
 
 WebAssembly driver initialization is implemented in `./typescript/wasm/driver.ts` and exported through `./typescript/wasm/index.ts`. It instantiates `./wasm/wasm.wasm` directly when it can fetch it, compiling it while it streams when the response is served as `application/wasm`, and otherwise imports the generated loader `./wasm/wasm.js`, which carries the same module as base64 for environments that block binary fetches and never fetches itself, so a page downloads one copy of the module either way. `./wasm/wasm.js` exports only the memory and the raw Rust functions next to its base64, and the driver builds its typed views, scratch buffers, and array wrappers over the exports of whichever path loaded, so both paths expose the same bindings and heap layout. It then creates the frame arena and exposes grouped Rust functions for accessors, animation, bounds, culling, matrix math, mesh normals, ndarray indexing and transformations, quaternion math, transforms, and mathematics, which includes `vec3`, `vec3f`, `vec3d`, `mat4`, `mat4f`, `mat4d`, `quat`, `quatf`, and `quatd` namespaces.
 
-`WasmSlice`, `WasmHeapArena`, `frameArena`, `wasm`, and the `driver` namespace are part of the WebAssembly driver. `WasmSlice` records pointer, length, dtype, allocation kind, and epoch. Frame arena and heap arena slices check epochs so callers do not reuse memory after a reset or destroyed arena, and freed slices reject later view or handle creation. `WasmHeapArena` allocates a WebAssembly heap block and provides bump allocation within that block. Explicit release remains retryable if its allocator call throws; garbage-collection finalization is only a fallback for abandoned heap slices.
+`WasmSlice`, `WasmHeapArena`, `wasm`, and the `driver` namespace are part of the WebAssembly driver. `WasmSlice` records pointer, length, dtype, allocation kind, and epoch. Frame arena and heap arena slices check epochs so callers do not reuse memory after a reset or destroyed arena, and freed slices reject later view or handle creation. `WasmHeapArena` allocates a WebAssembly heap block and provides bump allocation within that block. `driver.frame` is a `WasmHeapArena` with a fixed capacity that cannot be destroyed and whose slices have the kind `"frame"`: it is the public per-frame arena, it throws when it is full, and the renderer uses its own scratch memory instead. `driver.createHeapArena()` creates independent arenas. Explicit release remains retryable if its allocator call throws; garbage-collection finalization is only a fallback for abandoned heap slices.
 
 WebAssembly interop with external modules lives in `./typescript/wasm/interop.ts`. It wraps foreign `WebAssembly.Instance` or exports objects, resolves explicit memory and export descriptors, validates byte ranges and alignment, constructs real-dtype typed views or raw byte/DataView accessors over external linear memory, and provides small shared validation helpers for object-owned uploads from borrowed `WasmMemoryView` sources.
 
-Rust memory allocation is implemented in `./rust/src/heap.rs` through Rust's standard allocator. Exported byte, `f32`, `f64`, and `u32` allocation/free pairs use checked layouts, as a successful allocation remains valid until its matching one-time free, after which its storage can be reused. WebAssembly memory pages do not shrink after growth. `WasmHeapArena.destroy()` releases its backing heap block, while the frame arena keeps one persistent backing block and reuses its contents through resets. WebAssembly's `wasm32`/`u32` pointer width is an addressing concern independent of whether stored numeric values use `f32` or `f64`.
+Rust memory allocation is implemented in `./rust/src/heap.rs` through Rust's standard allocator. Exported byte, `f32`, `f64`, and `u32` allocation/free pairs use checked layouts, as a successful allocation remains valid until its matching one-time free, after which its storage can be reused. WebAssembly memory pages do not shrink after growth. `WasmHeapArena.destroy()` releases its backing heap block, while the frame arena keeps its backing block for the lifetime of the module and reuses it through resets. WebAssembly's `wasm32`/`u32` pointer width is an addressing concern independent of whether stored numeric values use `f32` or `f64`.
 
-The Rust driver separates portable slice and fixed-array computation from WebAssembly-only heap and frame-arena adapters where native testing requires it. The heap and frame-arena modules compile only for `wasm32`; their 32-bit pointer, memory-growth, alignment, capacity, and epoch contracts are tested against the compiled WebAssembly module rather than emulated with native pointers.
+The Rust driver separates portable slice and fixed-array computation from WebAssembly-only heap adapters where native testing requires it. The heap module compiles only for `wasm32`; its 32-bit pointer, memory-growth, and alignment contracts are tested against the compiled WebAssembly module rather than emulated with native pointers.
+
+Any allocation can grow WebAssembly memory, and growth detaches every existing typed view. Code must therefore never hold a typed view across a scratch, arena, or heap allocation: it allocates everything first and then creates views, or creates them again after allocating.
 
 Each Rust ABI entry point that borrows WebAssembly memory creates an opaque driver-call scope inside a higher-ranked callback. Slice helpers consume a copy of that capability and return references tied to its generated lifetime, so the compiler prevents those references from escaping the driver call rather than relying on an unconstrained or fabricated static lifetime. Pointer-consuming and deallocation exports are `unsafe extern "C"` functions on the Rust side, so Rust callers must acknowledge their foreign-memory preconditions at each call site; this marker does not change their WebAssembly signatures, so JavaScript callers remain responsible for the same ABI contract. Fixed-width matrix, quaternion, and vector kernels allow their output to alias or overlap an input, and their `copy` exports use memmove semantics. Variable-length accessor, animation, bounds, culling, mesh, ndarray, and transform kernels require every pointer range to be valid, initialized, naturally aligned for its element type, contained within its live allocation, and large enough for the supplied count; mutable output ranges must be mutually disjoint and must not overlap input ranges unless an export explicitly documents otherwise. The ndarray exports `ndarray_copy`, `ndarray_pad`, `ndarray_affine`, `ndarray_resize`, and `ndarray_reduce` instead borrow whole backing ranges as byte slices, take layout descriptors, tap tables, and parameters as small `u32`, `i32`, and `f64` arrays whose layouts are defined by the exports in `./rust/src/ndarray.rs` and their callers in `./typescript/compute/ndarray.ts`, validate every extent with checked arithmetic before any access, reject overlapping source and destination ranges, and report every validation failure as a nonzero status code that TypeScript converts into a descriptive error.
 
@@ -550,7 +558,7 @@ Data movement commonly follows these paths:
 - GPU readbacks copy GPU buffer ranges into staging buffers, map them asynchronously, and return JavaScript typed arrays.
 - Textures upload through browser image and bitmap APIs before becoming WebGPU texture views.
 
-Changing memory movement requires checking alignment, buffer usage flags, frame arena epochs, heap arena ownership, typed-array lifetimes, and GPU resource destruction.
+Changing memory movement requires checking alignment, buffer usage flags, frame arena epochs, heap arena ownership, renderer scratch lifetimes, typed-array lifetimes, and GPU resource destruction.
 
 ### 1.20. Shader organization
 
@@ -577,7 +585,7 @@ Per-frame work spans TypeScript, WebAssembly, and WebGPU:
 - Animation sampling mutates transforms and morph weights before rendering when the application updates players.
 - Overlay updates are dirty-driven DOM work. Mutable built-in layers self-invalidate, automatic work is coalesced, and disabled registered layers are skipped without detach/recreate churn.
 
-The code contains several performance-sensitive patterns: reusable draw-list arrays, draw item pools, packed dynamic-uniform staging, static instance-run reuse, fixed-head transparent merging, pipeline and shader caches, bind group caches, culling scratch buffers, frame arena staging memory, specialized radix-sort scratch buffers, the shared compute scratch allocator, and readback ring slots. Splatfield and latticespace sorting use renderer-private pipelines over the 4-bit-digit radix sort WGSL shared with the compute kernels (eight rank, scan, and scatter passes) and persistent per-object GPU state with cached radix and scan bind groups, and caller-supplied splat GPU buffers keep their sorted order until callers announce writes through `SplatField.markDataDirty()`. The occlusion path uses a bounded ring of hierarchy readback slots, suppresses equivalent in-flight captures, keeps the newest decoded hierarchy in persistent WebAssembly memory, and intentionally becomes a no-op when no safe previous-frame hierarchy is ready. Changes in these areas should avoid new per-object or per-frame allocations unless the allocation is bounded and measured.
+The code contains several performance-sensitive patterns: reusable draw-list arrays, draw item pools, packed dynamic-uniform staging, static instance-run reuse, fixed-head transparent merging, pipeline and shader caches, bind group caches, renderer-owned WebAssembly scratch memory, specialized radix-sort scratch buffers, the shared compute scratch allocator, and readback ring slots. Splatfield and latticespace sorting use renderer-private pipelines over the 4-bit-digit radix sort WGSL shared with the compute kernels (eight rank, scan, and scatter passes) and persistent per-object GPU state with cached radix and scan bind groups, and caller-supplied splat GPU buffers keep their sorted order until callers announce writes through `SplatField.markDataDirty()`. The occlusion path uses a bounded ring of hierarchy readback slots, suppresses equivalent in-flight captures, keeps the newest decoded hierarchy in persistent WebAssembly memory, and intentionally becomes a no-op when no safe previous-frame hierarchy is ready. Changes in these areas should avoid new per-object or per-frame allocations unless the allocation is bounded and measured.
 
 ### 1.22. Visible invariants
 
@@ -585,7 +593,9 @@ These invariants are visible in the current code:
 
 - WebAssembly must be initialized before code calls Rust-backed functions or reads `wasm` exports.
 - `initWebAssembly()` downloads one copy of the WebAssembly module per page: `./wasm/wasm.wasm` when it can be fetched and instantiated, otherwise the base64 copy in `./wasm/wasm.js`, and both paths expose the same bindings.
-- Frame arena memory is valid only for the current frame arena epoch.
+- WebAssembly frame arena memory is valid only until its next reset, and renderer scratch memory only until the same renderer prepares its next render, pick, or warmup.
+- No typed view of WebAssembly memory is used after a later scratch, arena, or heap allocation, because growth detaches it.
+- GPU sorts and shadow layers count as complete only after the command buffer that contains them is submitted.
 - `WasmHeapArena` slices are invalid after the arena is reset or destroyed.
 - Python imports return owning canonical roots that never alias Python memory, and Python interop never returns or retains views of its own temporaries.
 - Acquired Pyodide buffers are released exactly once, directly supplied buffers remain borrowed, and Python destinations are written only when writable and only after every validation has passed.
@@ -618,7 +628,7 @@ These invariants are visible in the current code:
 - Shadow visibility attenuates direct light only. Ambient and emissive terms remain visible, and configured lights are referenced rather than owned by the shadow system.
 - Shadow caster visibility is independent of main-camera frustum and previous-frame occlusion results.
 - Rust heap allocations remain valid until their matching one-time free; freed storage is reusable, but WebAssembly memory pages do not shrink.
-- Transform and renderer culling capacity growth releases superseded WebAssembly blocks only after replacement allocation succeeds; renderer destruction releases its final culling blocks.
+- Transform capacity growth releases superseded WebAssembly blocks only after replacement allocation succeeds; renderer destruction releases every scratch chunk.
 - Transform indices map TypeScript `Transform` objects to WebAssembly transform slots.
 - Disposed transforms throw on later use.
 - Transform parenting rejects cycles.
@@ -633,7 +643,7 @@ These invariants are visible in the current code:
 - Render-only occlusion filtering never runs for picking or warmup.
 - Placeholder pipelines exist only while render warmup plans or compute warmup records, and never reach a pipeline cache or a GPU command.
 - A synchronous kernel or GPU ndarray call during warmup compiles on demand, and its pipeline is never replaced by a later asynchronous result.
-- Warmup never holds frame arena memory across an await.
+- Warmup never holds renderer scratch memory across an await.
 - Warmup keeps every pipeline that compiled and rejects with all of the failures.
 - Geometry and materials use reference counts, and meshes release references on destruction.
 - Imported glTF node visibility has local and effective state; effective visibility fans out to attached meshes and lights, while cameras remain importable and unaffected by visibility.
@@ -679,12 +689,13 @@ Architectural role:
 Important files:
 
 - `./typescript/core/renderer.ts`: public `Renderer` class and orchestrator. It creates the WebGPU device and context, configures limits, owns renderer state, coordinates the helper modules below, preserves the public renderer API surface, and keeps render, warmup, resize, pick wrapper, and destroy sequencing in one place.
-- `./typescript/core/resources.ts`: renderer-global buffers, fallback textures, staging views, object IDs, and uniform writes.
+- `./typescript/core/scratch.ts`: growable per-renderer WebAssembly scratch memory for frame preparation.
+- `./typescript/core/resources.ts`: renderer-global buffers, fallback textures, object IDs, model matrix packing, and uniform writes.
 - `./typescript/core/timing.ts`: GPU timestamp-query setup and readback.
 - `./typescript/core/postprocessing.ts`: current SMAA resource creation, resize, and execution.
 - `./typescript/core/transmission.ts`: transmission target lifecycle and transmissive draw detection.
 - `./typescript/core/shadows.ts`: lazy shadow resource lifecycle, directional fitting and stabilization, metadata packing, caster collection, caster pipelines, and depth-pass encoding.
-- `./typescript/core/drawlists.ts`: drawitem pools, drawlist building, culling-capacity helpers, and transparent merged execution.
+- `./typescript/core/drawlists.ts`: drawitem pools, drawlist building, shared sphere culling, and transparent merged execution.
 - `./typescript/core/pipelines.ts`: lookup and creation of every cached renderer pipeline and shader module, and the asynchronous compilation behind warmup.
 - `./typescript/core/materials.ts`: material pipeline, bindgroup, blend, and cull helpers.
 - `./typescript/core/objects.ts`: mesh, pointcloud, glyphfield, nodelink, splatfield, and latticespace helpers, including renderer-private sort state.
@@ -878,16 +889,15 @@ Architectural role:
 
 - Implements the WebAssembly Driver area in the diagram.
 - `./typescript/wasm/driver.ts` is the TypeScript layer over the generated WebAssembly output of the Rust.
-- Provides exported functions for allocation, frame scratch memory, transforms, math, bounds, culling, normals, accessors, animation, and ndarray layout and transformations.
+- Provides exported functions for allocation, transforms, math, bounds, culling, normals, accessors, animation, and ndarray layout and transformations.
 - Mutates WebAssembly memory owned by the current WebAssembly instance.
 
 Important files:
 
-- `./typescript/wasm/driver.ts`: internal "glue" between the TypeScript and Rust sides of the overall system, `WasmSlice`, `WasmHeapArena`, frame arena helpers, loader integration that instantiates `./wasm/wasm.wasm` directly or falls back to `./wasm/wasm.js`, the typed views and array wrappers it builds over the raw exports of either path, and grouped Rust function wrappers.
+- `./typescript/wasm/driver.ts`: internal "glue" between the TypeScript and Rust sides of the overall system, `WasmSlice`, `WasmHeapArena`, the frame arena, loader integration that instantiates `./wasm/wasm.wasm` directly or falls back to `./wasm/wasm.js`, the typed views and array wrappers it builds over the raw exports of either path, and grouped Rust function wrappers.
 - `./rust/Cargo.toml`: Rust crate metadata and release profile.
 - `./rust/src/lib.rs`: module wiring and exported entry points.
 - `./rust/src/heap.rs`: checked heap allocation and reclamation through Rust's global allocator.
-- `./rust/src/frame_arena.rs`: resettable per-frame bump allocator.
 - `./rust/src/transform.rs`: transform composition and world propagation.
 - `./rust/src/mat4.rs`, `./rust/src/vec3.rs`, and `./rust/src/quat.rs`: math helpers.
 - `./rust/src/ndarray.rs`: shape, stride, and offset helpers; strided copies and casts that walk the destination in its memory order through one kernel per dtype pair, identity pairs sharing one copy kernel per element size, with cache-blocked transposes, broadcast fills, and explicit WebAssembly SIMD for 4-byte transposes and for contiguous runs of these casts: `u8` and `i8` to `f64`, saturating `f32` to 8-, 16-, and 32-bit integers, saturating `f64` to 32-bit integers, `f64` to `f32` (including reversed sources and `c128` to `c64`), and `f64` to `c64`, keeping the generic per-axis path for destinations that may overlap themselves, so every path writes the same bytes; and padding, affine normalization, multi-axis resizing and resampling, and axis reductions in one canonical order.
@@ -904,7 +914,7 @@ Common interactions:
 - TypeScript calls Rust through the bindings that `./typescript/wasm/driver.ts` builds over the raw exports of `./wasm/wasm.wasm` or, as a fallback, of the generated `./wasm/wasm.js`.
 - `./scripts/build-rust-wasm.js` compiles the Rust crate and emits generated files under `./wasm/`.
 - Native tests exercise portable Rust computation without converting native pointers to the WebAssembly ABI's 32-bit offsets.
-- `./tests/wasm.test.js` validates the compiled function ABI, that the generated bridge and declarations expose exactly the memory and the raw Rust functions, heap allocations, frame-arena behavior, representative pointer-based calls, and that the driver downloads only `wasm.wasm` when it can fetch it.
+- `./tests/wasm.test.js` validates the compiled function ABI, that the generated bridge and declarations expose exactly the memory and the raw Rust functions, heap allocations, frame arena behavior, representative pointer-based calls, and that the driver downloads only `wasm.wasm` when it can fetch it.
 - Changes to Rust exports must be reflected in TypeScript wrappers and tests.
 
 ### 2.10. WGSL shaders
@@ -971,7 +981,7 @@ Important files:
 - `./scripts/configure-firefox-webgpu.js`: installs the startup-only Firefox WebGPU preferences that the Windows Firefox CI job needs before the browser launches.
 - `./scripts/serve-tests.js`: minimal same-origin static server for test modules, bundled JavaScript, generated WebAssembly, declarations, and WGSL assets. Benchmark runs start it with an opt-in flag that also makes every page cross-origin isolated, while tests and examples keep the default environment without isolation.
 - `./scripts/merge-test-reports.js`: serves as the Playwright provenance reporter, cleans aggregate output before full runs, validates report completeness, and combines the independently generated setup, JavaScript, and example blob reports.
-- `./tests/wasm.test.js`: WebAssembly ABI, generated-binding, heap, frame-arena, and external-module interop coverage.
+- `./tests/wasm.test.js`: WebAssembly ABI, generated-binding, heap, frame arena, and external-module interop coverage.
 - `./tests/wgsl.test.js`: checks shader-module compilation and diagnostics plus WebGPU interop behavior through the selected Playwright browser's WebGPU implementation. It does not construct pipelines or validate shader interfaces against TypeScript bind group, vertex, override-constant, or render-target descriptors, so focused subsystem tests cover those integration contracts.
 - `./.github/workflows/test.yaml`: GitHub Actions workflow for automatically running tests on every push and pull request.
 
@@ -1169,7 +1179,7 @@ For Rust changes:
 - run `npm run test:rs` for native Rust checks and `npm run test` after wrapper changes;
 - keep pointer, length, dtype, stride, and alignment assumptions explicit at call sites.
 
-Rust heap allocation/free calls must use the same pointer, allocator family, and byte or element count exactly once. Prefer the frame arena for per-frame data and `WasmHeapArena` for grouped temporary allocations. If allocation semantics change, update `./typescript/wasm/driver.ts`, interop callers, WebAssembly tests, and this file.
+Rust heap allocation/free calls must use the same pointer, allocator family, and byte or element count exactly once. In user code, prefer `driver.frame` for per-frame data and `WasmHeapArena` for grouped temporary allocations; renderer internals use `ctx.scratch`. If allocation semantics change, update `./typescript/wasm/driver.ts`, interop callers, WebAssembly tests, and this file.
 
 ### 3.6. WGSL changes
 
@@ -1188,20 +1198,22 @@ Shader changes are often coupled to tests that validate material defaults, rende
 Reason explicitly about data ownership and lifetime:
 
 - TypeScript typed arrays may copy into WebAssembly memory, GPU buffers, or both.
-- WebAssembly frame arena slices expire on reset.
+- WebAssembly frame arena slices expire on reset, which happens before each `run()` callback and before a `render()` outside `run()`.
+- Renderer internals allocate per-frame memory from `ctx.scratch`, never from `driver.frame`, and must not keep it past the current render, pick, or warmup preparation.
+- Allocate all WebAssembly memory first and create typed views afterward, since any allocation can detach existing views.
 - WebAssembly heap slices remain valid until explicitly freed; their storage may be reused immediately afterward, while the grown WebAssembly memory pages remain allocated to the instance.
 - `WasmHeapArena` slices expire when the arena resets or is destroyed, and destroying the arena releases its backing heap allocation for reuse.
 - Python interop owns no separate memory handles, as returned `CPUndarray` and `GPUndarray` objects follow their canonical destruction and readback rules; its staging arrays and temporaries live only within one call (GPU ones until the commands that read them are submitted), while the high-water marks they leave in the WebAssembly heap, the Pyodide heap, and the readback ring's grown slots never shrink.
 - ndarray views borrow their root's storage and never free it; destroying a view releases only the shape and stride arrays a CPU view allocated on first access, while destroying the root invalidates every view.
 - Each `Compute` owns its scratch allocator, which retains idle GPU temporaries and parameter blocks up to `scratch.maxRetainedBytes`, never destroys a temporary that a caller's encoder used, and leaves each encoder's parameter blocks to the garbage collector with that encoder; CPU resize intermediates live only within their call, under the soft `ndarray.maxCPUIntermediateBytes` cap.
-- `CPUndarray`, animation, skin, renderer culling, geometry scratch, and glTF import paths release the WebAssembly allocations they own; borrowed external WebAssembly views are never freed by those consumers.
-- The active global transform store and frame arena retain their current backing storage for the WebAssembly module lifetime, while superseded transform capacity and scoped scratch blocks are reclaimed.
+- `CPUndarray`, animation, skin, renderer scratch, geometry scratch, and glTF import paths release the WebAssembly allocations they own; borrowed external WebAssembly views are never freed by those consumers.
+- The active global transform store and the frame arena retain their current backing storage for the WebAssembly module lifetime, while superseded transform capacity and scoped scratch blocks are reclaimed.
 - GPU buffers need correct usage flags for writes, copies, storage binding, vertex binding, index binding, uniform binding, or readback.
 - Textures may be pending upload while render paths use fallback resources.
 - Pick attribute records may require CPU data retention.
 - Shadow texture arrays and metadata/model/view buffers are renderer-owned and lazy; configuration changes and final renderer destruction must release incompatible or final resources without taking ownership of configured lights.
 
-Avoid unnecessary allocations in frame loops, draw-list building, transform updates, GPU readbacks, compute dispatch, and overlay updates. Reuse existing pools, caches, scratch buffers, and frame arena memory where those patterns already exist.
+Avoid unnecessary allocations in frame loops, draw-list building, transform updates, GPU readbacks, compute dispatch, and overlay updates. Reuse existing pools, caches, scratch buffers, and renderer scratch memory where those patterns already exist.
 
 ### 3.8. Examples, documentation, and release-facing files
 

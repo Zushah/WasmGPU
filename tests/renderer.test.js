@@ -6,7 +6,7 @@
 
 import assert from "./utils/assert.js";
 import { createApproxHelpers, createBrowserCanvasScope, createWebGPUCanvasDouble as createMockCanvas, runIntentionalWebGPUTeardown, setupTest } from "./utils/helpers.js";
-import { initWebAssembly, WasmGPU, Renderer, Scene, PerspectiveCamera, Geometry, Mesh, UnlitMaterial, StandardMaterial, CustomMaterial, DataMaterial, Texture2D, StorageBuffer, Skin, Transform, BlendMode, CullMode, PointCloud, GlyphField, NodeLink, SplatField, LatticeSpace, AmbientLight, DirectionalLight, importGltf, wasm, webassemblyInterop, webgpuInterop } from "../release/WasmGPU.js";
+import { initWebAssembly, WasmGPU, Renderer, Scene, PerspectiveCamera, Geometry, Mesh, UnlitMaterial, StandardMaterial, CustomMaterial, DataMaterial, Texture2D, StorageBuffer, Skin, Transform, BlendMode, CullMode, PointCloud, GlyphField, NodeLink, SplatField, LatticeSpace, AmbientLight, DirectionalLight, importGltf, driver, wasm, webassemblyInterop, webgpuInterop } from "../release/WasmGPU.js";
 
 const baseGpu = navigator.gpu;
 const originalRequestAdapter = baseGpu.requestAdapter.bind(baseGpu);
@@ -610,47 +610,39 @@ await setupTest({ initWebAssembly });
     await runIntentionalWebGPUTeardown(() => wgpu.destroy());
 }
 
-// 14) Renderer culling growth and destruction release retained WebAssembly scratch blocks.
+// 14) Renderer scratch memory grows without moving earlier allocations, is reused by later frames, and is released on destruction.
 {
-    const canvas = browserCanvases.createCanvas(160, 120);
-    const renderer = await Renderer.create(canvas, { antialias: false, frustumCulling: true });
-    const scene = new Scene();
+    const renderer = await Renderer.create(browserCanvases.createCanvas(160, 120), { antialias: false });
+    const { scratch } = renderer;
+    const scene = new Scene().add(new Mesh(Geometry.triangle(), new UnlitMaterial())).add(new Mesh(Geometry.triangle(), new UnlitMaterial()));
     const camera = createCamera(160 / 120);
-    const meshes = [
-        new Mesh(Geometry.triangle(), new UnlitMaterial()),
-        new Mesh(Geometry.triangle(), new UnlitMaterial()),
-        new Mesh(Geometry.triangle(), new UnlitMaterial())
-    ];
-    const originalFreeF32 = wasm.freeF32;
-    const freedF32 = [];
-    wasm.freeF32 = (ptr, len) => { freedF32.push([ptr, len]); originalFreeF32(ptr, len); };
+    const { allocBytes, freeBytes } = wasm;
+    const allocated = [];
+    const freed = [];
+    wasm.allocBytes = (bytes) => { const ptr = allocBytes(bytes); allocated.push([ptr, bytes]); return ptr; };
+    wasm.freeBytes = (ptr, bytes) => { freed.push([ptr, bytes]); freeBytes(ptr, bytes); };
     try {
-        scene.add(meshes[0]);
         renderer.render(scene, camera);
-        const first = { centersPtr: renderer.cullCentersPtr, radiiPtr: renderer.cullRadiiPtr, cap: renderer.cullCapacity };
-        assert.ok(first.centersPtr > 0 && first.radiiPtr > 0 && first.cap >= 1);
-
-        scene.add(meshes[1]).add(meshes[2]);
-        renderer.render(scene, camera);
-        assert.ok(renderer.cullCapacity >= 3);
-        assert.ok(freedF32.some(([ptr, len]) => ptr === first.centersPtr && len === first.cap * 3), "Culling growth must free the replaced center block");
-        assert.ok(freedF32.some(([ptr, len]) => ptr === first.radiiPtr && len === first.cap), "Culling growth must free the replaced radius block");
-
-        const final = { centersPtr: renderer.cullCentersPtr, radiiPtr: renderer.cullRadiiPtr, cap: renderer.cullCapacity };
-        scene.destroy();
-        camera.destroy();
+        assert.ok(allocated.length > 0 && scratch.usedBytes() > 0);
+        scratch.reset();
+        assert.equal(scratch.usedBytes(), 0);
+        const first = scratch.alloc(64, 256);
+        assert.equal(first % 256, 0);
+        wasm.u8view(first, 64).fill(7);
+        const cap = scratch.capBytes();
+        scratch.alloc(cap);
+        assert.ok(scratch.capBytes() >= cap * 2, "Growth must add a chunk at least as large as the current capacity");
+        assert.deepEqual(Array.from(wasm.u8view(first, 64)), new Array(64).fill(7), "Growth must keep earlier allocations");
+        const chunks = allocated.length;
+        for (let i = 0; i < 3; i++) renderer.render(scene, camera);
+        assert.equal(allocated.length, chunks, "Repeated frames must reuse scratch chunks");
+        assert.equal(freed.length, 0);
         await runIntentionalWebGPUTeardown(() => renderer.destroy());
-        assert.ok(freedF32.some(([ptr, len]) => ptr === final.centersPtr && len === final.cap * 3), "Renderer.destroy() must free the final center block");
-        assert.ok(freedF32.some(([ptr, len]) => ptr === final.radiiPtr && len === final.cap), "Renderer.destroy() must free the final radius block");
-        assert.equal(renderer.cullCentersPtr, 0);
-        assert.equal(renderer.cullRadiiPtr, 0);
-        assert.equal(renderer.cullCapacity, 0);
-    } finally {
-        wasm.freeF32 = originalFreeF32;
-        scene.destroy();
-        camera.destroy();
-        await runIntentionalWebGPUTeardown(() => renderer.destroy());
-    }
+        assert.deepEqual(freed, allocated, "Renderer.destroy() must release every scratch chunk");
+        assert.equal(scratch.capBytes(), 0);
+    } finally { wasm.allocBytes = allocBytes; wasm.freeBytes = freeBytes; }
+    scene.destroy();
+    camera.destroy();
 }
 
 // 15) Every standard mesh variant reverses normal-mapped tangent frames on back faces.
@@ -832,7 +824,7 @@ await setupTest({ initWebAssembly });
     await runIntentionalWebGPUTeardown(() => renderer.destroy());
 }
 
-// 17) WebAssembly growth between culling allocations and lazy morph bounds never leaves draw lists on detached views.
+// 17) WebAssembly growth between frame allocations and lazy morph bounds never leaves draw lists or uploads on detached views.
 {
     const renderer = await Renderer.create(browserCanvases.createCanvas(96, 96), { antialias: false, frustumCulling: true });
     const rendererAny = renderer;
@@ -863,13 +855,16 @@ await setupTest({ initWebAssembly });
         numberApproxEqual(items[1].sortKey, 25, 1e-4, `${label}: near sort key`);
     };
     const originalAllocF32 = wasm.allocF32;
+    const originalScratchAlloc = renderer.scratch.alloc.bind(renderer.scratch);
     let detachments = 0;
+    let scratchDetachments = 0;
     wasm.allocF32 = (len) => { const ptr = originalAllocF32(len); wasm.memory().grow(0); detachments++; return ptr; };
+    renderer.scratch.alloc = (...args) => { const ptr = originalScratchAlloc(...args); wasm.memory().grow(0); scratchDetachments++; return ptr; };
     try {
         assert.doesNotThrow(() => renderer.render(scene, camera));
-        assert.ok(detachments > 0, "Culling growth should allocate during the frame");
+        assert.ok(scratchDetachments > 0, "Culling should allocate during the frame");
         assert.equal(rendererAny.opaqueDrawList.length, 1);
-        assertSortedClouds("Culling growth");
+        assertSortedClouds("Culling allocation");
 
         scene.add(morph.meshes[0]);
         detachments = 0;
@@ -882,6 +877,58 @@ await setupTest({ initWebAssembly });
     morph.destroy();
     scene.destroy();
     await runIntentionalWebGPUTeardown(() => renderer.destroy());
+
+    const renderFrames = async (detach) => {
+        const target = await Renderer.create(browserCanvases.createCanvas(96, 96), { antialias: false, frustumCulling: true });
+        const { queue } = target.gpu;
+        const mixed = new Scene().addLight(new DirectionalLight({ direction: [0, -1, -1] }));
+        const view = createCamera();
+        const place = (object, x, z) => { object.transform.setPosition(x, 0, z); mixed.add(object); return object; };
+        const shared = [Geometry.box(0.2, 0.2, 0.2), new UnlitMaterial()];
+        for (let i = 0; i < 3; i++) place(new Mesh(i ? shared[0].retain() : shared[0], i ? shared[1].retain() : shared[1]), i * 0.3, -i);
+        for (let i = 0; i < 2; i++) place(new Mesh(Geometry.box(0.2, 0.2, 0.2), new StandardMaterial({ blendMode: BlendMode.Transparent, opacity: 0.5 })), 0, i - 3);
+        place(new Mesh(Geometry.box(), new UnlitMaterial()), 0, 50);
+        const joint = new Transform();
+        const skin = new Skin("renderer-detached-skin", [joint], null);
+        const skinned = place(new Mesh(new Geometry({ positions: new Float32Array([-0.5, -0.5, 0, 0.5, -0.5, 0, 0, 0.5, 0]), normals: new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1]), joints: new Uint16Array(12), weights: new Float32Array([1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0]) }), new UnlitMaterial()), 0, 0);
+        skinned.skin = skin.createInstance(skinned.transform);
+        joint.setPosition(0.25, 0, 0);
+        for (const z of [0, -4, -2]) {
+            place(makeCloud(z), 0, z);
+            place(new GlyphField({ blendMode: BlendMode.Transparent, depthWrite: false, geometry: Geometry.box(0.1, 0.1, 0.1), instanceCount: 1, positions: new Float32Array(4), rotations: new Float32Array([0, 0, 0, 1]), scales: new Float32Array([1, 1, 1, 0]), boundsCenter: [0, 0, 0], boundsRadius: z === -4 ? 0 : 0.5, scaleTransform: { componentCount: 4, componentIndex: 0, stride: 4, offset: 0 } }), 0.1, z);
+            place(new SplatField({ splatCount: 2, positions: new Float32Array([0, 0, 0, 0, 0.1, 0]), scales: new Float32Array(6).fill(0.2), rotations: new Float32Array([0, 0, 0, 1, 0, 0, 0, 1]), colors: new Float32Array(6).fill(1), opacities: new Float32Array([1, 1]) }), 0.2, z);
+            place(new LatticeSpace({ dimensions: [2, 2, 2], spacing: [0.1, 0.1, 0.1], data: new Float32Array(8).fill(1), blendMode: BlendMode.Transparent, depthWrite: false }), 0.3, z);
+        }
+        const scratchAlloc = target.scratch.alloc.bind(target.scratch);
+        let detachedAllocations = 0;
+        if (detach) target.scratch.alloc = (...args) => { const ptr = scratchAlloc(...args); wasm.memory().grow(0); detachedAllocations++; return ptr; };
+        const uploads = [];
+        const writeBuffer = queue.writeBuffer.bind(queue);
+        queue.writeBuffer = (buffer, offset, data, dataOffset = 0, size = data.length - dataOffset) => {
+            writeBuffer(buffer, offset, data, dataOffset, size);
+            const bytes = Array.from(new Uint8Array(data.buffer, data.byteOffset + dataOffset * data.BYTES_PER_ELEMENT, size * data.BYTES_PER_ELEMENT));
+            uploads.push(buffer === target.modelUniformBuffer ? bytes.filter((_, i) => i % target.modelUniformStride < 128) : bytes);
+        };
+        const order = [];
+        for (let i = 0; i < 2; i++) {
+            target.render(mixed, view);
+            for (const list of [target.opaqueDrawList, target.transparentDrawList]) order.push(list.map((item) => [mixed.meshes.indexOf(item.mesh), item.sortKey]));
+            for (const list of [target.transparentPointCloudDrawList, target.transparentGlyphFieldDrawList, target.transparentSplatFieldDrawList, target.transparentLatticeSpaceDrawList]) order.push(list.map((item) => item.sortKey));
+            skinned.transform.setPosition(0.1, 0, 0);
+        }
+        mixed.destroy();
+        skin.dispose();
+        joint.dispose();
+        view.destroy();
+        await runIntentionalWebGPUTeardown(() => target.destroy());
+        return { detachedAllocations, uploads, order };
+    };
+    const undisturbed = await renderFrames(false);
+    const detached = await renderFrames(true);
+    assert.ok(detached.detachedAllocations > 0);
+    assert.deepEqual(detached.order, undisturbed.order, "Detached views must not change draw order or sort keys");
+    assert.ok(undisturbed.order.flat(3).every(Number.isFinite), "Sort keys must stay finite");
+    assert.deepEqual(detached.uploads, undisturbed.uploads, "Detached views must not change uploaded bytes");
 }
 
 // 18) Object pipelines match the depth attachment when depth testing and writing are off, and such objects are never occlusion culled.

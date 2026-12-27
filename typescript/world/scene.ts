@@ -24,6 +24,7 @@ export type SceneBoundsOptions = {
 
 export class Scene {
     private _meshes: Mesh[] = [];
+    private readonly _removedMeshes: Set<Mesh> = new Set();
     private _pointClouds: PointCloud[] = [];
     private _glyphFields: GlyphField[] = [];
     private _nodeLinks: NodeLink[] = [];
@@ -46,6 +47,7 @@ export class Scene {
     }
 
     get meshes(): readonly Mesh[] {
+        if (this._removedMeshes.size > 0) this.flushRemovedMeshes();
         return this._meshes;
     }
 
@@ -78,10 +80,9 @@ export class Scene {
     add(obj: Mesh | PointCloud | GlyphField | NodeLink | SplatField | LatticeSpace): this {
         if (obj instanceof Mesh) {
             if (obj.destroyed) throw new Error("Scene: cannot add a destroyed mesh.");
-            if (!this._meshes.includes(obj)) {
-                this._meshes.push(obj);
-                registerMeshSceneOwner(obj, this);
-            }
+            if (!registerMeshSceneOwner(obj, this)) return this;
+            if (this._removedMeshes.has(obj)) this.flushRemovedMeshes();
+            this._meshes.push(obj);
         } else if (obj instanceof PointCloud) {
             if (!this._pointClouds.includes(obj)) this._pointClouds.push(obj);
         } else if (obj instanceof GlyphField) {
@@ -104,9 +105,7 @@ export class Scene {
     remove(latticeSpace: LatticeSpace): this;
     remove(obj: Mesh | PointCloud | GlyphField | NodeLink | SplatField | LatticeSpace): this {
         if (obj instanceof Mesh) {
-            const idx = this._meshes.indexOf(obj);
-            if (idx !== -1) this._meshes.splice(idx, 1);
-            unregisterMeshSceneOwner(obj, this);
+            if (unregisterMeshSceneOwner(obj, this)) this._removedMeshes.add(obj);
         } else if (obj instanceof PointCloud) {
             const idx = this._pointClouds.indexOf(obj);
             if (idx !== -1) this._pointClouds.splice(idx, 1);
@@ -127,8 +126,7 @@ export class Scene {
     }
 
     clear(): this {
-        for (const mesh of this._meshes) unregisterMeshSceneOwner(mesh, this);
-        this._meshes = [];
+        this.detachMeshes();
         this._pointClouds = [];
         this._glyphFields = [];
         this._nodeLinks = [];
@@ -186,11 +184,11 @@ export class Scene {
     }
 
     findByName(name: string): Mesh | undefined {
-        return this._meshes.find(m => m.name === name);
+        return this.meshes.find(m => m.name === name);
     }
 
     findAllByName(name: string): Mesh[] {
-        return this._meshes.filter(m => m.name === name);
+        return this.meshes.filter(m => m.name === name);
     }
 
     findPointCloudByName(name: string): PointCloud | undefined {
@@ -234,7 +232,7 @@ export class Scene {
     }
 
     get visibleMeshes(): Mesh[] {
-        return this._meshes.filter(m => m.visible);
+        return this.meshes.filter(m => m.visible);
     }
 
     get visiblePointClouds(): PointCloud[] {
@@ -289,7 +287,7 @@ export class Scene {
             }
             aggregated = unionBounds(aggregated, bounds);
         };
-        const meshes = visibleOnly ? this.visibleMeshes : this._meshes;
+        const meshes = visibleOnly ? this.visibleMeshes : this.meshes;
         const clouds = visibleOnly ? this.visiblePointClouds : this._pointClouds;
         const glyphs = visibleOnly ? this.visibleGlyphFields : this._glyphFields;
         const links = visibleOnly ? this.visibleNodeLinks : this._nodeLinks;
@@ -305,11 +303,11 @@ export class Scene {
     }
 
     traverse(callback: (mesh: Mesh) => void): void {
-        for (const mesh of this._meshes) callback(mesh);
+        for (const mesh of this.meshes) callback(mesh);
     }
 
     traverseVisible(callback: (mesh: Mesh) => void): void {
-        for (const mesh of this._meshes) if (mesh.visible) callback(mesh);
+        for (const mesh of this.meshes) if (mesh.visible) callback(mesh);
     }
 
     traversePointClouds(callback: (pc: PointCloud) => void): void {
@@ -353,20 +351,36 @@ export class Scene {
     }
 
     destroy(): void {
-        const meshes = [...this._meshes];
-        for (const mesh of meshes) this.remove(mesh);
-        for (const mesh of meshes) mesh.destroy();
+        for (const mesh of this.detachMeshes()) mesh.destroy();
         for (const pc of this._pointClouds) pc.destroy();
         for (const g of this._glyphFields) g.destroy();
         for (const n of this._nodeLinks) n.destroy();
         for (const s of this._splatFields) s.destroy();
         for (const s of this._latticeSpaces) s.destroy();
-        this._meshes = [];
         this._pointClouds = [];
         this._glyphFields = [];
         this._nodeLinks = [];
         this._splatFields = [];
         this._latticeSpaces = [];
         this._lights = [];
+    }
+
+    private flushRemovedMeshes(): void {
+        const meshes = this._meshes;
+        const removed = this._removedMeshes;
+        if (removed.size <= 8) for (const mesh of removed) meshes.splice(meshes.indexOf(mesh), 1);
+        else {
+            let count = 0;
+            for (const mesh of meshes) if (!removed.has(mesh)) meshes[count++] = mesh;
+            meshes.length = count;
+        }
+        removed.clear();
+    }
+
+    private detachMeshes(): readonly Mesh[] {
+        const meshes = this.meshes;
+        this._meshes = [];
+        for (const mesh of meshes) unregisterMeshSceneOwner(mesh, this);
+        return meshes;
     }
 }

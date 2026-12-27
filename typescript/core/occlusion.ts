@@ -12,7 +12,7 @@ import { NodeLink } from "../world/nodelink";
 import { LatticeSpace } from "../world/latticespace";
 import { Geometry } from "../graphics/geometry";
 import { BlendMode, CullMode, CustomMaterial, DataMaterial, Material, StandardMaterial, UnlitMaterial } from "../graphics/material";
-import { cullf, frameArena, wasm } from "../wasm";
+import { cullf, wasm } from "../wasm";
 import type { WasmPtr } from "../wasm";
 import occlusionMeshWGSL from "../../wgsl/core/occlusion-mesh.wgsl";
 import occlusionReduceWGSL from "../../wgsl/core/occlusion-reduce.wgsl";
@@ -23,7 +23,7 @@ import occlusionLatticeSpaceWGSL from "../../wgsl/world/occlusion-latticespace.w
 import type { Camera } from "../world/camera";
 import type { RendererContext } from "./context";
 import type { DrawItem, GlyphFieldDrawItem, LatticeSpaceDrawItem, NodeLinkDrawItem, OcclusionCandidate, OcclusionFrameState, OcclusionHierarchyLayout, OcclusionHierarchyMetadata, OcclusionReadbackSlot, PointCloudDrawItem } from "./types";
-import { ensureCullingCapacity } from "./drawlists";
+import { allocWorldSpheres, transformWorldSpheres } from "./drawlists";
 import { getCullMode } from "./materials";
 import { ensureGlyphFieldBindGroup, ensureLatticeSpaceBindGroup, ensureNodeLinkBindGroup, ensurePointCloudBindGroup, getGlyphFieldBindGroupLayout, getLatticeSpaceBindGroupLayout, getNodeLinkBindGroupLayout, getPointCloudBindGroupLayout } from "./objects";
 import { createRenderPipeline, findRenderPipeline, getOrCreateShaderModule } from "./pipelines";
@@ -320,14 +320,16 @@ export const getValidOcclusionHierarchy = (ctx: RendererContext, camera: Camera,
 
 export const applyOcclusionFiltering = (ctx: RendererContext, _camera: Camera, candidates: OcclusionCandidate[], hierarchy: { metadata: OcclusionHierarchyMetadata; data: Float32Array }): void => {
     if (candidates.length === 0) return;
-    ensureCullingCapacity(ctx, candidates.length);
-    const worldPtrsPtr = frameArena.alloc(candidates.length * 4, 4) as WasmPtr;
-    const localCentersPtr = frameArena.allocF32(candidates.length * 3) as WasmPtr;
-    const localRadiiPtr = frameArena.allocF32(candidates.length) as WasmPtr;
-    const worldPtrs = wasm.u32view(worldPtrsPtr, candidates.length);
-    const localCenters = wasm.f32view(localCentersPtr, candidates.length * 3);
-    const localRadii = wasm.f32view(localRadiiPtr, candidates.length);
-    for (let i = 0; i < candidates.length; i++) {
+    const count = candidates.length;
+    const layout = hierarchy.metadata.layout;
+    const depthPtr = ctx.occlusionHierarchyWasmSerial === ctx.latestOcclusionHierarchySerial && ctx.occlusionHierarchyWasmLength === hierarchy.data.length ? ctx.occlusionHierarchyWasmPtr : ctx.scratch.allocF32(hierarchy.data.length);
+    const mipOffsetsPtr = ctx.scratch.alloc(layout.offsets.byteLength, 4);
+    const mipWidthsPtr = ctx.scratch.alloc(layout.widths.byteLength, 4);
+    const mipHeightsPtr = ctx.scratch.alloc(layout.heights.byteLength, 4);
+    const statsPtr = ctx.scratch.alloc(12, 4);
+    const batch = allocWorldSpheres(ctx, count);
+    const { worldPtrs, localCenters, localRadii } = batch;
+    for (let i = 0; i < count; i++) {
         const candidate = candidates[i];
         worldPtrs[i] = candidate.worldMatrixPtr >>> 0;
         localCenters[(i * 3) + 0] = candidate.boundsCenter[0];
@@ -335,19 +337,12 @@ export const applyOcclusionFiltering = (ctx: RendererContext, _camera: Camera, c
         localCenters[(i * 3) + 2] = candidate.boundsCenter[2];
         localRadii[i] = candidate.boundsRadius;
     }
-    cullf.prepareWorldSpheresFromPtrs(ctx.cullCentersPtr, ctx.cullRadiiPtr, worldPtrsPtr, localCentersPtr, localRadiiPtr, candidates.length);
-    const layout = hierarchy.metadata.layout;
-    const depthPtr = ctx.occlusionHierarchyWasmSerial === ctx.latestOcclusionHierarchySerial && ctx.occlusionHierarchyWasmLength === hierarchy.data.length ? ctx.occlusionHierarchyWasmPtr : frameArena.allocF32(hierarchy.data.length) as WasmPtr;
+    transformWorldSpheres(batch, count);
     if (depthPtr !== ctx.occlusionHierarchyWasmPtr) wasm.f32view(depthPtr, hierarchy.data.length).set(hierarchy.data);
-    const mipOffsetsPtr = frameArena.alloc(layout.offsets.byteLength, 4) as WasmPtr;
-    const mipWidthsPtr = frameArena.alloc(layout.widths.byteLength, 4) as WasmPtr;
-    const mipHeightsPtr = frameArena.alloc(layout.heights.byteLength, 4) as WasmPtr;
     wasm.u32view(mipOffsetsPtr, layout.offsets.length).set(layout.offsets);
     wasm.u32view(mipWidthsPtr, layout.widths.length).set(layout.widths);
     wasm.u32view(mipHeightsPtr, layout.heights.length).set(layout.heights);
-    const outPtr = frameArena.alloc(candidates.length * 4, 4) as WasmPtr;
-    const statsPtr = frameArena.alloc(12, 4) as WasmPtr;
-    const visibleCount = cullf.spheresOcclusion(outPtr, statsPtr, ctx.cullCentersPtr, ctx.cullRadiiPtr, candidates.length, ctx.cameraUniformStagingPtr, ctx.width, ctx.height, mipOffsetsPtr, mipWidthsPtr, mipHeightsPtr, layout.mipCount, depthPtr, hierarchy.data.length, ctx.OCCLUSION_NEAR_EPSILON, ctx.OCCLUSION_MAX_SCREEN_COVERAGE, ctx.OCCLUSION_DEPTH_BIAS);
+    const visibleCount = cullf.spheresOcclusion(batch.visiblePtr, statsPtr, batch.centersPtr, batch.radiiPtr, count, ctx.cameraUniformStagingPtr, ctx.width, ctx.height, mipOffsetsPtr, mipWidthsPtr, mipHeightsPtr, layout.mipCount, depthPtr, hierarchy.data.length, ctx.OCCLUSION_NEAR_EPSILON, ctx.OCCLUSION_MAX_SCREEN_COVERAGE, ctx.OCCLUSION_DEPTH_BIAS);
     if (ctx.occlusionCullingStatsEnabled) {
         const stats = wasm.u32view(statsPtr, 3);
         ctx.cullingStats.occlusion.tested = stats[0] >>> 0;
@@ -358,8 +353,8 @@ export const applyOcclusionFiltering = (ctx: RendererContext, _camera: Camera, c
     const candidateSet = ctx.occlusionCandidateObjectIds;
     visibleSet.clear();
     candidateSet.clear();
-    for (let i = 0; i < candidates.length; i++) candidateSet.add(candidates[i].objectId);
-    const out = wasm.u32view(outPtr, visibleCount);
+    for (let i = 0; i < count; i++) candidateSet.add(candidates[i].objectId);
+    const out = wasm.u32view(batch.visiblePtr, visibleCount);
     for (let i = 0; i < visibleCount; i++) visibleSet.add(candidates[out[i]].objectId);
     filterOpaqueDrawListInPlace(ctx.opaqueDrawList, (item) => { const id = getObjectId(ctx, item.mesh); return !candidateSet.has(id) || visibleSet.has(id); });
     filterOpaqueDrawListInPlace(ctx.opaquePointCloudDrawList, (item) => { const id = getObjectId(ctx, item.cloud); return !candidateSet.has(id) || visibleSet.has(id); });

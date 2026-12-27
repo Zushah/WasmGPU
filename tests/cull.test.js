@@ -6,7 +6,7 @@
 
 import assert from "./utils/assert.js";
 import { createApproxHelpers, setupTest } from "./utils/helpers.js";
-import { initWebAssembly, wasm, frameArena, cullf, frustumf } from "../release/WasmGPU.js";
+import { initWebAssembly, wasm, driver, cullf, frustumf } from "../release/WasmGPU.js";
 
 const { arraysApproxEqual } = createApproxHelpers();
 
@@ -14,7 +14,7 @@ await setupTest({ initWebAssembly });
 
 // 1) cullf.writePlanesFromViewProjection which extracts frustum planes from a view-projection matrix.
 {
-    frameArena.reset();
+    driver.frame.reset();
 
     const vp = [
         1, 0, 0, 0,
@@ -23,11 +23,11 @@ await setupTest({ initWebAssembly });
         0, 0, 0, 1,
     ];
 
-    const frustumPtr = frameArena.allocF32(24);
+    const frustumPtr = driver.frame.allocF32(24).ptr;
     frustumf.writePlanesFromViewProjection(frustumPtr, vp);
     const planes = wasm.f32view(frustumPtr, 24);
-    const frustumPtrDirect = frameArena.allocF32(24);
-    const vpPtr = frameArena.allocF32(16);
+    const frustumPtrDirect = driver.frame.allocF32(24).ptr;
+    const vpPtr = driver.frame.allocF32(16).ptr;
     wasm.f32view(vpPtr, 16).set(vp);
     cullf.writePlanesFromViewProjection(frustumPtrDirect, vpPtr);
     const planesDirect = wasm.f32view(frustumPtrDirect, 24);
@@ -51,8 +51,8 @@ await setupTest({ initWebAssembly });
     arraysApproxEqual(Array.from(planesDirect), Array.from(expectedPlanes), 1e-6);
 
     const count = 6;
-    const centersPtr = frameArena.allocF32(count * 3);
-    const radiiPtr = frameArena.allocF32(count);
+    const centersPtr = driver.frame.allocF32(count * 3).ptr;
+    const radiiPtr = driver.frame.allocF32(count).ptr;
     const centers = wasm.f32view(centersPtr, count * 3);
     const radii = wasm.f32view(radiiPtr, count);
 
@@ -80,7 +80,7 @@ await setupTest({ initWebAssembly });
     centers.set([0, 0.95, 0.5], 15);
     radii[5] = 0.1;
 
-    const outPtr = frameArena.alloc(count * 4, 4);
+    const outPtr = driver.frame.alloc(count * 4, 4);
     const visibleCount = cullf.spheresFrustum(outPtr, centersPtr, radiiPtr, count, frustumPtr);
     const out = wasm.u32view(outPtr, visibleCount);
 
@@ -90,21 +90,21 @@ await setupTest({ initWebAssembly });
 
 // 2) cullf.prepareWorldSpheresFromPtrs which transforms local spheres by world matrices.
 {
-    frameArena.reset();
+    driver.frame.reset();
 
     const count = 2;
-    const worldPtrsPtr = frameArena.alloc(count * 4, 4);
-    const localCentersPtr = frameArena.allocF32(count * 3);
-    const localRadiiPtr = frameArena.allocF32(count);
-    const outCentersPtr = frameArena.allocF32(count * 3);
-    const outRadiiPtr = frameArena.allocF32(count);
+    const worldPtrsPtr = driver.frame.alloc(count * 4, 4);
+    const localCentersPtr = driver.frame.allocF32(count * 3).ptr;
+    const localRadiiPtr = driver.frame.allocF32(count).ptr;
+    const outCentersPtr = driver.frame.allocF32(count * 3).ptr;
+    const outRadiiPtr = driver.frame.allocF32(count).ptr;
 
     const worldPtrs = wasm.u32view(worldPtrsPtr, count);
     const localCenters = wasm.f32view(localCentersPtr, count * 3);
     const localRadii = wasm.f32view(localRadiiPtr, count);
 
-    const m0Ptr = frameArena.allocF32(16);
-    const m1Ptr = frameArena.allocF32(16);
+    const m0Ptr = driver.frame.allocF32(16).ptr;
+    const m1Ptr = driver.frame.allocF32(16).ptr;
     wasm.f32view(m0Ptr, 16).set([
         1, 0, 0, 0,
         0, 1, 0, 0,
@@ -135,9 +135,9 @@ await setupTest({ initWebAssembly });
 
 // 3) cullf.spheresOcclusion uses WebGPU depth convention and only culls when nearestDepth > tileMaxDepth + bias.
 {
-    frameArena.reset();
+    driver.frame.reset();
 
-    const viewProjPtr = frameArena.allocF32(16);
+    const viewProjPtr = driver.frame.allocF32(16).ptr;
     wasm.f32view(viewProjPtr, 16).set([
         1, 0, 0, 0,
         0, 1, 0, 0,
@@ -146,8 +146,8 @@ await setupTest({ initWebAssembly });
     ]);
 
     const count = 5;
-    const centersPtr = frameArena.allocF32(count * 3);
-    const radiiPtr = frameArena.allocF32(count);
+    const centersPtr = driver.frame.allocF32(count * 3).ptr;
+    const radiiPtr = driver.frame.allocF32(count).ptr;
     const centers = wasm.f32view(centersPtr, count * 3);
     const radii = wasm.f32view(radiiPtr, count);
 
@@ -166,18 +166,18 @@ await setupTest({ initWebAssembly });
     centers.set([0, 0, 0.8], 12);
     radii[4] = -1;
 
-    const mipOffsetsPtr = frameArena.alloc(4, 4);
-    const mipWidthsPtr = frameArena.alloc(4, 4);
-    const mipHeightsPtr = frameArena.alloc(4, 4);
+    const mipOffsetsPtr = driver.frame.alloc(4, 4);
+    const mipWidthsPtr = driver.frame.alloc(4, 4);
+    const mipHeightsPtr = driver.frame.alloc(4, 4);
     wasm.u32view(mipOffsetsPtr, 1).set([0]);
     wasm.u32view(mipWidthsPtr, 1).set([1]);
     wasm.u32view(mipHeightsPtr, 1).set([1]);
 
-    const depthPtr = frameArena.allocF32(1);
+    const depthPtr = driver.frame.allocF32(1).ptr;
     wasm.f32view(depthPtr, 1)[0] = 0.3;
 
-    const outPtr = frameArena.alloc(count * 4, 4);
-    const statsPtr = frameArena.alloc(12, 4);
+    const outPtr = driver.frame.alloc(count * 4, 4);
+    const statsPtr = driver.frame.alloc(12, 4);
     const visibleCount = cullf.spheresOcclusion(outPtr, statsPtr, centersPtr, radiiPtr, count, viewProjPtr, 128, 128, mipOffsetsPtr, mipWidthsPtr, mipHeightsPtr, 1, depthPtr, 1, 1e-5, 0.95, 2e-4);
 
     const visible = Array.from(wasm.u32view(outPtr, visibleCount));

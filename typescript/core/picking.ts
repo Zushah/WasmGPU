@@ -7,7 +7,6 @@
 import { createDepthTexture, clamp } from "../utils";
 import { Geometry } from "../graphics/geometry";
 import { Material } from "../graphics/material";
-import { TransformStore } from "./transform";
 import { Camera } from "../world/camera";
 import { Mesh, getMeshVertexBuffers, hasMeshMorphRuntime } from "../world/mesh";
 import { PointCloud } from "../world/pointcloud";
@@ -17,7 +16,7 @@ import { SplatField } from "../world/splatfield";
 import { LatticeSpace } from "../world/latticespace";
 import { Scene } from "../world/scene";
 import type { PickLassoPoint, PickRegionQuery } from "../world/picking";
-import { animf, driver, frameArena, mat4, mat4f } from "../wasm";
+import { mat4 } from "../wasm";
 import type { WasmPtr } from "../wasm";
 import pickMeshWGSL from "../../wgsl/core/picking-mesh.wgsl";
 import pickMeshSkinnedWGSL from "../../wgsl/core/picking-mesh-skinned.wgsl";
@@ -30,7 +29,7 @@ import pickLatticeSpaceWGSL from "../../wgsl/world/picking-latticespace.wgsl";
 import type { RendererContext } from "./context";
 import type { DecodedPickSample, DrawItem, GlyphFieldDrawItem, LatticeSpaceDrawItem, NodeLinkDrawItem, PointCloudDrawItem, RendererPickHit, RendererPickRegionBounds, RendererPickRegionResult, ResolvedPickRegionQuery, SplatFieldDrawItem } from "./types";
 import { getCullMode } from "./materials";
-import { ensureGlyphFieldBindGroup, ensureLatticeSpaceBindGroup, ensureNodeLinkBindGroup, ensurePointCloudBindGroup, ensureSplatFieldBindGroup, getGlyphFieldBindGroupLayout, getLatticeSpaceBindGroupLayout, getNodeLinkBindGroupLayout, getPointCloudBindGroupLayout, getSplatFieldBindGroupLayout } from "./objects";
+import { ensureGlyphFieldBindGroup, ensureLatticeSpaceBindGroup, ensureNodeLinkBindGroup, ensurePointCloudBindGroup, ensureSplatFieldBindGroup, getGlyphFieldBindGroupLayout, getLatticeSpaceBindGroupLayout, getNodeLinkBindGroupLayout, getPointCloudBindGroupLayout, getSplatFieldBindGroupLayout, warmSkinResources } from "./objects";
 import { createRenderPipeline, findRenderPipeline, getOrCreateShaderModule } from "./pipelines";
 import { bindModelUniform, ensurePickUniformPool, getObjectId } from "./resources";
 
@@ -269,7 +268,6 @@ const executePickRegion = async (ctx: RendererContext, scene: Scene, camera: Cam
 };
 
 export const runPick = async (ctx: RendererContext, scene: Scene, camera: Camera, x: number, y: number): Promise<RendererPickHit | null> => {
-    frameArena.reset();
     ctx.resize();
     const clientW = Math.max(1, ctx.canvas.clientWidth || ctx.width);
     const clientH = Math.max(1, ctx.canvas.clientHeight || ctx.height);
@@ -286,7 +284,6 @@ export const runPick = async (ctx: RendererContext, scene: Scene, camera: Camera
 };
 
 export const runPickRect = async (ctx: RendererContext, scene: Scene, camera: Camera, x0: number, y0: number, x1: number, y1: number, opts: PickRegionQuery): Promise<RendererPickRegionResult> => {
-    frameArena.reset();
     ctx.resize();
     const clientW = Math.max(1, ctx.canvas.clientWidth || ctx.width);
     const clientH = Math.max(1, ctx.canvas.clientHeight || ctx.height);
@@ -295,7 +292,6 @@ export const runPickRect = async (ctx: RendererContext, scene: Scene, camera: Ca
 };
 
 export const runPickLasso = async (ctx: RendererContext, scene: Scene, camera: Camera, points: PickLassoPoint[], opts: PickRegionQuery): Promise<RendererPickRegionResult> => {
-    frameArena.reset();
     ctx.resize();
     const clientW = Math.max(1, ctx.canvas.clientWidth || ctx.width);
     const clientH = Math.max(1, ctx.canvas.clientHeight || ctx.height);
@@ -420,18 +416,7 @@ const executeMeshPickDrawList = (ctx: RendererContext, pass: GPURenderPassEncode
         if (item.skinned) {
             const skin = mesh.skin;
             if (skin) {
-                skin.ensureGpuResources(ctx.device, ctx.skinBindGroupLayout);
-                const jointCount = skin.jointCount | 0;
-                const jointMatPtr = frameArena.allocF32(jointCount * 16) as WasmPtr;
-                animf.computeJointMatricesTo(
-                    jointMatPtr,
-                    skin.skin.jointIndicesPtr,
-                    jointCount,
-                    skin.skin.invBindPtr,
-                    TransformStore.global().worldPtr as WasmPtr,
-                    skin.meshWorldMatrixPtr
-                );
-                ctx.queue.writeBuffer(skin.boneBuffer!, 0, driver.bytes(), jointMatPtr, jointCount * 64);
+                warmSkinResources(ctx, skin);
                 pass.setBindGroup(2, skin.bindGroup!);
             }
         }

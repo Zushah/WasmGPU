@@ -33,7 +33,7 @@ export { PythonInterop } from "./python";
 export type { PyBufferLike, PyProxyLike, PythonArraySource, PythonGPUTransferOptions, PythonLayoutOrder, PythonCopyPolicy, PythonTransferOptions, PythonCopyIntoOptions, PythonCopyOutOptions } from "./python";
 export { ScaleService, SCALE_UNIFORM_FLOAT_COUNT, applyScaleTransformCPU, invertScaleTransformCPU, resolveScaleTransformDomainCPU, cloneScaleTransform, defaultScaleTransform, normalizeScaleTransform, packScaleTransform, scaleClampModeToId, scaleModeToId, scaleValueModeToId } from "./scaling";
 export type { ScaleBufferSource, ScaleClampMode, ScaleMode, ScaleSourceDescriptor, ScaleStatsRequest, ScaleStatsResult, ScaleTransform, ScaleTransformDescriptor, ScaleValueMode } from "./scaling";
-export { driver, frameArena, initWebAssembly, mat4, quat, vec3, wasm, WasmHeapArena, WasmMemoryView, WasmModule, WasmSlice, webassemblyInterop, cullf, frustumf, ndarrayf } from "./wasm";
+export { driver, initWebAssembly, mat4, quat, vec3, wasm, WasmHeapArena, WasmMemoryView, WasmModule, WasmSlice, webassemblyInterop, cullf, frustumf, ndarrayf } from "./wasm";
 export type { WasmBytesDescriptor, WasmCallArg, WasmDataViewDescriptor, WasmExportsLike, WasmInstanceLike, WasmMemorySource, WasmModuleOptions, WasmSliceDType, WasmSliceHandle, WasmSliceKind, WasmTypedArrayConstructor, WasmUtf8Descriptor, WasmValueDescriptor, WasmViewDescriptor } from "./wasm";
 export { webgpuInterop } from "./wgsl";
 export type { BufferResource, BufferBinding, BindingResource, BindGroupResources, BindGroupLayoutDescriptor, StorageBufferBindingLayout, UniformBufferBindingLayout, SamplerBindingLayout, TextureBindingLayout } from "./wgsl";

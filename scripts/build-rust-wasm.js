@@ -411,15 +411,6 @@ export const wasmgpu_alloc_u32 = wasm.wasmgpu_alloc_u32;
 export const wasmgpu_free_u32 = wasm.wasmgpu_free_u32;
 export const wasmgpu_seed = wasm.wasmgpu_seed;
 
-export const wasmgpu_frame_arena_init = wasm.wasmgpu_frame_arena_init;
-export const wasmgpu_frame_arena_reset = wasm.wasmgpu_frame_arena_reset;
-export const wasmgpu_frame_arena_epoch = wasm.wasmgpu_frame_arena_epoch;
-export const wasmgpu_frame_alloc = wasm.wasmgpu_frame_alloc;
-export const wasmgpu_frame_alloc_f32 = wasm.wasmgpu_frame_alloc_f32;
-export const wasmgpu_frame_alloc_f64 = wasm.wasmgpu_frame_alloc_f64;
-export const wasmgpu_frame_arena_used = wasm.wasmgpu_frame_arena_used;
-export const wasmgpu_frame_arena_cap = wasm.wasmgpu_frame_arena_cap;
-
 export const transform_compose_local_many = wasm.transform_compose_local_many;
 export const transform_update_world_ordered = wasm.transform_update_world_ordered;
 export const transform_update_partial_ordered = wasm.transform_update_partial_ordered;
@@ -647,15 +638,6 @@ export function wasmgpu_free_f64(ptr: number, len: number): void;
 export function wasmgpu_alloc_u32(len: number): number;
 export function wasmgpu_free_u32(ptr: number, len: number): void;
 export function wasmgpu_seed(seed: number): void;
-
-export function wasmgpu_frame_arena_init(capBytes: number): number;
-export function wasmgpu_frame_arena_reset(): void;
-export function wasmgpu_frame_arena_epoch(): number;
-export function wasmgpu_frame_alloc(bytes: number, align: number): number;
-export function wasmgpu_frame_alloc_f32(len: number): number;
-export function wasmgpu_frame_alloc_f64(len: number): number;
-export function wasmgpu_frame_arena_used(): number;
-export function wasmgpu_frame_arena_cap(): number;
 
 export function transform_compose_local_many(outLocalPtr: number, posPtr: number, rotPtr: number, sclPtr: number, count: number): number;
 export function transform_update_world_ordered(outWorldPtr: number, localPtr: number, parentPtr: number, orderPtr: number, count: number): number;
