@@ -7,9 +7,10 @@
 import { Geometry, computeGeometryBounds, computeGeometryVertexNormals } from "../graphics/geometry";
 import { Material } from "../graphics/material";
 import { SkinInstance } from "../graphics/animation";
-import { Transform } from "../core/transform";
-import { Bounds3, boundsFromBoxAndSphere, transformBounds } from "./bounds";
+import { Bounds3, boundsFromBoxAndSphere } from "./bounds";
+import { SceneObject } from "./scene";
 import { createBuffer } from "../utils";
+import type { WasmPtr } from "../wasm";
 
 type MeshBoundsSource = {
     boundsMin: readonly [number, number, number];
@@ -58,9 +59,10 @@ const resolveWeights = (weights: ArrayLike<number> | null | undefined, targetCou
 };
 
 const updateMeshMorphCPUState = (runtime: MeshMorphRuntime, geometry: Geometry): boolean => {
-    const sourceRevision = geometry.morphBaseRevision;
+    const sourceRevision = geometry.revision;
     const sourceChanged = runtime.sourceRevision !== sourceRevision;
     if (!runtime.dirty && !sourceChanged) return false;
+    if (sourceChanged && geometry.authoredNormals) runtime.recomputeNormals = false;
     runtime.positions.set(geometry.getMorphBaseChannel("positions"));
     runtime.colors.set(geometry.getMorphBaseChannel("colors"));
     runtime.positionDirty = sourceChanged || runtime.hasPositionTargets;
@@ -120,7 +122,7 @@ export const initializeMeshMorphRuntime = (mesh: Mesh, weights: ArrayLike<number
         revision: 1,
         targetCount,
         weights: resolveWeights(weights, targetCount),
-        sourceRevision: mesh.geometry.morphBaseRevision,
+        sourceRevision: mesh.geometry.revision,
         positions: new Float32Array(mesh.geometry.getMorphBaseChannel("positions")),
         normals: new Float32Array(mesh.geometry.getMorphBaseChannel("normals")),
         colors: new Float32Array(mesh.geometry.getMorphBaseChannel("colors")),
@@ -234,38 +236,24 @@ export const getMeshVertexBuffers = (mesh: Mesh, device: GPUDevice, queue: GPUQu
     return { positionBuffer: runtime.positionBuffer, normalBuffer: runtime.normalBuffer, colorBuffer: runtime.colorBuffer };
 };
 
-export class Mesh {
+export class Mesh extends SceneObject {
+    readonly kind = "mesh" as const;
     readonly geometry: Geometry;
-    readonly transform: Transform;
     private _material: Material;
-    private _visible: boolean = true;
     private _castShadow: boolean = true;
     private _receiveShadow: boolean = true;
-    private _destroyed: boolean = false;
     name: string = "";
     userData: Record<string, unknown> = {};
     skin: SkinInstance | null = null;
 
     constructor(geometry: Geometry, material: Material) {
+        super();
         this.geometry = geometry;
         this._material = material;
-        this.transform = new Transform();
     }
 
     get material(): Material {
         return this._material;
-    }
-
-    get destroyed(): boolean {
-        return this._destroyed;
-    }
-
-    get visible(): boolean {
-        return this._visible;
-    }
-
-    set visible(value: boolean) {
-        this._visible = value;
     }
 
     get castShadow(): boolean {
@@ -285,7 +273,7 @@ export class Mesh {
     }
 
     private assertAlive(action: string): void {
-        if (this._destroyed) throw new Error(`Mesh: cannot ${action}; mesh has already been destroyed.`);
+        if (this.destroyed) throw new Error(`Mesh: cannot ${action}; mesh has already been destroyed.`);
     }
 
     setMaterial(material: Material): this {
@@ -293,6 +281,7 @@ export class Mesh {
         if (material === this._material) return this;
         const previous = this._material;
         this._material = material;
+        this.markScenesChanged();
         previous.release();
         return this;
     }
@@ -325,18 +314,11 @@ export class Mesh {
         return boundsFromBoxAndSphere(bounds.boundsMin, bounds.boundsMax, bounds.boundsCenter, bounds.boundsRadius);
     }
 
-    getWorldBounds(): Bounds3 {
-        return transformBounds(this.getLocalBounds(), this.transform.worldMatrix);
+    protected getLocalBoxPtr(): WasmPtr {
+        return this.geometry.morphTargets.length > 0 && hasMeshMorphRuntime(this) ? 0 : this.geometry.boundsBoxPtr;
     }
 
-    getBounds(): Bounds3 {
-        return this.getWorldBounds();
-    }
-
-    destroy(): void {
-        if (this._destroyed) return;
-        this._destroyed = true;
-        detachMeshFromSceneOwners(this);
+    protected disposeResources(): void {
         destroyMeshMorphRuntime(this);
         this.skin?.dispose();
         this.skin = null;
@@ -376,33 +358,3 @@ export class Mesh {
         return getMeshLocalBoundsSource(this);
     }
 }
-
-type MeshSceneOwner = {
-    remove(mesh: object): void;
-};
-
-const meshSceneOwners = new WeakMap<object, Set<MeshSceneOwner>>();
-
-export const registerMeshSceneOwner = (mesh: object, owner: MeshSceneOwner): boolean => {
-    let owners = meshSceneOwners.get(mesh);
-    if (!owners) {
-        owners = new Set<MeshSceneOwner>();
-        meshSceneOwners.set(mesh, owners);
-    }
-    if (owners.has(owner)) return false;
-    owners.add(owner);
-    return true;
-};
-
-export const unregisterMeshSceneOwner = (mesh: object, owner: MeshSceneOwner): boolean => {
-    const owners = meshSceneOwners.get(mesh);
-    if (!owners?.delete(owner)) return false;
-    if (owners.size === 0) meshSceneOwners.delete(mesh);
-    return true;
-};
-
-export const detachMeshFromSceneOwners = (mesh: object): void => {
-    const owners = meshSceneOwners.get(mesh);
-    if (!owners) return;
-    for (const owner of [...owners]) owner.remove(mesh);
-};

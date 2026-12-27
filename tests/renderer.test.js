@@ -1067,7 +1067,67 @@ await setupTest({ initWebAssembly });
     await runIntentionalWebGPUTeardown(() => renderer.destroy());
 }
 
-// 22) Cleanup removes every real canvas element created by renderer integration themes.
+// 22) Mesh drawlists stay correct while scenes, visibility, and materials change around the remembered order.
+{
+    const renderer = await Renderer.create(browserCanvases.createCanvas(96, 96), { antialias: false, frustumCulling: true });
+    const rendererAny = renderer;
+    const scene = new Scene();
+    const camera = createCamera();
+    const geometries = [Geometry.box(0.2, 0.2, 0.2), Geometry.sphere(0.1, 8, 6), Geometry.torus(0.1, 0.05, 8, 6)];
+    const materials = [new UnlitMaterial(), new StandardMaterial(), new UnlitMaterial({ cullMode: CullMode.None }), new UnlitMaterial({ blendMode: BlendMode.Transparent, opacity: 0.5 })];
+    const makeMesh = (i) => { const mesh = new Mesh(geometries[i % 3].retain(), materials[i % 4].retain()); mesh.transform.setPosition((i % 5) * 0.2 - 0.4, 0, -(i % 7) * 0.25); if (i % 6 === 5) mesh.transform.setScale(-1, 1, 1); return mesh; };
+    const meshes = Array.from({ length: 24 }, (_, i) => makeMesh(i));
+    for (const mesh of meshes) scene.add(mesh);
+    const check = (message) => {
+        const expected = scene.meshes.filter((mesh) => mesh.visible);
+        for (let frame = 0; frame < 3; frame++) {
+            renderer.render(scene, camera);
+            const opaque = rendererAny.opaqueDrawList, transparent = rendererAny.transparentDrawList;
+            assert.deepEqual([...opaque, ...transparent].map((item) => expected.indexOf(item.mesh)).sort((a, b) => a - b), expected.map((_, i) => i), `${message}: every visible mesh is drawn once on frame ${frame}`);
+            const closed = new Set();
+            let previous = null;
+            for (const item of opaque) {
+                const key = `${item.pipelineId}:${item.materialId}:${item.vertexSourceId}`;
+                if (key !== previous?.key) assert.ok(!closed.has(key), `${message}: draws that share state must be contiguous on frame ${frame}`);
+                else assert.ok(scene.meshes.indexOf(previous.mesh) < scene.meshes.indexOf(item.mesh), `${message}: equal draws keep the scene order on frame ${frame}`);
+                closed.add(key);
+                previous = { key, mesh: item.mesh };
+            }
+            for (const item of [...opaque, ...transparent]) {
+                assert.equal(item.material, item.mesh.material);
+                assert.equal(item.geometry, item.mesh.geometry);
+                assert.equal(item.mirrored, meshes.indexOf(item.mesh) % 6 === 5);
+                assert.equal(item.pipelineId, rendererAny.objectIds.get(item.pipeline));
+                assert.equal(item.materialId, rendererAny.objectIds.get(item.material));
+            }
+            assert.ok(transparent.every((item, i) => i === 0 || transparent[i - 1].sortKey >= item.sortKey), `${message}: transparent meshes stay back to front on frame ${frame}`);
+        }
+    };
+    check("Initial scene");
+    for (let i = 0; i < 24; i += 5) meshes[i].visible = false;
+    check("After hiding meshes");
+    meshes[5].visible = true;
+    for (let i = 1; i < 24; i += 6) meshes[i].setMaterial(materials[(i + 1) % 4].retain());
+    check("After changing materials");
+    scene.remove(meshes[2]).remove(meshes[9]).add(meshes[2]);
+    meshes[7].destroy();
+    meshes.push(makeMesh(24), makeMesh(25));
+    scene.add(meshes[24]).add(meshes[25]);
+    check("After adding, removing, and destroying meshes");
+    materials[0].blendMode = BlendMode.Transparent;
+    check("After changing a material blend mode in place");
+    const other = new Scene().add(meshes[9]);
+    renderer.render(other, camera);
+    assert.deepEqual(rendererAny.opaqueDrawList.concat(rendererAny.transparentDrawList).map((item) => item.mesh), [meshes[9]]);
+    check("After rendering another scene");
+    other.destroy();
+    scene.destroy();
+    for (const resource of [...geometries, ...materials]) resource.destroy();
+    camera.destroy();
+    await runIntentionalWebGPUTeardown(() => renderer.destroy());
+}
+
+// 23) Cleanup removes every real canvas element created by renderer integration themes.
 {
     browserCanvases.restore();
 }

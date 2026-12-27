@@ -1,8 +1,8 @@
 # WasmGPU Architecture
 
-Latest commit: Saturday, December 26, 2026, [**`current`**](https://github.com/Zushah/WasmGPU/commit/HEAD).
+Latest commit: Sunday, December 27, 2026, [**`current`**](https://github.com/Zushah/WasmGPU/commit/HEAD).
 
-Parent commit: Saturday, December 26, 2026, [**`a82c1df`**](https://github.com/Zushah/WasmGPU/commit/a82c1df).
+Parent commit: Sunday, December 27, 2026, [**`50e6cbb`**](https://github.com/Zushah/WasmGPU/commit/50e6cbb).
 
 Latest release: Monday, November 30, 2026, [**`v0.11.0`**](https://github.com/Zushah/WasmGPU/releases/tag/v0.11.0).
 
@@ -224,6 +224,7 @@ flowchart LR
 
     TSTORE -.-> WTRANS
     MESH -.-> WNORM
+    SCN -.-> WBOUNDS
     MESH -.-> WBOUNDS
     PGN -.-> WBOUNDS
     ADEC -.-> WGLTF
@@ -286,20 +287,22 @@ The engine reads scene objects, transform state, camera state, material state, t
 
 ### 1.5. Scene and object model
 
-The scene model is implemented in `./typescript/world/scene.ts`. A `Scene` owns arrays of meshes, pointclouds, glyphfields, nodelinks, splatfields, latticespaces, lights, and a background color. It mutates those arrays through `add()`, `remove()`, `clear()`, and typed add/remove helpers.
+The scene model is implemented in `./typescript/world/scene.ts`. It defines `SceneObject`, the abstract base class of meshes, pointclouds, glyphfields, nodelinks, splatfields, and latticespaces. The base class owns the transform, name, visibility flag, destroyed state, and scene membership, derives world bounds from each class's local bounds, and gives every class a literal `kind` that identifies its family at runtime and narrows its type. The object modules import the base class at runtime, so `./typescript/world/scene.ts` imports them only as types.
 
-The renderer reads visible scene objects through scene getters. It also reads scene lighting data and scene bounds. The scene limits non-ambient lights used for packed lighting data to `MAX_LIGHTS`, currently eight.
+A `Scene` owns one registry of objects keyed by `kind`, an array of lights, and a background color. `add()`, `remove()`, `has()`, `clear()`, `findByName()`, `findAllByName()`, and `traverse()` work on every kind, and the last four accept a `kind` that restricts and narrows them. Readonly getters such as `meshes` and `pointClouds` expose each kind in insertion order, while unrestricted searches and traversals visit the kinds in one fixed order. `revision` changes whenever membership or the material of a member mesh changes, so consumers can tell when state derived from the scene is stale.
+
+The renderer reads visible scene objects through scene getters. It also reads scene lighting data. `Scene.getBounds()` flushes pending transforms and unites the world bounds of its objects in Rust, reading world matrices and mesh bounding boxes in place and copying only the boxes of objects that do not keep one in WebAssembly memory. The scene limits non-ambient lights used for packed lighting data to `MAX_LIGHTS`, currently eight.
 
 Objects in the scene own different data:
 
-- `./typescript/world/mesh.ts`: geometry, material references, transform, optional skin, optional morph runtime state, visibility flags, shadow caster/receiver flags, and scene owner references. Mesh vertex and index data enters the renderer through `Geometry`.
-- `./typescript/world/pointcloud.ts`: point data, optional borrowed external WebAssembly memory views, bounds, scale source metadata, colormap state, transform, GPU buffers, uniform buffers, optional CPU records for picking, and per-buffer ownership flags for external point and color buffers.
-- `./typescript/world/glyphfield.ts`: glyph geometry, instance data, optional borrowed external WebAssembly memory views, scale source metadata, transform, GPU buffers, uniform buffers, optional CPU records for picking, and per-buffer ownership flags for external instance buffers.
-- `./typescript/world/nodelink.ts`: node data, edge data, optional borrowed external WebAssembly memory views, node and edge rendering modes, scale source metadata, transform, GPU buffers, uniform buffers, optional CPU records for picking, and per-buffer ownership flags for external node and edge buffers.
-- `./typescript/world/splatfield.ts`: Gaussian splat instance data, optional borrowed external WebAssembly memory views, packed GPU buffers, transform, bounds, optional CPU records for upload and bounds computation, and per-object ownership flags for external buffers.
+- `./typescript/world/mesh.ts`: geometry, material references, optional skin, optional morph runtime state, and shadow caster/receiver flags. Mesh vertex and index data enters the renderer through `Geometry`.
+- `./typescript/world/pointcloud.ts`: point data, optional borrowed external WebAssembly memory views, bounds, scale source metadata, colormap state, GPU buffers, uniform buffers, optional CPU records for picking, and per-buffer ownership flags for external point and color buffers.
+- `./typescript/world/glyphfield.ts`: glyph geometry, instance data, optional borrowed external WebAssembly memory views, scale source metadata, GPU buffers, uniform buffers, optional CPU records for picking, and per-buffer ownership flags for external instance buffers.
+- `./typescript/world/nodelink.ts`: node data, edge data, optional borrowed external WebAssembly memory views, node and edge rendering modes, scale source metadata, GPU buffers, uniform buffers, optional CPU records for picking, and per-buffer ownership flags for external node and edge buffers.
+- `./typescript/world/splatfield.ts`: Gaussian splat instance data, optional borrowed external WebAssembly memory views, packed GPU buffers, bounds, optional CPU records for upload and bounds computation, and per-object ownership flags for external buffers.
 - `./typescript/world/latticespace.ts`: regular 2D or 3D cell dimensions, X-fastest scalar/vector/RGBA data, optional activity masks, CPU/WebAssembly/GPU source ownership, scale and colormap state, analytic bounds, and retained cell records for picking.
 
-Mesh geometry and materials are reference-counted. `Mesh.destroy()` detaches the mesh from scene owners, destroys morph runtime state, disposes the skin instance, disposes the transform, and releases geometry and material references. `Scene.clear()` and typed clear methods remove scene references; they do not call `destroy()` on removed objects. `Scene.destroy()` calls `destroy()` on current meshes, pointclouds, glyphfields, nodelinks, splatfields, and latticespaces, then clears lights. Pointcloud, glyphfield, nodelink, splatfield, and latticespace changes should be checked against renderer draw-list building, object-family culling behavior, GPU buffer ownership, picking paths, overlay legends where applicable, and tests.
+`SceneObject.destroy()` is shared by every kind and harmless when repeated: it removes the object from every scene that contains it, releases the resources of its class, and disposes its transform, and no scene accepts the object afterward. Mesh geometry and materials are reference-counted, so destroying a mesh destroys its morph runtime state, disposes its skin instance, and releases its geometry and material references. `Scene.remove()` and `Scene.clear()` only remove scene references; they do not call `destroy()` on removed objects. `Scene.destroy()` calls `destroy()` on its current objects of every kind, then clears lights. Pointcloud, glyphfield, nodelink, splatfield, and latticespace changes should be checked against renderer draw-list building, object-family culling behavior, GPU buffer ownership, picking paths, overlay legends where applicable, and tests.
 
 ### 1.6. Transforms
 
@@ -319,7 +322,7 @@ Capacity growth allocates and copies replacement structure-of-arrays blocks befo
 
 Graphics data is implemented under `./typescript/graphics/`.
 
-`./typescript/graphics/geometry.ts` owns vertex arrays, index arrays, optional tangents, RGBA vertex colors, skinning attributes, morph target arrays, GPU vertex and index buffers, bounds, and reference counts. It can also borrow external `WasmMemoryView` sources for mesh vertex attributes, colors, and indices, explicitly refresh them, and upload active ranges into geometry-owned GPU buffers without owning or freeing the external WebAssembly memory. It calls Rust bounds and normal-generation functions through `./typescript/wasm/index.ts`; these synchronous operations use scoped WebAssembly heap scratch that is released after results are copied into JavaScript-owned arrays. Geometry factories create primitives such as boxes, spheres, cylinders, curves, surfaces, torus geometry, and prism geometry. The plotting factories for cartesian and parametric curves and surfaces and for complex functions sample caller callbacks into indexed meshes: curves take round, flat-ribbon, or flat-faced prism profiles with flat end caps on open pieces, cartesian surfaces can be flattened through a height scale, and complex surfaces combine an optional height with domain coloring. When asked to color, these factories bake per-vertex RGBA colors for unlit and standard materials and keep a CPU-only `values` array aligned with vertex order for data materials. This baking is the color-map-to-mesh relationship in the diagram.
+`./typescript/graphics/geometry.ts` owns vertex arrays, index arrays, optional tangents, RGBA vertex colors, skinning attributes, morph target arrays, GPU vertex and index buffers, bounds, and reference counts. It can also borrow external `WasmMemoryView` sources for mesh vertex attributes, colors, and indices, explicitly refresh them, and upload active ranges into geometry-owned GPU buffers without owning or freeing the external WebAssembly memory. `update()` replaces CPU-sourced vertex channels and indices of an unchanged size in place, either completely or not at all, and refreshes computed bounds but never explicit ones. It does not regenerate normals, so callers that move vertices supply matching normals. `revision` changes with every change to vertex or index data from any source, which is how morphed meshes and occlusion signatures notice it, and unchanged buffer sizes keep their GPU buffers. It calls Rust bounds and normal-generation functions through `./typescript/wasm/index.ts`; these synchronous operations use scoped WebAssembly heap scratch that is released after results are copied into JavaScript-owned arrays. Each geometry also keeps its bounding box in a small WebAssembly allocation once a scene asks for it, so scene bounds can read it without copying; the allocation follows bounds changes, survives GPU device changes, and is freed with the last geometry reference. Geometry factories create primitives such as boxes, spheres, cylinders, curves, surfaces, torus geometry, and prism geometry, and closed primitives repeat the exact positions and normals of their first ring at the seam so that they weld without gaps. The plotting factories for cartesian and parametric curves and surfaces and for complex functions sample caller callbacks into indexed meshes: curves take round, flat-ribbon, or flat-faced prism profiles with flat end caps on open pieces, cartesian surfaces can be flattened through a height scale, and complex surfaces combine an optional height with domain coloring. When asked to color, these factories bake per-vertex RGBA colors for unlit and standard materials and keep a CPU-only `values` array aligned with vertex order for data materials. This baking is the color-map-to-mesh relationship in the diagram.
 
 `./typescript/graphics/material.ts` implements `Material`, `UnlitMaterial`, `StandardMaterial`, `DataMaterial`, and `CustomMaterial`. Built-in materials own their managed uniform buffers, bind groups, texture references, WebGPU state, and dirty state, while standard materials expose glTF-style physically based rendering properties. Standard material layouts and imported WGSL shaders are specialized and cached by material features and mesh variant, with resource-limit validation before layout creation.
 
@@ -386,7 +389,9 @@ The renderer reads scene objects, transform world matrices, material state, text
 
 `RendererScratch` in `./typescript/core/scratch.ts` holds everything that the renderer writes to WebAssembly memory for a single render, pick, or warmup preparation: uniform staging, culling inputs and results, packed model matrices, joint matrices, and sort matrices. It is private to its `Renderer` and bump-allocates from a list of `WasmHeapArena` chunks, so it grows with the scene, never moves an earlier allocation, reuses its chunks on every later frame, and is released by `Renderer.destroy()`. The previous-frame occlusion hierarchy outlives a frame and is therefore allocated separately.
 
-Every object family is culled through the same sphere batch in `./typescript/core/drawlists.ts`, which allocates its inputs and outputs together before creating any view. Meshes and occlusion candidates fill the batch themselves because their bounds need extra work, while the other families share one function that also keeps objects without a positive bounding radius visible. Instance runs, model uniforms, and shadow casters share one matrix-packing path in `./typescript/core/resources.ts`.
+Every object family is culled through the same sphere batch in `./typescript/core/drawlists.ts`, which allocates its inputs and outputs together before creating any view. Meshes and occlusion candidates fill the batch themselves because their bounds need extra work, while the other families share one function that also keeps objects without a positive bounding radius visible. Skinned meshes are tested against the frustum by their posed joints in Rust, and directional shadow fitting measures them through the same Rust projection. Instance runs, model uniforms, and shadow casters share one matrix-packing path in `./typescript/core/resources.ts`.
+
+The mesh draw lists start from an order that the renderer remembers per scene, sorted by material and vertex source, while `Scene.revision` stays the same. The order only makes the final draw-list sorts and state lookups cheaper: visibility, materials, and pipelines are read again in every frame, and the final sorts always run.
 
 A frame that throws before submission leaves its sorts and manual shadow updates pending, so the next frame repeats them.
 
@@ -544,6 +549,8 @@ WebAssembly interop with external modules lives in `./typescript/wasm/interop.ts
 
 Rust memory allocation is implemented in `./rust/src/heap.rs` through Rust's standard allocator. Exported byte, `f32`, `f64`, and `u32` allocation/free pairs use checked layouts, as a successful allocation remains valid until its matching one-time free, after which its storage can be reused. WebAssembly memory pages do not shrink after growth. `WasmHeapArena.destroy()` releases its backing heap block, while the frame arena keeps its backing block for the lifetime of the module and reuses it through resets. WebAssembly's `wasm32`/`u32` pointer width is an addressing concern independent of whether stored numeric values use `f32` or `f64`.
 
+Bounds and culling kernels receive pointers to world matrices, joint indices, and boxes that already live in WebAssembly memory, so their callers gather pointers instead of copying object data. A skinned bounding sphere has one shared Rust projection onto a direction, which both skinned culling and skinned shadow extents use.
+
 The Rust driver separates portable slice and fixed-array computation from WebAssembly-only heap adapters where native testing requires it. The heap module compiles only for `wasm32`; its 32-bit pointer, memory-growth, and alignment contracts are tested against the compiled WebAssembly module rather than emulated with native pointers.
 
 Any allocation can grow WebAssembly memory, and growth detaches every existing typed view. Code must therefore never hold a typed view across a scratch, arena, or heap allocation: it allocates everything first and then creates views, or creates them again after allocating.
@@ -581,7 +588,7 @@ Per-frame work spans TypeScript, WebAssembly, and WebGPU:
 - `WasmGPU.run()` resets the frame arena and calls the frame callback.
 - `Renderer.render()` updates canvas-sized resources, camera matrices, transforms, active shadow views and metadata, lighting uniforms, unfiltered draw lists, render-only culling stats, optional previous-frame occlusion filtering of opaque lists, GPU uploads, shadow and main render passes, optional post-processing, timing readback, and optional asynchronous occlusion hierarchy capture.
 - Transform propagation runs in Rust using WebAssembly memory.
-- Culling and bounds helpers run in Rust when enabled by renderer paths. Current Rust culling work includes frustum culling and conservative previous-frame hierarchical-Z occlusion tests over world-space spheres.
+- Culling and bounds helpers run in Rust when enabled by renderer paths. Current Rust culling work includes frustum culling of object spheres and of skinned meshes by their posed joints, and conservative previous-frame hierarchical-Z occlusion tests over world-space spheres.
 - Animation sampling mutates transforms and morph weights before rendering when the application updates players.
 - Overlay updates are dirty-driven DOM work. Mutable built-in layers self-invalidate, automatic work is coalesced, and disabled registered layers are skipped without detach/recreate churn.
 
@@ -646,6 +653,11 @@ These invariants are visible in the current code:
 - Warmup never holds renderer scratch memory across an await.
 - Warmup keeps every pipeline that compiled and rejects with all of the failures.
 - Geometry and materials use reference counts, and meshes release references on destruction.
+- `Scene.getBounds()` flushes pending transforms before Rust reads world matrices, and its result equals the union of the world bounds of its objects.
+- A failed `Geometry.update()` changes nothing, and explicit geometry bounds are never overwritten by an update.
+- A geometry's WebAssembly bounding box always matches its bounds, survives GPU device changes, and is freed exactly once with the last reference.
+- Mesh drawlists never depend on the remembered mesh order for correctness, and that order is dropped as soon as the scene's revision changes.
+- Skinned meshes without joints or with a disposed joint are never frustum culled, shadow fitting skips disposed joints, and Rust never reads the transform slot of a disposed joint for culling or shadow fitting.
 - Imported glTF node visibility has local and effective state; effective visibility fans out to attached meshes and lights, while cameras remain importable and unaffected by visibility.
 - Scene lighting uniform data currently uses at most eight non-ambient lights.
 - WebGPU buffer readback requires buffers with copy-source usage.
@@ -695,7 +707,7 @@ Important files:
 - `./typescript/core/postprocessing.ts`: current SMAA resource creation, resize, and execution.
 - `./typescript/core/transmission.ts`: transmission target lifecycle and transmissive draw detection.
 - `./typescript/core/shadows.ts`: lazy shadow resource lifecycle, directional fitting and stabilization, metadata packing, caster collection, caster pipelines, and depth-pass encoding.
-- `./typescript/core/drawlists.ts`: drawitem pools, drawlist building, shared sphere culling, and transparent merged execution.
+- `./typescript/core/drawlists.ts`: drawitem pools, remembered mesh order, drawlist building, shared sphere culling, skinned culling, and transparent merged execution.
 - `./typescript/core/pipelines.ts`: lookup and creation of every cached renderer pipeline and shader module, and the asynchronous compilation behind warmup.
 - `./typescript/core/materials.ts`: material pipeline, bindgroup, blend, and cull helpers.
 - `./typescript/core/objects.ts`: mesh, pointcloud, glyphfield, nodelink, splatfield, and latticespace helpers, including renderer-private sort state.
@@ -717,8 +729,8 @@ Architectural role:
 
 Important files:
 
-- `./typescript/world/scene.ts`: scene object arrays, add/remove helpers, light packing, bounds collection, and traversal.
-- `./typescript/world/mesh.ts`: mesh lifetime, transform ownership, material and geometry references, scene owner references, skin attachment, morph runtime state, and per-object shadow caster/receiver flags.
+- `./typescript/world/scene.ts`: `SceneObject` base class with object lifetime and scene membership, the object registry, search and traversal by kind, the scene revision, light packing, and bounds collection.
+- `./typescript/world/mesh.ts`: material and geometry references, skin attachment, morph runtime state, and per-object shadow caster/receiver flags.
 - `./typescript/world/pointcloud.ts`: point data, GPU-buffer upload, CPU-array upload, WASM-memory upload, scale source metadata, bounds, and picking records.
 - `./typescript/world/glyphfield.ts`: glyph instance data, geometry modes, GPU-buffer upload, CPU-array upload, WASM-memory upload, scale source metadata, bounds, and picking records.
 - `./typescript/world/nodelink.ts`: node and edge data, rendering modes, GPU-buffer upload, CPU-array upload, WASM-memory upload, scale source metadata, bounds, and picking records.
@@ -747,7 +759,7 @@ Architectural role:
 
 Important files:
 
-- `./typescript/graphics/geometry.ts`: vertex data, index data, RGBA color channels, CPU-only per-vertex values, WASM-memory upload, tangent generation, normal generation, bounds, morph target arrays, GPU buffers, reference counting, primitive geometry factories, and plotting factories for curves with profiles and end caps, height-scaled surfaces, parametric surfaces, and complex surfaces.
+- `./typescript/graphics/geometry.ts`: vertex data, index data, RGBA color channels, CPU-only per-vertex values, WASM-memory upload, in-place updates, data revision, tangent generation, normal generation, bounds, morph target arrays, GPU buffers, reference counting, primitive geometry factories, and plotting factories for curves with profiles and end caps, height-scaled surfaces, parametric surfaces, and complex surfaces.
 - `./typescript/graphics/material.ts`: material base class, unlit material, standard material, data material, custom material, layout planning, uniform packing, texture references, bind groups, and reference counting.
 - `./wgsl/graphics/standard*.wgsl`: canonical standard material mesh, instanced, skinned-4, skinned-8, and transmission shader bodies, while `material.ts` performs narrow declaration/sample-path specialization from these sources.
 - `./typescript/graphics/texture.ts`: texture descriptors, image loading, strict decode policy, GPU texture upload, mipmap generation, sampler setup, fallback behavior, and destruction.
@@ -904,8 +916,8 @@ Important files:
 - `./rust/src/mesh.rs`: normal generation.
 - `./rust/src/accessors.rs`: glTF accessor conversion, generalized padded-layout compaction/deinterleaving, sparse patching, and numeric conversion.
 - `./rust/src/anim.rs`: animation sampling and joint matrix generation.
-- `./rust/src/bounds.rs`: geometry, pointcloud, and glyph bounds helpers.
-- `./rust/src/cull.rs`: frustum plane extraction, sphere culling, and conservative hierarchical-Z occlusion culling over packed world-space spheres.
+- `./rust/src/bounds.rs`: geometry, pointcloud, and glyph bounds helpers, the union of transformed object boxes behind scene bounds, and the extents of skinned bounding spheres along directions.
+- `./rust/src/cull.rs`: frustum plane extraction, sphere culling, skinned mesh culling by posed joints, and conservative hierarchical-Z occlusion culling over packed world-space spheres.
 - `./rust/src/shared.rs` and `./rust/src/utils.rs`: shared Rust helpers.
 - `./rust/src/tests/`: native Rust conformance tests for portable algorithms and edge cases.
 

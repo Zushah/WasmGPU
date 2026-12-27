@@ -9,7 +9,7 @@ import { Transform } from "./transform";
 import { Geometry } from "../graphics/geometry";
 import { Material } from "../graphics/material";
 import { frustumf, wasm, WasmPtr } from "../wasm";
-import { Scene } from "../world/scene";
+import { Scene, type SceneObject } from "../world/scene";
 import { Camera, PerspectiveCamera } from "../world/camera";
 import { Mesh, hasMeshMorphRuntime } from "../world/mesh";
 import { PointCloud } from "../world/pointcloud";
@@ -30,6 +30,7 @@ import type {
     LatticeSpaceSortScanLevel,
     LatticeSpaceSortState,
     MaterialPipelineMemo,
+    MeshOrder,
     NodeLinkDrawItem,
     OcclusionCandidate,
     OcclusionFrameState,
@@ -273,7 +274,8 @@ export class Renderer {
     transparentMergedDrawList: TransparentDrawItem[] = [];
     cullPointCloudScratch: PointCloud[] = [];
     objectIds: WeakMap<object, number> = new WeakMap();
-    objectsById: Map<number, object> = new Map();
+    meshOrders: WeakMap<Scene, MeshOrder> = new WeakMap();
+    objectsById: Map<number, SceneObject> = new Map();
     nextObjectId: number = 1;
     cameraUniformStagingPtr!: WasmPtr;
     lightingUniformStagingPtr!: WasmPtr;
@@ -864,6 +866,7 @@ export class Renderer {
         this.dataMaterialDummyDataBuffer = null;
         this.objectsById.clear();
         this.objectIds = new WeakMap();
+        this.meshOrders = new WeakMap();
         this.nextObjectId = 1;
         try { this.context?.unconfigure?.(); } catch { /* ignore */ }
         try { this.device?.destroy?.(); } catch { /* ignore */ }

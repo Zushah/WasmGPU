@@ -4,7 +4,10 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/.
  */
 
-use crate::cull::{extract_plane, mul_clip, near_plane_from_view_projection, write_all_visible};
+use crate::cull::{
+    extract_plane, mul_clip, near_plane_from_view_projection, skinned_sphere_in_frustum,
+    write_all_visible,
+};
 use crate::mat4::mat4f_identity_arr;
 use crate::tests::common::{assert_approx, assert_slice_approx};
 
@@ -81,4 +84,40 @@ fn infinite_perspective_produces_inactive_far_plane_without_culling_distant_geom
         inside,
         "sphere at z=-50000 must not be culled under infinite perspective"
     );
+}
+
+#[test]
+fn skinned_spheres_stay_visible_when_any_joint_reaches_the_frustum() {
+    let planes = [
+        [1.0, 0.0, 0.0, 1.0],
+        [-1.0, 0.0, 0.0, 1.0],
+        [0.0, 1.0, 0.0, 1.0],
+        [0.0, -1.0, 0.0, 1.0],
+        [0.0, 0.0, 1.0, 1.0],
+        [0.0, 0.0, -1.0, 1.0],
+    ];
+    let identity = mat4f_identity_arr();
+    let at = |x: f32| {
+        let mut matrix = identity;
+        matrix[12] = x;
+        matrix
+    };
+    let visible = |joints: &[Option<[f32; 16]>]| {
+        skinned_sphere_in_frustum(
+            &planes,
+            joints.len(),
+            |index| joints[index].map(|world| (world, identity)),
+            [0.0; 3],
+            0.5,
+        )
+    };
+    assert!(visible(&[]), "no joints cannot be culled");
+    assert!(visible(&[Some(identity)]));
+    assert!(visible(&[Some(at(1.5))]), "touching spheres are kept");
+    assert!(!visible(&[Some(at(1.75))]));
+    assert!(!visible(&[Some(at(9.0)), Some(at(5.0))]));
+    assert!(visible(&[Some(at(9.0)), Some(at(-9.0))]));
+    assert!(visible(&[Some(at(9.0)), Some(identity)]));
+    assert!(visible(&[Some(at(9.0)), None]), "disposed joints are kept");
+    assert!(visible(&[Some(at(f32::NAN))]), "NaN joints are kept");
 }

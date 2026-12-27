@@ -6,14 +6,14 @@
 
 import { StandardMaterial, UnlitMaterial } from "../graphics/material";
 import { getShadowRuntimeState, setShadowRuntimeClean, ShadowRuntimeState } from "../effects/shadows";
-import { driver, wasm } from "../wasm";
+import { boundsf, driver, wasm } from "../wasm";
 import { Camera, OrthographicCamera, PerspectiveCamera } from "../world/camera";
 import { DirectionalLight, resolveLightDirection } from "../world/light";
 import { getMeshLocalBoundsSource, getMeshVertexBuffers, hasMeshMorphRuntime, Mesh } from "../world/mesh";
 import { Scene } from "../world/scene";
 import { TransformStore } from "./transform";
 import type { RendererContext } from "./context";
-import { warmSkinResources } from "./objects";
+import { getSkinJointIndicesPtr, warmSkinResources } from "./objects";
 import { createRenderPipeline, findRenderPipeline, getOrCreateShaderModule } from "./pipelines";
 import { allocModelMatrices, packModelMatrices } from "./resources";
 import shadowCasterWGSL from "../../wgsl/effects/shadow-caster.wgsl";
@@ -55,16 +55,6 @@ const multiplyMatrices = (out: Float32Array, a: Float32Array, b: Float32Array): 
     for (let column = 0; column < 4; column++) {
         const c = column * 4;
         for (let row = 0; row < 4; row++) out[c + row] = a[row] * b[c] + a[4 + row] * b[c + 1] + a[8 + row] * b[c + 2] + a[12 + row] * b[c + 3];
-    }
-};
-
-const multiplyMatrixRanges = (out: Float32Array, a: Float32Array, aOffset: number, b: Float32Array, bOffset: number): void => {
-    for (let column = 0; column < 4; column++) {
-        const c = column * 4, bc = bOffset + c, b0 = b[bc], b1 = b[bc + 1], b2 = b[bc + 2], b3 = b[bc + 3];
-        out[c] = a[aOffset] * b0 + a[aOffset + 4] * b1 + a[aOffset + 8] * b2 + a[aOffset + 12] * b3;
-        out[c + 1] = a[aOffset + 1] * b0 + a[aOffset + 5] * b1 + a[aOffset + 9] * b2 + a[aOffset + 13] * b3;
-        out[c + 2] = a[aOffset + 2] * b0 + a[aOffset + 6] * b1 + a[aOffset + 10] * b2 + a[aOffset + 14] * b3;
-        out[c + 3] = a[aOffset + 3] * b0 + a[aOffset + 7] * b1 + a[aOffset + 11] * b2 + a[aOffset + 15] * b3;
     }
 };
 
@@ -116,7 +106,6 @@ export class RendererShadows {
     private readonly frustumCorners: Float32Array = new Float32Array(24);
     private readonly viewMatrixScratch: Float32Array = new Float32Array(16);
     private readonly projectionMatrixScratch: Float32Array = new Float32Array(16);
-    private readonly skinWorldMatrixScratch: Float32Array = new Float32Array(16);
     private _casterPreparationSerial: number = 0;
     private _instancedCasterRunCount: number = 0;
 
@@ -344,6 +333,7 @@ export class RendererShadows {
                 if (lightY < minY) minY = lightY; if (lightY > maxY) maxY = lightY;
                 if (lightZ < minZ) minZ = lightZ; if (lightZ > maxZ) maxZ = lightZ;
             }
+            let axesPtr = 0;
             for (const mesh of scene.meshes) {
                 if (mesh.destroyed || !mesh.visible || !mesh.castShadow) continue;
                 const bounds = getMeshLocalBoundsSource(mesh);
@@ -359,19 +349,16 @@ export class RendererShadows {
                 const usesSkinning = skinInstance !== null && mesh.geometry.hasSkinAttributes && (mesh.material instanceof StandardMaterial || mesh.material instanceof UnlitMaterial);
                 if (usesSkinning) {
                     const skin = skinInstance.skin;
-                    const inverseBind = wasm.f32view(skin.invBindPtr, skin.jointCount * 16);
-                    for (let jointIndex = 0; jointIndex < skin.jointCount; jointIndex++) {
-                        const joint = skin.joints[jointIndex];
-                        if (joint.disposed) continue;
-                        multiplyMatrixRanges(this.skinWorldMatrixScratch, storeF32, joint.worldMatrixPtr >>> 2, inverseBind, jointIndex * 16);
-                        const matrix = this.skinWorldMatrixScratch;
-                        const skinnedWorldX = matrix[0] * localCenter[0] + matrix[4] * localCenter[1] + matrix[8] * localCenter[2] + matrix[12], skinnedWorldY = matrix[1] * localCenter[0] + matrix[5] * localCenter[1] + matrix[9] * localCenter[2] + matrix[13], skinnedWorldZ = matrix[2] * localCenter[0] + matrix[6] * localCenter[1] + matrix[10] * localCenter[2] + matrix[14];
-                        const skinnedLightX = skinnedWorldX * rx + skinnedWorldY * ry + skinnedWorldZ * rz, skinnedLightY = skinnedWorldX * ux + skinnedWorldY * uy + skinnedWorldZ * uz, skinnedLightZ = skinnedWorldX * dx + skinnedWorldY * dy + skinnedWorldZ * dz;
-                        const skinnedExtentX = projectedSphereExtent(matrix, 0, rx, ry, rz, localRadius), skinnedExtentY = projectedSphereExtent(matrix, 0, ux, uy, uz, localRadius), skinnedExtentZ = projectedSphereExtent(matrix, 0, dx, dy, dz, localRadius);
-                        casterMinX = Math.min(casterMinX, skinnedLightX - skinnedExtentX); casterMaxX = Math.max(casterMaxX, skinnedLightX + skinnedExtentX);
-                        casterMinY = Math.min(casterMinY, skinnedLightY - skinnedExtentY); casterMaxY = Math.max(casterMaxY, skinnedLightY + skinnedExtentY);
-                        casterMinZ = Math.min(casterMinZ, skinnedLightZ - skinnedExtentZ); casterMaxZ = Math.max(casterMaxZ, skinnedLightZ + skinnedExtentZ);
+                    if (!axesPtr) {
+                        axesPtr = this.ctx.scratch.alloc(15 * 8, 8);
+                        wasm.f64view(axesPtr, 9).set([rx, ry, rz, ux, uy, uz, dx, dy, dz]);
                     }
+                    const extentsPtr = axesPtr + 9 * 8;
+                    boundsf.skinnedExtents(extentsPtr, axesPtr, 3, TransformStore.global().worldPtr, getSkinJointIndicesPtr(this.ctx, skin), skin.invBindPtr, skin.jointCount, localCenter[0], localCenter[1], localCenter[2], localRadius);
+                    const extents = wasm.f64view(extentsPtr, 6);
+                    casterMinX = Math.min(casterMinX, extents[0]); casterMaxX = Math.max(casterMaxX, extents[1]);
+                    casterMinY = Math.min(casterMinY, extents[2]); casterMaxY = Math.max(casterMaxY, extents[3]);
+                    casterMinZ = Math.min(casterMinZ, extents[4]); casterMaxZ = Math.max(casterMaxZ, extents[5]);
                 }
                 if (casterMaxX < minX || casterMinX > maxX || casterMaxY < minY || casterMinY > maxY) continue;
                 if (casterMinZ < minZ) minZ = casterMinZ;

@@ -20,7 +20,7 @@ import type { WasmPtr } from "../wasm";
 import type { RendererContext } from "./context";
 import type { DrawItem, GlyphFieldDrawItem, LatticeSpaceDrawItem, NodeLinkDrawItem, PointCloudDrawItem, SplatFieldDrawItem, TransparentDrawItem } from "./types";
 import { bindModelUniform, getObjectId } from "./resources";
-import { destroyLatticeSpaceSortState, destroySplatFieldSortState, ensureGlyphFieldBindGroup, ensureLatticeSpaceBindGroup, ensureNodeLinkBindGroup, ensurePointCloudBindGroup, ensureSplatFieldBindGroup, getOrCreateGlyphFieldPipeline, getOrCreateLatticeSpacePipeline, getOrCreateNodeLinkPipeline, getOrCreatePointCloudPipeline, getOrCreateSplatFieldPipeline, warmSkinResources } from "./objects";
+import { destroyLatticeSpaceSortState, destroySplatFieldSortState, ensureGlyphFieldBindGroup, ensureLatticeSpaceBindGroup, ensureNodeLinkBindGroup, ensurePointCloudBindGroup, ensureSplatFieldBindGroup, getSkinJointIndicesPtr, getOrCreateGlyphFieldPipeline, getOrCreateLatticeSpacePipeline, getOrCreateNodeLinkPipeline, getOrCreatePointCloudPipeline, getOrCreateSplatFieldPipeline, warmSkinResources } from "./objects";
 import { ensureMaterialBindGroup, getOrCreatePipeline, isMirroredWorldMatrix, materialSupportsSkinning } from "./materials";
 import { isOpticallyTransmissiveMaterial } from "./transmission";
 
@@ -125,30 +125,10 @@ export const recordFrustumCounts = (ctx: RendererContext, tested: number, visibl
 
 const isSkinnedMesh = (ctx: RendererContext, mesh: Mesh): boolean => mesh.skin !== null && mesh.geometry.hasSkinAttributes && materialSupportsSkinning(ctx, mesh.material);
 
-const isSkinnedMeshInFrustum = (f32: Float32Array, planesPtr: WasmPtr, mesh: Mesh): boolean => {
+const isSkinnedMeshInFrustum = (ctx: RendererContext, mesh: Mesh): boolean => {
     const { skin } = mesh.skin!;
     const { boundsCenter, boundsRadius } = getMeshLocalBoundsSource(mesh);
-    if (skin.jointCount === 0 || skin.joints.some((joint) => joint.disposed)) return true;
-    const invBindBase = skin.invBindPtr >>> 2;
-    for (let plane = planesPtr >>> 2, end = plane + 24; plane < end; plane += 4) {
-        const nx = f32[plane], ny = f32[plane + 1], nz = f32[plane + 2], nw = f32[plane + 3];
-        let inside = false;
-        for (let i = 0; i < skin.jointCount && !inside; i++) {
-            const w = skin.joints[i].worldMatrixPtr >>> 2;
-            const b = invBindBase + i * 16;
-            const jx = nx * f32[w] + ny * f32[w + 1] + nz * f32[w + 2];
-            const jy = nx * f32[w + 4] + ny * f32[w + 5] + nz * f32[w + 6];
-            const jz = nx * f32[w + 8] + ny * f32[w + 9] + nz * f32[w + 10];
-            const jw = nx * f32[w + 12] + ny * f32[w + 13] + nz * f32[w + 14] + nw;
-            const x = jx * f32[b] + jy * f32[b + 1] + jz * f32[b + 2];
-            const y = jx * f32[b + 4] + jy * f32[b + 5] + jz * f32[b + 6];
-            const z = jx * f32[b + 8] + jy * f32[b + 9] + jz * f32[b + 10];
-            const distance = x * boundsCenter[0] + y * boundsCenter[1] + z * boundsCenter[2] + jx * f32[b + 12] + jy * f32[b + 13] + jz * f32[b + 14] + jw;
-            inside = !(distance < -boundsRadius * Math.hypot(x, y, z));
-        }
-        if (!inside) return false;
-    }
-    return true;
+    return cullf.skinnedSpheresFrustum(ctx.frustumPlanesPtr, TransformStore.global().worldPtr, getSkinJointIndicesPtr(ctx, skin), skin.invBindPtr, skin.jointCount, boundsCenter[0], boundsCenter[1], boundsCenter[2], boundsRadius);
 };
 
 type CullSphere = {
@@ -214,13 +194,23 @@ const cullObjects = <T extends { transform: { worldMatrixPtr: number } }>(ctx: R
     return visible;
 };
 
+const getOrderedMeshes = (ctx: RendererContext, scene: Scene): readonly Mesh[] => {
+    const order = ctx.meshOrders.get(scene);
+    if (order?.revision !== scene.revision) { ctx.meshOrders.set(scene, { revision: scene.revision, meshes: null }); return scene.meshes; }
+    order.meshes ??= scene.meshes
+        .map((mesh) => ({ mesh, materialId: getObjectId(ctx, mesh.material), vertexSourceId: getObjectId(ctx, getMeshVertexSource(mesh)) }))
+        .sort((a, b) => (a.materialId - b.materialId) || (a.vertexSourceId - b.vertexSourceId))
+        .map(({ mesh }) => mesh);
+    return order.meshes;
+};
+
 export const buildDrawLists = (ctx: RendererContext, scene: Scene, camera: Camera): void => {
     ctx.drawItemPoolUsed = 0;
     ctx.opaqueDrawList.length = 0;
     ctx.transparentDrawList.length = 0;
     const candidates = ctx.cullMeshScratch;
     candidates.length = 0;
-    for (const mesh of scene.meshes) {
+    for (const mesh of getOrderedMeshes(ctx, scene)) {
         if (mesh.destroyed) continue;
         if (!mesh.visible) continue;
         if (ctx.frustumCullingEnabled) getMeshLocalBoundsSource(mesh);
@@ -229,15 +219,8 @@ export const buildDrawLists = (ctx: RendererContext, scene: Scene, camera: Camer
     const count = candidates.length;
     if (count === 0) return;
     const batch = ctx.frustumCullingEnabled ? allocWorldSpheres(ctx, count) : null;
-    let visibleIndicesBase = 0;
     let visibleCount = count;
     const store = TransformStore.global();
-    const storeF32 = store.f32();
-    const storeU32 = store.u32();
-    const camWb = (camera.transform.worldMatrixPtr >>> 2);
-    const camX = storeF32[camWb + 12];
-    const camY = storeF32[camWb + 13];
-    const camZ = storeF32[camWb + 14];
     if (batch) {
         const { worldPtrs, localCenters, localRadii } = batch;
         for (let i = 0; i < count; i++) {
@@ -252,37 +235,68 @@ export const buildDrawLists = (ctx: RendererContext, scene: Scene, camera: Camer
             localRadii[i] = bounds.boundsRadius;
         }
         transformWorldSpheres(batch, count);
-        for (let i = 0; i < count; i++) if (isSkinnedMesh(ctx, candidates[i])) storeF32[(batch.radiiPtr >>> 2) + i] = isSkinnedMeshInFrustum(storeF32, ctx.frustumPlanesPtr, candidates[i]) ? Infinity : -1;
+        for (let i = 0; i < count; i++) {
+            if (!isSkinnedMesh(ctx, candidates[i])) continue;
+            const radius = isSkinnedMeshInFrustum(ctx, candidates[i]) ? Infinity : -1;
+            store.f32()[(batch.radiiPtr >>> 2) + i] = radius;
+        }
         visibleCount = cullf.spheresFrustum(batch.visiblePtr, batch.centersPtr, batch.radiiPtr, count, ctx.frustumPlanesPtr);
-        visibleIndicesBase = batch.visiblePtr >>> 2;
     }
     recordFrustumCounts(ctx, count, visibleCount);
+    const storeF32 = store.f32();
+    const camWb = (camera.transform.worldMatrixPtr >>> 2);
+    const camX = storeF32[camWb + 12];
+    const camY = storeF32[camWb + 13];
+    const camZ = storeF32[camWb + 14];
+    const shadowsActive = ctx.shadowRenderer.activeViewCount > 0;
+    let material: Material | null = null, materialId = 0, opaque = false, forceNoDepthWrite = false, materialReceivesShadow = false;
+    let pipeline: GPURenderPipeline | null = null, pipelineId = 0, skinned = false, skinned8 = false, mirrored = false, receiveShadow = false;
+    let vertexSource: object | null = null, vertexSourceId = 0, geometryId = 0;
     const pushMesh = (mesh: Mesh): void => {
         const geometry = mesh.geometry;
-        const material = mesh.material;
-        const skinned = isSkinnedMesh(ctx, mesh);
-        const skinned8 = skinned && geometry.hasSkin8Attributes;
+        if (mesh.material !== material) {
+            material = mesh.material;
+            materialId = getObjectId(ctx, material);
+            const opticalTransmission = isOpticallyTransmissiveMaterial(material);
+            opaque = material.blendMode === BlendMode.Opaque && !opticalTransmission;
+            forceNoDepthWrite = opticalTransmission && material.blendMode !== BlendMode.Opaque;
+            materialReceivesShadow = shadowsActive && material instanceof StandardMaterial;
+            pipeline = null;
+        }
+        const meshSkinned = isSkinnedMesh(ctx, mesh);
+        const meshSkinned8 = meshSkinned && geometry.hasSkin8Attributes;
         const wb = mesh.transform.worldMatrixPtr >>> 2;
-        const mirrored = isMirroredWorldMatrix(ctx, storeF32, wb);
-        const opticalTransmission = isOpticallyTransmissiveMaterial(material);
-        const forceNoDepthWrite = opticalTransmission && material.blendMode !== BlendMode.Opaque;
-        const receiveShadow = mesh.receiveShadow && material instanceof StandardMaterial && ctx.shadowRenderer.activeViewCount > 0;
-        const pipeline = getOrCreatePipeline(ctx, material, false, skinned, skinned8, mirrored, forceNoDepthWrite, receiveShadow);
+        const meshMirrored = isMirroredWorldMatrix(ctx, storeF32, wb);
+        const meshReceivesShadow = materialReceivesShadow && mesh.receiveShadow;
+        if (!pipeline || meshSkinned !== skinned || meshSkinned8 !== skinned8 || meshMirrored !== mirrored || meshReceivesShadow !== receiveShadow) {
+            skinned = meshSkinned;
+            skinned8 = meshSkinned8;
+            mirrored = meshMirrored;
+            receiveShadow = meshReceivesShadow;
+            pipeline = getOrCreatePipeline(ctx, material, false, skinned, skinned8, mirrored, forceNoDepthWrite, receiveShadow);
+            pipelineId = getObjectId(ctx, pipeline);
+        }
+        const meshVertexSource = getMeshVertexSource(mesh);
+        if (meshVertexSource !== vertexSource) {
+            vertexSource = meshVertexSource;
+            geometryId = getObjectId(ctx, geometry);
+            vertexSourceId = getObjectId(ctx, vertexSource);
+        }
         const item = acquireDrawItem(ctx);
         item.mesh = mesh;
         item.geometry = geometry;
         item.material = material;
         item.pipeline = pipeline;
-        item.pipelineId = getObjectId(ctx, pipeline);
-        item.materialId = getObjectId(ctx, material);
-        item.geometryId = getObjectId(ctx, geometry);
-        item.vertexSourceId = getObjectId(ctx, getMeshVertexSource(mesh));
+        item.pipelineId = pipelineId;
+        item.materialId = materialId;
+        item.geometryId = geometryId;
+        item.vertexSourceId = vertexSourceId;
         item.skinned = skinned;
         item.skinned8 = skinned8;
         item.mirrored = mirrored;
         item.receiveShadow = receiveShadow;
         item.sortKey = 0;
-        if (material.blendMode === BlendMode.Opaque && !opticalTransmission) ctx.opaqueDrawList.push(item);
+        if (opaque) ctx.opaqueDrawList.push(item);
         else {
             const dx = storeF32[wb + 12] - camX;
             const dy = storeF32[wb + 13] - camY;
@@ -291,10 +305,10 @@ export const buildDrawLists = (ctx: RendererContext, scene: Scene, camera: Camer
             ctx.transparentDrawList.push(item);
         }
     };
-    if (!ctx.frustumCullingEnabled) for (let i = 0; i < count; i++) pushMesh(candidates[i]);
+    if (!batch) for (let i = 0; i < count; i++) pushMesh(candidates[i]);
     else {
-        const visBase = visibleIndicesBase;
-        for (let k = 0; k < visibleCount; k++) pushMesh(candidates[storeU32[visBase + k]]);
+        const visible = wasm.u32view(batch.visiblePtr, visibleCount);
+        for (let k = 0; k < visibleCount; k++) pushMesh(candidates[visible[k]]);
     }
     ctx.opaqueDrawList.sort((a, b) => (a.pipelineId - b.pipelineId) || (a.materialId - b.materialId) || (a.vertexSourceId - b.vertexSourceId));
     ctx.transparentDrawList.sort(compareTransparentDrawItems);
@@ -350,9 +364,8 @@ export const buildPointCloudDrawLists = (ctx: RendererContext, scene: Scene): vo
 };
 
 export const buildSplatFieldDrawLists = (ctx: RendererContext, scene: Scene, camera: Camera): void => {
-    const sceneFields = new Set(scene.splatFields);
     for (const [sf, state] of ctx.splatFieldSortStates) {
-        if (sceneFields.has(sf)) continue;
+        if (scene.has(sf)) continue;
         destroySplatFieldSortState(ctx, sf, state);
         ctx.splatFieldSortStates.delete(sf);
     }
@@ -503,9 +516,8 @@ export const buildNodeLinkDrawLists = (ctx: RendererContext, scene: Scene, camer
 };
 
 export const buildLatticeSpaceDrawLists = (ctx: RendererContext, scene: Scene, camera: Camera): void => {
-    const sceneSpaces = new Set(scene.latticeSpaces);
     for (const [ls, state] of ctx.latticeSpaceSortStates) {
-        if (sceneSpaces.has(ls)) continue;
+        if (scene.has(ls)) continue;
         destroyLatticeSpaceSortState(ctx, ls, state);
         ctx.latticeSpaceSortStates.delete(ls);
     }

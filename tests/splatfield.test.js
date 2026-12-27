@@ -514,16 +514,15 @@ const makeRenderableField = (count = 3, zValues = null) => {
     scene.add(visibleField).add(hiddenField);
 
     assert.strictEqual(scene.splatFields.length, 2, "Scene.splatFields length mismatch");
-    assert.strictEqual(scene.visibleSplatFields.length, 1, "Scene.visibleSplatFields length mismatch");
-    assert.strictEqual(scene.findSplatFieldByName("visible"), visibleField, "Scene.findSplatFieldByName mismatch");
-    assert.strictEqual(scene.findAllSplatFieldsByName("hidden").length, 1, "Scene.findAllSplatFieldsByName mismatch");
+    assert.strictEqual(scene.findByName("visible", "splatfield"), visibleField, "Scene.findByName mismatch");
+    assert.strictEqual(scene.findAllByName("hidden", "splatfield").length, 1, "Scene.findAllByName mismatch");
 
     let traversed = 0;
     let traversedVisible = 0;
-    scene.traverseSplatFields(() => { traversed++; });
-    scene.traverseVisibleSplatFields(() => { traversedVisible++; });
-    assert.strictEqual(traversed, 2, "Scene.traverseSplatFields mismatch");
-    assert.strictEqual(traversedVisible, 1, "Scene.traverseVisibleSplatFields mismatch");
+    scene.traverse(() => { traversed++; }, { kind: "splatfield" });
+    scene.traverse(() => { traversedVisible++; }, { kind: "splatfield", visibleOnly: true });
+    assert.strictEqual(traversed, 2, "Scene.traverse should visit every splatfield");
+    assert.strictEqual(traversedVisible, 1, "Scene.traverse should visit only visible splatfields");
 
     const visibleBounds = scene.getBounds({ visibleOnly: true });
     const allBounds = scene.getBounds({ visibleOnly: false });
@@ -532,8 +531,8 @@ const makeRenderableField = (count = 3, zValues = null) => {
 
     scene.remove(hiddenField);
     assert.strictEqual(scene.splatFields.length, 1, "Scene.remove(splatField) mismatch");
-    scene.clearSplatFields();
-    assert.strictEqual(scene.splatFields.length, 0, "Scene.clearSplatFields() mismatch");
+    scene.clear("splatfield");
+    assert.strictEqual(scene.splatFields.length, 0, "Scene.clear(\"splatfield\") mismatch");
 
     scene.add(visibleField).add(hiddenField);
     scene.destroy();
@@ -597,7 +596,7 @@ const makeRenderableField = (count = 3, zValues = null) => {
     assert.doesNotThrow(() => renderer.render(scene, perspectiveCamera));
     await rendererAny.queue.onSubmittedWorkDone();
     assert.strictEqual(uncapturedError, null, "Expected degree-3 SH splatfield rendering to avoid uncaptured WebGPU errors");
-    scene.clearSplatFields();
+    scene.clear("splatfield");
     shRenderField.destroy();
 
     const smallField = makeRenderableField(3);
@@ -612,7 +611,7 @@ const makeRenderableField = (count = 3, zValues = null) => {
     assert.ok(rendererAny.splatSortCapacity >= 1031, "Expected shared sort scratch to be preallocated for the largest same-frame splatfield");
     assert.ok(rendererAny.splatFieldSortStates.has(smallField), "Expected same-frame small-field sort state to exist");
     assert.ok(rendererAny.splatFieldSortStates.has(largeField), "Expected same-frame large-field sort state to exist");
-    scene.clearSplatFields();
+    scene.clear("splatfield");
     smallField.destroy();
     largeField.destroy();
 
@@ -624,7 +623,7 @@ const makeRenderableField = (count = 3, zValues = null) => {
     const tiedOrder = await readBufferAsU32(rendererAny.splatFieldSortStates.get(tiedField).sortedIndexBuffer, 1031, rendererAny.device, rendererAny.queue);
     const expectedTiedOrder = [0, 1, 2, 3].flatMap((group) => Array.from({ length: 1031 }, (_, i) => i).filter((i) => i % 4 === group));
     assert.deepStrictEqual(Array.from(tiedOrder), expectedTiedOrder, "Specialized SplatField radix sort should order multi-tile tied groups back to front and stably");
-    scene.clearSplatFields();
+    scene.clear("splatfield");
     tiedField.destroy();
 
     const externalCamera = makePerspectiveCamera();
@@ -665,7 +664,7 @@ const makeRenderableField = (count = 3, zValues = null) => {
     assert.strictEqual(externalState.sortCount, 4, "splatCount assignment should invalidate sorted-index reuse");
     assert.deepStrictEqual(Array.from(await externalOrder(2)), [1, 0], "Expected the re-sort to cover only the assigned splat count");
     externalCamera.destroy();
-    scene.clearSplatFields();
+    scene.clear("splatfield");
     externalField.destroy();
     externalBuffers.centerOpacityBuffer.destroy();
     externalBuffers.rotationBuffer.destroy();

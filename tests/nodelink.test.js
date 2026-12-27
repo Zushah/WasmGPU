@@ -438,14 +438,14 @@ const destroyExternalNodeLinkBuffers = (buffers) => { buffers.nodePositions.dest
 
     let traverseCount = 0;
     let traverseVisibleCount = 0;
-    scene.traverseNodeLinks(() => { traverseCount++; });
-    scene.traverseVisibleNodeLinks(() => { traverseVisibleCount++; });
-    assert.strictEqual(traverseCount, 2, "Scene.traverseNodeLinks should visit all NodeLinks");
-    assert.strictEqual(traverseVisibleCount, 1, "Scene.traverseVisibleNodeLinks should visit only visible NodeLinks");
-    assert.strictEqual(scene.findNodeLinkByName("missing"), undefined, "findNodeLinkByName should return undefined for missing names");
+    scene.traverse(() => { traverseCount++; }, { kind: "nodelink" });
+    scene.traverse(() => { traverseVisibleCount++; }, { kind: "nodelink", visibleOnly: true });
+    assert.strictEqual(traverseCount, 2, "Scene.traverse should visit all NodeLinks");
+    assert.strictEqual(traverseVisibleCount, 1, "Scene.traverse should visit only visible NodeLinks");
+    assert.strictEqual(scene.findByName("missing", "nodelink"), undefined, "Scene.findByName should return undefined for missing names");
 
-    scene.clearNodeLinks();
-    assert.strictEqual(scene.nodeLinks.length, 0, "Scene.clearNodeLinks should remove all NodeLinks");
+    scene.clear("nodelink");
+    assert.strictEqual(scene.nodeLinks.length, 0, "Scene.clear should remove all NodeLinks");
     linkA.destroy();
     linkB.destroy();
 }

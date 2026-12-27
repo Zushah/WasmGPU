@@ -4,7 +4,10 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/.
  */
 
-use crate::shared::{f32_slice, f32_slice_mut, u32_slice, u32_slice_mut, with_driver_call};
+use crate::bounds::{SKIPPED_JOINT, project_skinned_sphere};
+use crate::shared::{
+    f32_slice, f32_slice_mut, read_f32_array, u32_slice, u32_slice_mut, with_driver_call,
+};
 
 pub(crate) fn write_all_visible(
     out: &mut [u32],
@@ -234,6 +237,68 @@ pub unsafe extern "C" fn cull_spheres_frustum(
             }
         }
         out_count as u32
+    })
+}
+
+pub(crate) fn skinned_sphere_in_frustum(
+    planes: &[[f32; 4]],
+    joint_count: usize,
+    joint: impl Fn(usize) -> Option<([f32; 16], [f32; 16])>,
+    center: [f64; 3],
+    radius: f64,
+) -> bool {
+    joint_count == 0
+        || planes.iter().all(|plane| {
+            let direction = plane.map(f64::from);
+            (0..joint_count).any(|index| {
+                joint(index).is_none_or(|(world, inv_bind)| {
+                    let (distance, reach) =
+                        project_skinned_sphere(direction, &world, &inv_bind, center, radius);
+                    distance.is_nan() || reach.is_nan() || distance >= -reach
+                })
+            })
+        })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cull_skinned_spheres_frustum(
+    planes_ptr: u32,
+    world_base_ptr: u32,
+    joint_indices_ptr: u32,
+    inv_bind_ptr: u32,
+    joint_count: u32,
+    cx: f64,
+    cy: f64,
+    cz: f64,
+    radius: f64,
+) -> u32 {
+    with_driver_call(|call| unsafe {
+        if joint_count == 0
+            || planes_ptr == 0
+            || world_base_ptr == 0
+            || joint_indices_ptr == 0
+            || inv_bind_ptr == 0
+        {
+            return 1;
+        }
+        let (planes, _) = f32_slice(call, planes_ptr, 24).as_chunks::<4>();
+        let joint_indices = u32_slice(call, joint_indices_ptr, joint_count as usize);
+        let joint = |joint: usize| {
+            let index = joint_indices[joint];
+            (index != SKIPPED_JOINT).then(|| {
+                (
+                    read_f32_array(world_base_ptr + index * 64),
+                    read_f32_array(inv_bind_ptr + joint as u32 * 64),
+                )
+            })
+        };
+        u32::from(skinned_sphere_in_frustum(
+            planes,
+            joint_indices.len(),
+            joint,
+            [cx, cy, cz],
+            radius,
+        ))
     })
 }
 

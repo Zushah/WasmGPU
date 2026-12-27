@@ -5,13 +5,13 @@
  */
 
 import { assert, clamp01, createBuffer, linearIndexToNdIndex, normalizePositiveIntShape, resolveGPUBuffer } from "../utils";
-import { Transform } from "../core/transform";
 import { BlendMode } from "../graphics/material";
 import { Colormap, type BuiltinColormapName } from "../graphics/color";
 import { cloneScaleTransform, normalizeScaleTransform, packScaleTransform, SCALE_UNIFORM_FLOAT_COUNT } from "../scaling";
 import type { ScaleSourceDescriptor, ScaleStatsResult, ScaleTransform, ScaleTransformDescriptor } from "../scaling";
 import { WasmMemoryView, assertWasmF32View, assertWasmRecordCount, assertWasmCapacity, resolveWasmRecordCount, validateWasmRecordRange, growWasmCapacity } from "../wasm";
-import { Bounds3, boundsFromBox, boundsFromBoxAndSphere, boundsFromSphere, emptyBounds, transformBounds } from "./bounds";
+import { Bounds3, boundsFromBox, boundsFromBoxAndSphere, boundsFromSphere, emptyBounds } from "./bounds";
+import { SceneObject } from "./scene";
 
 export type PointCloudColormap = BuiltinColormapName;
 
@@ -90,10 +90,8 @@ const validateWasmDataRange = (source: WasmMemoryView<Float32Array>, pointCount:
 
 const validateWasmColorsRange = (source: WasmMemoryView<Float32Array>, pointCount: number): void => validateWasmRecordRange(source, pointCount, POINT_RECORD_FLOATS, "PointCloud: wasmColors", "pointCount");
 
-export class PointCloud {
-    readonly transform: Transform = new Transform();
-    name: string | null = null;
-    visible: boolean = true;
+export class PointCloud extends SceneObject {
+    readonly kind = "pointcloud" as const;
     boundsMin: [number, number, number] = [0, 0, 0];
     boundsMax: [number, number, number] = [0, 0, 0];
     boundsCenter: [number, number, number] = [0, 0, 0];
@@ -142,6 +140,7 @@ export class PointCloud {
     private _wasmColorCapacityHint: number = 0;
 
     constructor(desc: PointCloudDescriptor) {
+        super();
         assert(!!desc && !!desc.scaleTransform, "PointCloud: scaleTransform is required.");
         this._scaleTransform = normalizePointCloudScaleTransform(desc.scaleTransform);
         if (desc.name !== undefined) this.name = desc.name;
@@ -641,14 +640,6 @@ export class PointCloud {
         return boundsFromBoxAndSphere(this.boundsMin, this.boundsMax, this.boundsCenter, this.boundsRadius);
     }
 
-    getWorldBounds(): Bounds3 {
-        return transformBounds(this.getLocalBounds(), this.transform.worldMatrix);
-    }
-
-    getBounds(): Bounds3 {
-        return this.getWorldBounds();
-    }
-
     private uploadWasmData(device: GPUDevice, queue: GPUQueue): void {
         const source = this._wasmDataSource;
         if (!source || !this._wasmDataDirty) return;
@@ -781,7 +772,7 @@ export class PointCloud {
         buffer.destroy();
     }
 
-    destroy(): void {
+    protected disposeResources(): void {
         this.destroyOwnedBuffer(this.pointsBuffer, this._pointsOwned);
         this.destroyOwnedBuffer(this.colorsBuffer, this._colorsOwned);
         this.uniformBuffer?.destroy();
@@ -809,6 +800,5 @@ export class PointCloud {
         this._wasmPointCapacityHint = 0;
         this._wasmColorCapacityHint = 0;
         this._visualChangeListeners.clear();
-        this.transform.dispose();
     }
 }

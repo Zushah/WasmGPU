@@ -4,7 +4,12 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/.
  */
 
-use crate::shared::{DriverCall, f32_slice, f32_slice_mut, with_driver_call};
+use crate::shared::{
+    DriverCall, f32_slice, f32_slice_mut, f64_slice, f64_slice_mut, read_f32_array, read_f64_array,
+    u32_slice, with_driver_call,
+};
+
+pub(crate) const SKIPPED_JOINT: u32 = u32::MAX;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct BoundsResult {
@@ -203,6 +208,156 @@ pub(crate) fn bounds_glyphs(
         center,
         radius: (extent[0] * extent[0] + extent[1] * extent[1] + extent[2] * extent[2]).sqrt(),
     }
+}
+
+#[inline(always)]
+fn min_or_nan(a: f64, b: f64) -> f64 {
+    if b < a || b.is_nan() { b } else { a }
+}
+
+#[inline(always)]
+fn max_or_nan(a: f64, b: f64) -> f64 {
+    if b > a || b.is_nan() { b } else { a }
+}
+
+pub(crate) fn bounds_transformed_boxes(
+    boxes: impl Iterator<Item = ([f32; 16], [f64; 6])>,
+) -> [f64; 6] {
+    let mut min = [f64::INFINITY; 4];
+    let mut max = [f64::NEG_INFINITY; 4];
+    let mut nan = [0.0f64; 8];
+    for (matrix, local) in boxes {
+        let mut middle: [f64; 4] = core::array::from_fn(|lane| f64::from(matrix[12 + lane]));
+        let mut reach = [0.0f64; 4];
+        for column in 0..3 {
+            let center = (local[column] + local[column + 3]) * 0.5;
+            let extent = (local[column + 3] - local[column]) * 0.5;
+            for lane in 0..4 {
+                let value = f64::from(matrix[column * 4 + lane]);
+                middle[lane] += value * center;
+                reach[lane] += value.abs() * extent;
+            }
+        }
+        for lane in 0..4 {
+            let (low, high) = (middle[lane] - reach[lane], middle[lane] + reach[lane]);
+            min[lane] = if low < min[lane] { low } else { min[lane] };
+            max[lane] = if high > max[lane] { high } else { max[lane] };
+            nan[lane] = if low.is_nan() { low } else { nan[lane] };
+            nan[lane + 4] = if high.is_nan() { high } else { nan[lane + 4] };
+        }
+    }
+    core::array::from_fn(|i| {
+        let (bound, nan) = if i < 3 {
+            (min[i], nan[i])
+        } else {
+            (max[i - 3], nan[i + 1])
+        };
+        if nan.is_nan() { nan } else { bound }
+    })
+}
+
+#[inline(always)]
+pub(crate) fn project_skinned_sphere(
+    direction: [f64; 4],
+    world: &[f32; 16],
+    inv_bind: &[f32; 16],
+    center: [f64; 3],
+    radius: f64,
+) -> (f64, f64) {
+    let [nx, ny, nz, nw] = direction;
+    let w = world.map(f64::from);
+    let b = inv_bind.map(f64::from);
+    let jx = nx * w[0] + ny * w[1] + nz * w[2];
+    let jy = nx * w[4] + ny * w[5] + nz * w[6];
+    let jz = nx * w[8] + ny * w[9] + nz * w[10];
+    let jw = nx * w[12] + ny * w[13] + nz * w[14] + nw;
+    let x = jx * b[0] + jy * b[1] + jz * b[2];
+    let y = jx * b[4] + jy * b[5] + jz * b[6];
+    let z = jx * b[8] + jy * b[9] + jz * b[10];
+    let distance =
+        x * center[0] + y * center[1] + z * center[2] + jx * b[12] + jy * b[13] + jz * b[14] + jw;
+    (distance, radius * (x * x + y * y + z * z).sqrt())
+}
+
+pub(crate) fn bounds_skinned_extent(
+    axis: [f64; 3],
+    joints: impl Iterator<Item = ([f32; 16], [f32; 16])>,
+    center: [f64; 3],
+    radius: f64,
+) -> [f64; 2] {
+    let direction = [axis[0], axis[1], axis[2], 0.0];
+    let mut min = f64::INFINITY;
+    let mut max = f64::NEG_INFINITY;
+    for (world, inv_bind) in joints {
+        let (distance, reach) =
+            project_skinned_sphere(direction, &world, &inv_bind, center, radius);
+        min = min_or_nan(min, distance - reach);
+        max = max_or_nan(max, distance + reach);
+    }
+    [min, max]
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn bounds_world_union(out_box_ptr: u32, pairs_ptr: u32, count: u32) -> u32 {
+    with_driver_call(|call| unsafe {
+        if out_box_ptr == 0 || pairs_ptr == 0 {
+            return 0;
+        }
+        let (pairs, _) = u32_slice(call, pairs_ptr, count as usize * 2).as_chunks::<2>();
+        let bounds =
+            bounds_transformed_boxes(pairs.iter().map(|&[matrix_ptr, box_ptr]| {
+                (read_f32_array(matrix_ptr), read_f64_array(box_ptr))
+            }));
+        f64_slice_mut(call, out_box_ptr, 6).copy_from_slice(&bounds);
+        0
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn bounds_skinned_extents(
+    out_ptr: u32,
+    axes_ptr: u32,
+    axis_count: u32,
+    world_base_ptr: u32,
+    joint_indices_ptr: u32,
+    inv_bind_ptr: u32,
+    joint_count: u32,
+    cx: f64,
+    cy: f64,
+    cz: f64,
+    radius: f64,
+) -> u32 {
+    with_driver_call(|call| unsafe {
+        if out_ptr == 0 || axes_ptr == 0 || world_base_ptr == 0 {
+            return 0;
+        }
+        let joint_count = joint_count as usize;
+        if joint_count > 0 && (joint_indices_ptr == 0 || inv_bind_ptr == 0) {
+            return 0;
+        }
+        let joint_indices: &[u32] = if joint_count > 0 {
+            u32_slice(call, joint_indices_ptr, joint_count)
+        } else {
+            &[]
+        };
+        let axis_count = axis_count as usize;
+        let (axes, _) = f64_slice(call, axes_ptr, axis_count * 3).as_chunks::<3>();
+        let (out, _) = f64_slice_mut(call, out_ptr, axis_count * 2).as_chunks_mut::<2>();
+        for (extent, &axis) in out.iter_mut().zip(axes) {
+            let joints = joint_indices
+                .iter()
+                .enumerate()
+                .filter(|&(_, &index)| index != SKIPPED_JOINT)
+                .map(|(joint, &index)| {
+                    (
+                        read_f32_array(world_base_ptr + index * 64),
+                        read_f32_array(inv_bind_ptr + joint as u32 * 64),
+                    )
+                });
+            *extent = bounds_skinned_extent(axis, joints, [cx, cy, cz], radius);
+        }
+        0
+    })
 }
 
 #[unsafe(no_mangle)]

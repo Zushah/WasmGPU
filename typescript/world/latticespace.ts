@@ -5,13 +5,13 @@
  */
 
 import { assert, clamp01, resolveGPUBuffer } from "../utils";
-import { Transform } from "../core/transform";
 import { BlendMode, CullMode, type Color4 } from "../graphics/material";
 import { Colormap, type BuiltinColormapName } from "../graphics/color";
 import { cloneScaleTransform, normalizeScaleTransform, packScaleTransform, SCALE_UNIFORM_FLOAT_COUNT } from "../scaling";
 import type { ScaleSourceDescriptor, ScaleStatsResult, ScaleTransform, ScaleTransformDescriptor } from "../scaling";
 import { WasmMemoryView, assertWasmCapacity, assertWasmF32View, assertWasmU32View, growWasmCapacity } from "../wasm";
-import { Bounds3, boundsFromBox, transformBounds } from "./bounds";
+import { Bounds3, boundsFromBox } from "./bounds";
+import { SceneObject } from "./scene";
 
 export type LatticeSpaceDimensions = [number, number] | [number, number, number];
 
@@ -89,14 +89,12 @@ const normalizeDimensions = (dimensions: ReadonlyArray<number>): LatticeSpaceDim
 const normalizeVec3 = (value: ReadonlyArray<number> | undefined, fallback: [number, number, number], label: string, positive: boolean = false): [number, number, number] => { const out: [number, number, number] = value ? [value[0], value[1], value[2]] : [fallback[0], fallback[1], fallback[2]]; for (const component of out) { assert(Number.isFinite(component), `LatticeSpace: ${label} must contain finite values.`); if (positive) assert(component > 0, `LatticeSpace: ${label} must contain positive values.`); } return out; };
 const normalizeCellScale = (value: number | ReadonlyArray<number> | undefined): [number, number, number] => { const source = typeof value === "number" ? [value, value, value] : value; const out = normalizeVec3(source, [1, 1, 1], "cellScale", true); for (const component of out) assert(component <= 1, "LatticeSpace: cellScale components must be <= 1."); return out; };
 
-export class LatticeSpace {
-    readonly transform: Transform = new Transform();
+export class LatticeSpace extends SceneObject {
+    readonly kind = "latticespace" as const;
     readonly dimensions: LatticeSpaceDimensions;
     readonly dimensionCount: 2 | 3;
     readonly cellCount: number;
     readonly componentCount: 1 | 2 | 3 | 4;
-    name: string | null = null;
-    visible: boolean = true;
     blendMode: BlendMode = BlendMode.Opaque;
     cullMode: CullMode = CullMode.Back;
     depthWrite: boolean = true;
@@ -139,6 +137,7 @@ export class LatticeSpace {
     private readonly _visualChangeListeners: Set<(kind: LatticeSpaceVisualChangeKind) => void> = new Set();
 
     constructor(desc: LatticeSpaceDescriptor) {
+        super();
         assert(!!desc, "LatticeSpace: descriptor is required.");
         this.dimensions = normalizeDimensions(desc.dimensions);
         this.dimensionCount = this.dimensions.length as 2 | 3;
@@ -627,14 +626,6 @@ export class LatticeSpace {
         );
     }
     
-    getWorldBounds(): Bounds3 {
-        return transformBounds(this.getLocalBounds(), this.transform.worldMatrix);
-    }
-    
-    getBounds(): Bounds3 {
-        return this.getWorldBounds();
-    }
-
     private ensureManagedDataBuffer(device: GPUDevice): void {
         const capacity = growWasmCapacity(Math.max(this.cellCount, this._wasmCapacityHint), this._wasmDataCapacity);
         if (this.dataBuffer && this._dataWasmManaged && this._wasmDataCapacity >= capacity) return;
@@ -713,7 +704,7 @@ export class LatticeSpace {
         this._uniformDirty = false;
     }
 
-    destroy(): void {
+    protected disposeResources(): void {
         if (this.dataBuffer && this._dataOwned) this.dataBuffer.destroy();
         if (this.maskBuffer && this._maskOwned) this.maskBuffer.destroy();
         this.uniformBuffer?.destroy();
@@ -727,6 +718,5 @@ export class LatticeSpace {
         this._wasmDataSource = null;
         this._wasmMaskSource = null;
         this._visualChangeListeners.clear();
-        this.transform.dispose();
     }
 }

@@ -82,6 +82,7 @@ import glyphfield from "./objects/glyphfield-set-cpu-data-upload-throughput.benc
 import nodelink from "./objects/nodelink-update-node-positions-upload-throughput.bench.js";
 import splatfield from "./objects/splatfield-refresh-wasm-upload-throughput.bench.js";
 import latticespace from "./objects/latticespace-set-data-upload-throughput.bench.js";
+import sceneGetBounds from "./objects/scene-get-bounds-throughput.bench.js";
 import renderMesh from "./render/renderer-mesh-render-frame.bench.js";
 import renderPointCloud from "./render/renderer-pointcloud-render-frame.bench.js";
 import renderGlyphField from "./render/renderer-glyphfield-render-frame.bench.js";
@@ -170,6 +171,7 @@ export const benchmarks = [
     nodelink,
     splatfield,
     latticespace,
+    sceneGetBounds,
     scaling,
     gltf,
     wasmTransfer,

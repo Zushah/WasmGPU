@@ -338,7 +338,7 @@ const makePickHit = (kind, object, objectId, elementIndex, worldPosition) => ({ 
     arraysApproxEqual(splatPick.attributes.packedSplat, [0, 0, 1, 1], 1e-6, "Actual splatfield pick packed tuple mismatch");
     assert.ok(splatPick.worldPosition.every(Number.isFinite), "Actual splatfield pick should report a finite world position");
 
-    pickScene.clearSplatFields();
+    pickScene.clear("splatfield");
     pickSplat.destroy();
     const actualSh0 = makeSequence(6, 0);
     const actualSh1 = makeSequence(18, 100);

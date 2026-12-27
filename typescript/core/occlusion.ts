@@ -408,7 +408,7 @@ const getMeshOccluderToken = (ctx: RendererContext, item: DrawItem): number => {
     hash = mixOcclusionHash(hash, item.skinned ? 1 : 0);
     hash = mixOcclusionHash(hash, hasMeshMorphRuntime(mesh) ? 1 : 0);
     hash = mixOcclusionHash(hash, getMeshMorphRevision(mesh));
-    hash = mixOcclusionHash(hash, mesh.geometry.morphBaseRevision);
+    hash = mixOcclusionHash(hash, mesh.geometry.revision);
     hash = mixOcclusionHash(hash, hashWorldMatrix(mesh.transform.worldMatrixPtr as WasmPtr));
     if (material instanceof UnlitMaterial) hash = mixOcclusionHashF32(hash, material.alphaCutoff);
     if (material instanceof StandardMaterial) {

@@ -6,7 +6,7 @@
 
 import { assert, createBuffer } from "../utils";
 import { Colormap, domainColor, type BuiltinColormapName, type DomainColorMode } from "./color";
-import { boundsf, meshf, wasm, WasmMemoryView, assertWasmF32View, assertWasmU16View, assertWasmU32View, assertWasmRecordCount, assertWasmCapacity, resolveWasmRecordCount, validateWasmRecordRange, growWasmCapacity } from "../wasm";
+import { boundsf, driver, meshf, wasm, WasmMemoryView, assertWasmF32View, assertWasmU16View, assertWasmU32View, assertWasmRecordCount, assertWasmCapacity, resolveWasmRecordCount, validateWasmRecordRange, growWasmCapacity, type WasmPtr, type WasmSlice } from "../wasm";
 
 export type GeometryAttribute = {
     data: Float32Array;
@@ -52,6 +52,20 @@ export type GeometryDescriptor = {
     authoredNormals?: boolean;
     values?: Float32Array;
     valueComponents?: number;
+};
+
+export type GeometryUpdateDescriptor = {
+    positions?: Float32Array;
+    normals?: Float32Array;
+    tangents?: Float32Array;
+    colors?: Float32Array;
+    uvs?: Float32Array;
+    uvs1?: Float32Array;
+    indices?: Uint32Array;
+};
+
+export type GeometryUpdateOptions = {
+    recomputeBounds?: boolean;
 };
 
 export type GeometryWasmVertexRefreshOptions = {
@@ -354,6 +368,8 @@ type GeometryWasmState<T extends GeometryWasmTypedArray> = {
 
 const GEOMETRY_WASM_VERTEX_CHANNELS: GeometryWasmVertexChannel[] = ["positions", "normals", "tangents", "colors", "uvs", "uvs1", "joints", "weights", "joints1", "weights1"];
 
+const GEOMETRY_UPDATE_CHANNELS = ["positions", "normals", "tangents", "colors", "uvs", "uvs1", "indices"] as const;
+
 const makeGeometryWasmState = <T extends GeometryWasmTypedArray>(): GeometryWasmState<T> => ({ source: null, dirty: false, managed: false, capacity: 0, capacityHint: 0 });
 
 const geometryWasmFieldName = (channel: GeometryWasmChannel): string => {
@@ -540,6 +556,7 @@ export class Geometry {
     private _boundsCenter: [number, number, number] = [0, 0, 0];
     private _boundsRadius: number = 0;
     private _boundsSource: GeometryBoundsSourceMode = "none";
+    private _boundsSlot: WasmSlice<Float64Array> | null = null;
     private _positionBuffer: GPUBuffer | null = null;
     private _normalBuffer: GPUBuffer | null = null;
     private _tangentBuffer: GPUBuffer | null = null;
@@ -551,7 +568,7 @@ export class Geometry {
     private _refCount: number = 1;
     private _destroyed: boolean = false;
     private _keepCPUData: boolean = false;
-    private _morphBaseRevision: number = 0;
+    private _revision: number = 0;
     private _skinInfluenceDirty: boolean = true;
     private readonly _wasm = {
         positions: makeGeometryWasmState<Float32Array>(),
@@ -765,6 +782,7 @@ export class Geometry {
         this._boundsCenter = [bounds.sphereCenter[0], bounds.sphereCenter[1], bounds.sphereCenter[2]];
         this._boundsRadius = Math.max(0, bounds.sphereRadius);
         this._boundsSource = source;
+        this._boundsSlot?.write([...this._boundsMin, ...this._boundsMax]);
     }
 
     private wasmState(channel: GeometryWasmChannel): GeometryWasmState<GeometryWasmTypedArray> {
@@ -1045,7 +1063,7 @@ export class Geometry {
         state.capacity = 0;
         this.restoreCPUFallbackAfterWasmClear(channel);
         this._cpuDirty[channel] = true;
-        if (channel === "positions" || channel === "normals" || channel === "colors" || channel === "indices") this._morphBaseRevision = (this._morphBaseRevision + 1) >>> 0;
+        this._revision = (this._revision + 1) >>> 0;
         if (channel === "joints" || channel === "weights" || channel === "joints1" || channel === "weights1") {
             this.normalizeSkinPairsAfterWasmClear();
             this._skinInfluenceDirty = true;
@@ -1175,7 +1193,7 @@ export class Geometry {
             this.wasmState(channel).dirty = true;
             if (options.keepCPUData ?? this._keepCPUData) this.setCPUChannelData(channel, this.copyWasmActiveRange(source, this.vertexCount * geometryWasmComponents(channel)));
         }
-        this._morphBaseRevision = (this._morphBaseRevision + 1) >>> 0;
+        this._revision = (this._revision + 1) >>> 0;
         this.updateWasmBounds(options);
     }
 
@@ -1189,7 +1207,7 @@ export class Geometry {
         validateWasmRecordRange(source, this.indexCount, 1, "Geometry: wasmIndices", "indexCount");
         this._wasm.indices.dirty = true;
         if (options.keepCPUData ?? this._keepCPUData) this.setCPUChannelData("indices", this.copyWasmActiveRange(source, this.indexCount));
-        this._morphBaseRevision = (this._morphBaseRevision + 1) >>> 0;
+        this._revision = (this._revision + 1) >>> 0;
     }
 
     refreshFromWasm(options: GeometryWasmVertexRefreshOptions & GeometryWasmIndexRefreshOptions = {}): void {
@@ -1197,8 +1215,27 @@ export class Geometry {
         if (this._wasm.indices.source) this.refreshWasmIndices(options);
     }
 
-    get morphBaseRevision(): number {
-        return this._morphBaseRevision;
+    update(data: GeometryUpdateDescriptor, options: GeometryUpdateOptions = {}): void {
+        this.assertAlive("update");
+        const channels = GEOMETRY_UPDATE_CHANNELS.filter((channel) => data[channel]);
+        for (const channel of channels) {
+            const array = data[channel]!;
+            assert(!this.wasmState(channel).source, `Geometry: cannot update ${channel} while they have a WebAssembly source; use refreshWasm${channel === "indices" ? "Indices" : "Vertices"}() instead.`);
+            assert(array instanceof (channel === "indices" ? Uint32Array : Float32Array), `Geometry: ${channel} must be a ${channel === "indices" ? "Uint32Array" : "Float32Array"}.`);
+            assert(channel !== "indices" || !!this.indices, "Geometry: cannot update the indices of a non-indexed geometry.");
+            const expected = channel === "indices" ? this.indexCount : this.vertexCount * geometryWasmComponents(channel);
+            assert(array.length === expected, `Geometry: ${channel} length must stay ${expected} when updating (got ${array.length}).`);
+        }
+        if (channels.length === 0) return;
+        const bounds = data.positions && (options.recomputeBounds ?? true) && this._boundsSource !== "explicit" ? computeGeometryBounds(data.positions) : null;
+        for (const channel of channels) this.setCPUChannelData(channel, data[channel]!);
+        if (data.normals) this.authoredNormals = true;
+        if (bounds) this.setBounds(bounds, "computed");
+        this._revision = (this._revision + 1) >>> 0;
+    }
+
+    get revision(): number {
+        return this._revision;
     }
 
     getMorphBaseChannel(channel: "positions" | "normals" | "colors"): Float32Array {
@@ -1244,6 +1281,8 @@ export class Geometry {
         this._refCount--;
         if (this._refCount > 0) return;
         this._destroyed = true;
+        this._boundsSlot?.free();
+        this._boundsSlot = null;
         this.disposeResources();
     }
 
@@ -1266,6 +1305,15 @@ export class Geometry {
         this._device = device;
     }
 
+    private writeOrReplaceBuffer(device: GPUDevice, buffer: GPUBuffer | null, data: ArrayBufferView, usage: GPUBufferUsageFlags, label: string): GPUBuffer {
+        if (buffer && buffer.size === data.byteLength) {
+            device.queue.writeBuffer(buffer, 0, data.buffer, data.byteOffset, data.byteLength);
+            return buffer;
+        }
+        buffer?.destroy();
+        return createBuffer(device, data, usage | GPUBufferUsage.COPY_DST, label);
+    }
+
     private uploadCPUChannel(device: GPUDevice, channel: GeometryWasmChannel): void {
         if (this.wasmState(channel).source || !this._cpuDirty[channel]) return;
         const data = this.getCPUChannelData(channel);
@@ -1276,7 +1324,7 @@ export class Geometry {
         }
         if (channel === "positions" && data.length < this.vertexCount * 3) throw new Error("Geometry: positions are required after clearing wasmPositions; provide CPU positions with keepCPUData or setWasmPositions().");
         const usage = channel === "indices" ? GPUBufferUsage.INDEX : GPUBufferUsage.VERTEX;
-        this.replaceChannelBuffer(channel, createBuffer(device, data, usage, `Geometry.${channel}`));
+        this.setChannelBuffer(channel, this.writeOrReplaceBuffer(device, this.getChannelBuffer(channel), data, usage, `Geometry.${channel}`));
         this._cpuDirty[channel] = false;
     }
 
@@ -1331,8 +1379,7 @@ export class Geometry {
         assert(!!joints && !!weights, "Geometry: skin influence upload requires JOINTS_0/WEIGHTS_0.");
         const joints1 = this.resolveSkinArray<Uint16Array>("joints1");
         const weights1 = this.resolveSkinArray<Float32Array>("weights1");
-        this._skinInfluenceBuffer?.destroy();
-        this._skinInfluenceBuffer = createBuffer(device, packSkinInfluences(joints, weights, joints1, weights1), GPUBufferUsage.VERTEX, "Geometry.skinInfluences");
+        this._skinInfluenceBuffer = this.writeOrReplaceBuffer(device, this._skinInfluenceBuffer, packSkinInfluences(joints, weights, joints1, weights1), GPUBufferUsage.VERTEX, "Geometry.skinInfluences");
         this._skinInfluenceDirty = false;
     }
 
@@ -1430,6 +1477,15 @@ export class Geometry {
 
     get boundsRadius(): number {
         return this._boundsRadius;
+    }
+
+    get boundsBoxPtr(): WasmPtr {
+        if (this._destroyed) return 0;
+        if (!this._boundsSlot) {
+            this._boundsSlot = driver.heap.allocF64(6);
+            this._boundsSlot.write([...this._boundsMin, ...this._boundsMax]);
+        }
+        return this._boundsSlot.ptr;
     }
 
     destroy(): void {
@@ -1792,12 +1848,13 @@ export class Geometry {
         for (let iy = 0; iy <= heightSegments; iy++) {
             const v = iy / heightSegments;
             const phi = v * Math.PI;
+            const ringRadius = iy === heightSegments ? 0 : Math.sin(phi);
             for (let ix = 0; ix <= widthSegments; ix++) {
                 const u = ix / widthSegments;
-                const theta = u * Math.PI * 2;
-                const x = -Math.cos(theta) * Math.sin(phi);
+                const theta = ((ix % widthSegments) / widthSegments) * Math.PI * 2;
+                const x = -Math.cos(theta) * ringRadius;
                 const y = Math.cos(phi);
-                const z = Math.sin(theta) * Math.sin(phi);
+                const z = Math.sin(theta) * ringRadius;
                 positions.push(radius * x, radius * y, radius * z);
                 normals.push(x, y, z);
                 uvs.push(u, v);
@@ -1832,10 +1889,10 @@ export class Geometry {
         for (let iy = 0; iy <= heightSegments; iy++) {
             const v = iy / heightSegments;
             const y = v * height - halfHeight;
-            const radius = v * (radiusTop - radiusBottom) + radiusBottom;
+            const radius = iy === heightSegments ? radiusTop : v * (radiusTop - radiusBottom) + radiusBottom;
             for (let ix = 0; ix <= radialSegments; ix++) {
                 const u = ix / radialSegments;
-                const theta = u * Math.PI * 2;
+                const theta = ((ix % radialSegments) / radialSegments) * Math.PI * 2;
                 const sinTheta = Math.sin(theta);
                 const cosTheta = Math.cos(theta);
                 positions.push(radius * sinTheta, y, radius * cosTheta);
@@ -1861,8 +1918,7 @@ export class Geometry {
             uvs.push(0.5, 0.5);
             index++;
             for (let ix = 0; ix <= radialSegments; ix++) {
-                const u = ix / radialSegments;
-                const theta = u * Math.PI * 2;
+                const theta = ((ix % radialSegments) / radialSegments) * Math.PI * 2;
                 const x = radiusTop * Math.sin(theta);
                 const z = radiusTop * Math.cos(theta);
                 positions.push(x, halfHeight, z);
@@ -1879,8 +1935,7 @@ export class Geometry {
             uvs.push(0.5, 0.5);
             index++;
             for (let ix = 0; ix <= radialSegments; ix++) {
-                const u = ix / radialSegments;
-                const theta = u * Math.PI * 2;
+                const theta = ((ix % radialSegments) / radialSegments) * Math.PI * 2;
                 const x = radiusBottom * Math.sin(theta);
                 const z = radiusBottom * Math.cos(theta);
                 positions.push(x, -halfHeight, z);
@@ -1956,8 +2011,8 @@ export class Geometry {
         const indices: number[] = [];
         for (let j = 0; j <= radialSegments; j++) {
             for (let i = 0; i <= tubularSegments; i++) {
-                const u = (i / tubularSegments) * Math.PI * 2;
-                const v = (j / radialSegments) * Math.PI * 2;
+                const u = ((i % tubularSegments) / tubularSegments) * Math.PI * 2;
+                const v = ((j % radialSegments) / radialSegments) * Math.PI * 2;
                 const x = (radius + tube * Math.cos(v)) * Math.cos(u);
                 const y = tube * Math.sin(v);
                 const z = (radius + tube * Math.cos(v)) * Math.sin(u);
@@ -2584,7 +2639,7 @@ export class Geometry {
         let ring: number;
         if (sides === 1) {
             for (let j = 0; j <= radialSegments; j++) {
-                const theta = (radialSegments > 0 ? (j / radialSegments) : 0) * Math.PI * 2;
+                const theta = (radialSegments > 0 ? ((j % radialSegments) / radialSegments) : 0) * Math.PI * 2;
                 directions.push(Math.cos(theta), Math.sin(theta));
             }
             ring = radialSegments + 1;
@@ -2593,7 +2648,7 @@ export class Geometry {
             ring = 2;
         } else {
             for (let k = 0; k <= sides; k++) {
-                const theta = rotation + (Math.PI / 2) - (Math.PI / sides) + ((2 * Math.PI * k) / sides);
+                const theta = rotation + (Math.PI / 2) - (Math.PI / sides) + ((2 * Math.PI * (k % sides)) / sides);
                 directions.push(Math.cos(theta), Math.sin(theta));
             }
             ring = sides * 2;

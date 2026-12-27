@@ -2809,7 +2809,7 @@ class WorldVideo(WasmGPUVideoScene):
         )
         swatch = VGroup(Square(side_length=0.36, stroke_color=MUTED, stroke_width=2, fill_color="#0d0d1a", fill_opacity=1), mono("scene.background = [r, g, b]", 22, TEXT)).arrange(RIGHT, buff=0.3).move_to([2.9, 0.5, 0])
         self.say("The background color is set when the scene is created, or later through its background property.", FadeIn(swatch), Indicate(swatch[0], color=MUTED, scale_factor=1.2))
-        calls = VGroup(*[mono(call, 22, TEXT) for call in ["scene.add(object) · scene.remove(object)", "scene.addLight(light)", "scene.clearPointClouds()", "scene.findPointCloudByName(name)"]]).arrange(DOWN, buff=0.2, aligned_edge=LEFT).move_to([3.15, 1.4, 0])
+        calls = VGroup(*[mono(call, 22, TEXT) for call in ["scene.add(object) · scene.remove(object)", "scene.addLight(light)", "scene.clear()", "scene.findByName(name)"]]).arrange(DOWN, buff=0.2, aligned_edge=LEFT).move_to([3.15, 1.4, 0])
         self.say("add and remove dispatch on the object's type, and typed helpers clear or find one family at a time.", AnimationGroup(FadeOut(swatch), FadeIn(calls[0:2])), FadeIn(calls[2:]))
         tree = VGroup(chip("Transform", ENGINE, 2.2), chip("Transform", ENGINE, 2.2), chip("Transform", ENGINE, 2.2))
         tree[0].move_to([2.9, -0.15, 0])

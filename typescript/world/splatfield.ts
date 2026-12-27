@@ -5,9 +5,9 @@
  */
 
 import { assert, clamp01, createBuffer, linearIndexToNdIndex, normalizePositiveIntShape, resolveGPUBuffer } from "../utils";
-import { Transform } from "../core/transform";
 import { WasmMemoryView, assertWasmF32View, assertWasmRecordCount, assertWasmCapacity, resolveWasmRecordCount, validateWasmRecordRange, growWasmCapacity } from "../wasm";
-import { Bounds3, boundsFromBox, boundsFromBoxAndSphere, boundsFromSphere, emptyBounds, transformBounds } from "./bounds";
+import { Bounds3, boundsFromBox, boundsFromBoxAndSphere, boundsFromSphere, emptyBounds } from "./bounds";
+import { SceneObject } from "./scene";
 
 export type SplatFieldColorSpace = "linear" | "srgb";
 export type SplatFieldSHDegree = 0 | 1 | 2 | 3;
@@ -162,10 +162,8 @@ const validateCPUShInputs = (desc: SplatFieldDescriptor, countHint: number | nul
     return { count, degree: inferredDegree, data: out };
 };
 
-export class SplatField {
-    readonly transform: Transform = new Transform();
-    name: string | null = null;
-    visible: boolean = true;
+export class SplatField extends SceneObject {
+    readonly kind = "splatfield" as const;
     boundsMin: [number, number, number] = [0, 0, 0];
     boundsMax: [number, number, number] = [0, 0, 0];
     boundsCenter: [number, number, number] = [0, 0, 0];
@@ -228,6 +226,7 @@ export class SplatField {
     private _externalBufferMode: ExternalBufferMode = "none";
 
     constructor(desc: SplatFieldDescriptor = {}) {
+        super();
         if (desc.name !== undefined) this.name = desc.name;
         if (desc.visible !== undefined) this.visible = !!desc.visible;
         if (desc.keepCPUData !== undefined) this._keepCPUData = !!desc.keepCPUData;
@@ -1061,14 +1060,6 @@ export class SplatField {
         return boundsFromBoxAndSphere(this.boundsMin, this.boundsMax, this.boundsCenter, this.boundsRadius);
     }
 
-    getWorldBounds(): Bounds3 {
-        return transformBounds(this.getLocalBounds(), this.transform.worldMatrix);
-    }
-
-    getBounds(): Bounds3 {
-        return this.getWorldBounds();
-    }
-
     private uploadWasmCenterOpacity(device: GPUDevice, queue: GPUQueue): void {
         const source = this._wasmCenterOpacitySource;
         if (!source || !this._wasmCenterOpacityDirty) return;
@@ -1305,7 +1296,7 @@ export class SplatField {
         buffer.destroy();
     }
 
-    destroy(): void {
+    protected disposeResources(): void {
         this.destroyOwnedBuffer(this.centerOpacityBuffer, this._centerOpacityOwned);
         this.destroyOwnedBuffer(this.rotationBuffer, this._rotationOwned);
         this.destroyOwnedBuffer(this.scaleBuffer, this._scaleOwned);
@@ -1356,6 +1347,5 @@ export class SplatField {
         this._usesSphericalHarmonics = false;
         this._shDegree = 0;
         this._externalBufferMode = "none";
-        this.transform.dispose();
     }
 }

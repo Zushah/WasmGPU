@@ -5,14 +5,14 @@
  */
 
 import { assert, clamp01, createBuffer, linearIndexToNdIndex, normalizePositiveIntShape, resolveGPUBuffer } from "../utils";
-import { Transform } from "../core/transform";
 import { BlendMode, CullMode, type Color4 } from "../graphics/material";
 import { Colormap, type BuiltinColormapName } from "../graphics/color";
 import { cloneScaleTransform, normalizeScaleTransform, packScaleTransform } from "../scaling";
 import type { ScaleSourceDescriptor, ScaleStatsResult, ScaleTransform, ScaleTransformDescriptor } from "../scaling";
 import { Geometry } from "../graphics/geometry";
 import { driver, WasmMemoryView, assertWasmF32View, assertWasmRecordCount, assertWasmCapacity, resolveWasmRecordCount, validateWasmRecordRange, growWasmCapacity, type WasmPtr } from "../wasm";
-import { Bounds3, boundsFromBox, boundsFromSphere, emptyBounds, transformBounds } from "./bounds";
+import { Bounds3, boundsFromBox, boundsFromSphere, emptyBounds } from "./bounds";
+import { SceneObject } from "./scene";
 
 export type GlyphColormap = BuiltinColormapName;
 
@@ -301,10 +301,8 @@ export const defaultGlyphGeometry = (shape: GlyphShape): Geometry => {
     }
 };
 
-export class GlyphField {
-    readonly transform: Transform = new Transform();
-    name: string | null = null;
-    visible: boolean = true;
+export class GlyphField extends SceneObject {
+    readonly kind = "glyphfield" as const;
     boundsMin: [number, number, number] = [0, 0, 0];
     boundsMax: [number, number, number] = [0, 0, 0];
     blendMode: BlendMode = BlendMode.Opaque;
@@ -373,6 +371,7 @@ export class GlyphField {
     private _wasmAttributesCapacityHint: number = 0;
 
     constructor(desc: GlyphFieldDescriptor) {
+        super();
         assert(!!desc && !!desc.scaleTransform, "GlyphField: scaleTransform is required.");
         this._scaleTransform = normalizeGlyphScaleTransform(desc.scaleTransform);
         if (desc.name !== undefined) this.name = desc.name;
@@ -1189,14 +1188,6 @@ export class GlyphField {
         return boundsFromBox(this.boundsMin, this.boundsMax);
     }
 
-    getWorldBounds(): Bounds3 {
-        return transformBounds(this.getLocalBounds(), this.transform.worldMatrix);
-    }
-
-    getBounds(): Bounds3 {
-        return this.getWorldBounds();
-    }
-
     private uploadWasmPositions(device: GPUDevice, queue: GPUQueue): void {
         const source = this._wasmPositionsSource;
         if (!source || !this._wasmPositionsDirty) return;
@@ -1411,7 +1402,7 @@ export class GlyphField {
         buffer.destroy();
     }
 
-    destroy(): void {
+    protected disposeResources(): void {
         this.destroyOwnedBuffer(this.positionsBuffer, this._positionsOwned);
         this.destroyOwnedBuffer(this.rotationsBuffer, this._rotationsOwned);
         this.destroyOwnedBuffer(this.scalesBuffer, this._scalesOwned);
@@ -1456,6 +1447,5 @@ export class GlyphField {
         this._wasmScalesCapacityHint = 0;
         this._wasmAttributesCapacityHint = 0;
         this._visualChangeListeners.clear();
-        this.transform.dispose();
     }
 }

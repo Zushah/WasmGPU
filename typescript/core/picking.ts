@@ -8,13 +8,13 @@ import { createDepthTexture, clamp } from "../utils";
 import { Geometry } from "../graphics/geometry";
 import { Material } from "../graphics/material";
 import { Camera } from "../world/camera";
-import { Mesh, getMeshVertexBuffers, hasMeshMorphRuntime } from "../world/mesh";
-import { PointCloud } from "../world/pointcloud";
-import { GlyphField } from "../world/glyphfield";
-import { NodeLink } from "../world/nodelink";
-import { SplatField } from "../world/splatfield";
-import { LatticeSpace } from "../world/latticespace";
-import { Scene } from "../world/scene";
+import { getMeshVertexBuffers, hasMeshMorphRuntime } from "../world/mesh";
+import type { PointCloud } from "../world/pointcloud";
+import type { GlyphField } from "../world/glyphfield";
+import type { NodeLink } from "../world/nodelink";
+import type { SplatField } from "../world/splatfield";
+import type { LatticeSpace } from "../world/latticespace";
+import type { Scene, SceneObject } from "../world/scene";
 import type { PickLassoPoint, PickRegionQuery } from "../world/picking";
 import { mat4 } from "../wasm";
 import type { WasmPtr } from "../wasm";
@@ -150,13 +150,7 @@ const resolveRendererPickHit = (ctx: RendererContext, invViewProjection: readonl
     const obj = ctx.objectsById.get(sample.objectId);
     if (!obj) return null;
     const worldPosition = ctx.unprojectDepth(invViewProjection, frameWidth, frameHeight, sample.px, sample.py, sample.depth);
-    if (obj instanceof Mesh) return { kind: "mesh", object: obj, objectId: sample.objectId, elementIndex: sample.elementIndex, worldPosition };
-    if (obj instanceof PointCloud) return { kind: "pointcloud", object: obj, objectId: sample.objectId, elementIndex: sample.elementIndex, worldPosition };
-    if (obj instanceof GlyphField) return { kind: "glyphfield", object: obj, objectId: sample.objectId, elementIndex: sample.elementIndex, worldPosition };
-    if (obj instanceof NodeLink) return { kind: "nodelink", object: obj, objectId: sample.objectId, elementIndex: sample.elementIndex, worldPosition };
-    if (obj instanceof SplatField) return { kind: "splatfield", object: obj, objectId: sample.objectId, elementIndex: sample.elementIndex, worldPosition };
-    if (obj instanceof LatticeSpace) return { kind: "latticespace", object: obj, objectId: sample.objectId, elementIndex: sample.elementIndex, worldPosition };
-    return null;
+    return { kind: obj.kind, object: obj, objectId: sample.objectId, elementIndex: sample.elementIndex, worldPosition } as RendererPickHit;
 };
 
 const pointInPolygon = (x: number, y: number, polygon: Array<{ x: number; y: number }>): boolean => {
@@ -361,7 +355,7 @@ const ensurePickReadbackBuffers = (ctx: RendererContext, copyWidth: number, copy
     return { idBytesPerRow, depthBytesPerRow, idSizeBytes, depthSizeBytes };
 };
 
-const writePickUniform = (ctx: RendererContext, slot: number, object: object, elementBase: number = 0): void => {
+const writePickUniform = (ctx: RendererContext, slot: number, object: SceneObject, elementBase: number = 0): void => {
     const objectId = getObjectId(ctx, object);
     ctx.objectsById.set(objectId, object);
     if (slot >= ctx.pickUniformBuffers.length) ensurePickUniformPool(ctx, slot + 1);

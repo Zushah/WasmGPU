@@ -10,8 +10,9 @@ import { GlyphField } from "./glyphfield";
 import { NodeLink } from "./nodelink";
 import { SplatField } from "./splatfield";
 import { LatticeSpace } from "./latticespace";
+import type { SceneObjectKind } from "./scene";
 
-export type PickKind = "mesh" | "pointcloud" | "glyphfield" | "nodelink" | "splatfield" | "latticespace";
+export type PickKind = SceneObjectKind;
 
 export type PickAttributes = {
     scalar?: number | null;

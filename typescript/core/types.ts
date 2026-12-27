@@ -60,6 +60,11 @@ export type DrawItem = {
     sortKey: number;
 };
 
+export type MeshOrder = {
+    revision: number;
+    meshes: Mesh[] | null;
+};
+
 export type MaterialPipelineMemo = {
     blendMode: BlendMode;
     cullMode: CullMode;

@@ -420,10 +420,13 @@ export const cull_write_planes_from_view_projection = wasm.cull_write_planes_fro
 export const cull_prepare_world_spheres_from_ptrs = wasm.cull_prepare_world_spheres_from_ptrs;
 export const cull_spheres_frustum = wasm.cull_spheres_frustum;
 export const cull_spheres_occlusion = wasm.cull_spheres_occlusion;
+export const cull_skinned_spheres_frustum = wasm.cull_skinned_spheres_frustum;
 
 export const bounds_pointcloud_xyzs = wasm.bounds_pointcloud_xyzs;
 export const bounds_glyph_instances = wasm.bounds_glyph_instances;
 export const bounds_geometry_positions = wasm.bounds_geometry_positions;
+export const bounds_world_union = wasm.bounds_world_union;
+export const bounds_skinned_extents = wasm.bounds_skinned_extents;
 
 export const accessor_deinterleave = wasm.accessor_deinterleave;
 export const accessor_apply_sparse = wasm.accessor_apply_sparse;
@@ -648,10 +651,13 @@ export function cull_write_planes_from_view_projection(outPlanesPtr: number, vie
 export function cull_prepare_world_spheres_from_ptrs(outCentersPtr: number, outRadiiPtr: number, worldPtrsPtr: number, localCentersPtr: number, localRadiiPtr: number, count: number): number;
 export function cull_spheres_frustum(outIndicesPtr: number, centersPtr: number, radiiPtr: number, count: number, frustumPtr: number): number;
 export function cull_spheres_occlusion(outIndicesPtr: number, outStatsPtr: number, centersPtr: number, radiiPtr: number, count: number, viewProjPtr: number, viewportWidth: number, viewportHeight: number, mipOffsetsPtr: number, mipWidthsPtr: number, mipHeightsPtr: number, mipCount: number, depthValuesPtr: number, depthValuesLen: number, nearPlaneEpsilon: number, maxScreenCoverage: number, depthBias: number): number;
+export function cull_skinned_spheres_frustum(planesPtr: number, worldBasePtr: number, jointIndicesPtr: number, invBindPtr: number, jointCount: number, cx: number, cy: number, cz: number, radius: number): number;
 
 export function bounds_pointcloud_xyzs(outBoxMinPtr: number, outBoxMaxPtr: number, outSphereCenterPtr: number, outSphereRadiusPtr: number, pointsPtr: number, pointCount: number, strideF32: number): number;
 export function bounds_glyph_instances(outBoxMinPtr: number, outBoxMaxPtr: number, outSphereCenterPtr: number, outSphereRadiusPtr: number, positionsPtr: number, scalesPtr: number, rotationsPtr: number, instanceCount: number, glyphCenterPtr: number, glyphRadius: number): number;
 export function bounds_geometry_positions(outBoxMinPtr: number, outBoxMaxPtr: number, outSphereCenterPtr: number, outSphereRadiusPtr: number, positionsPtr: number, vertexCount: number): number;
+export function bounds_world_union(outBoxPtr: number, pairsPtr: number, count: number): number;
+export function bounds_skinned_extents(outPtr: number, axesPtr: number, axisCount: number, worldBasePtr: number, jointIndicesPtr: number, invBindPtr: number, jointCount: number, cx: number, cy: number, cz: number, radius: number): number;
 
 export function accessor_deinterleave(outPtr: number, srcPtr: number, count: number, numComponents: number, componentBytes: number, byteStride: number): number;
 export function accessor_apply_sparse(outPtr: number, outComponentCount: number, componentType: number, numComponents: number, indicesPtr: number, indicesComponentType: number, valuesPtr: number, sparseCount: number): number;

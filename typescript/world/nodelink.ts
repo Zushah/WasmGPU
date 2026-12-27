@@ -5,13 +5,13 @@
  */
 
 import { assert, clamp01, createBuffer, linearIndexToNdIndex, normalizePositiveIntShape, resolveGPUBuffer } from "../utils";
-import { Transform } from "../core/transform";
 import { BlendMode, CullMode, type Color4 } from "../graphics/material";
 import { Colormap, type BuiltinColormapName } from "../graphics/color";
 import { cloneScaleTransform, normalizeScaleTransform, packScaleTransform } from "../scaling";
 import type { ScaleSourceDescriptor, ScaleStatsResult, ScaleTransform, ScaleTransformDescriptor } from "../scaling";
 import { WasmMemoryView, assertWasmF32View, assertWasmU32View, assertWasmRecordCount, assertWasmCapacity, resolveWasmRecordCount, validateWasmRecordRange, growWasmCapacity } from "../wasm";
-import { Bounds3, boundsFromBox, boundsFromSphere, emptyBounds, transformBounds } from "./bounds";
+import { Bounds3, boundsFromBox, boundsFromSphere, emptyBounds } from "./bounds";
+import { SceneObject } from "./scene";
 
 export type NodeLinkNodeGeometryMode = "points" | "spheres" | "ellipsoids" | "cubes";
 export type NodeLinkEdgeGeometryMode = "lines" | "cylinders";
@@ -148,10 +148,8 @@ const nodeLinkRevisionU32 = new Uint32Array(nodeLinkRevisionScratch);
 const mixNodeLinkRevision = (hash: number, value: number): number => Math.imul((hash ^ (value >>> 0)) >>> 0, 16777619) >>> 0;
 const mixNodeLinkRevisionF32 = (hash: number, value: number): number => { nodeLinkRevisionF32[0] = Number.isFinite(value) ? value : 0; return mixNodeLinkRevision(hash, nodeLinkRevisionU32[0] >>> 0); };
 
-export class NodeLink {
-    readonly transform: Transform = new Transform();
-    name: string | null = null;
-    visible: boolean = true;
+export class NodeLink extends SceneObject {
+    readonly kind = "nodelink" as const;
     blendMode: BlendMode = BlendMode.Opaque;
     cullMode: CullMode = CullMode.Back;
     depthWrite: boolean = true;
@@ -263,6 +261,7 @@ export class NodeLink {
     private readonly _visualChangeListeners: Set<(kind: NodeLinkVisualChangeKind) => void> = new Set();
 
     constructor(desc: NodeLinkDescriptor = {}) {
+        super();
         this._nodeScaleTransform = normalizeNodeScaleTransform(desc.nodeScaleTransform);
         this._edgeScaleTransform = normalizeEdgeScaleTransform(desc.edgeScaleTransform);
         if (desc.nodeGeometryMode !== undefined) assert(isNodeGeometryMode(desc.nodeGeometryMode), `NodeLink: invalid nodeGeometryMode '${String(desc.nodeGeometryMode)}'.`);
@@ -1616,14 +1615,6 @@ export class NodeLink {
         return boundsFromSphere(this.boundsCenter, this.boundsRadius);
     }
 
-    getWorldBounds(): Bounds3 {
-        return transformBounds(this.getLocalBounds(), this.transform.worldMatrix);
-    }
-    
-    getBounds(): Bounds3 {
-        return this.getWorldBounds();
-    }
-
     private uploadWasmNodePositions(device: GPUDevice, queue: GPUQueue): void {
         const source = this._wasmNodePositionsSource;
         if (!source || !this._wasmNodePositionsDirty) return;
@@ -1948,7 +1939,7 @@ export class NodeLink {
         buffer.destroy();
     }
 
-    destroy(): void {
+    protected disposeResources(): void {
         this.destroyOwnedBuffer(this.nodePositionsBuffer, this._nodePositionsOwned);
         this.destroyOwnedBuffer(this.nodeScalarsBuffer, this._nodeScalarsOwned);
         this.destroyOwnedBuffer(this.nodeColorsBuffer, this._nodeColorsOwned);
@@ -2023,7 +2014,6 @@ export class NodeLink {
         this._wasmEdgeScalarsCapacityHint = 0;
         this._wasmEdgeColorsCapacityHint = 0;
         this._ownExternalBuffers = false;
-        this.transform.dispose();
     }
 
     private emitVisualChange(kind: NodeLinkVisualChangeKind): void {

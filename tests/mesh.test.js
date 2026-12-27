@@ -74,7 +74,6 @@ await setupTest({ initWebAssembly });
 
     scene.add(visible).add(visible).add(hidden);
     assert.equal(scene.meshes.length, 2);
-    assert.equal(scene.visibleMeshes.length, 1);
     assert.equal(scene.findByName("Box"), visible);
     assert.equal(scene.findAllByName("Box").length, 2);
     assert.deepEqual(scene.background, [0.1, 0.2, 0.3]);
@@ -83,8 +82,8 @@ await setupTest({ initWebAssembly });
     scene.traverse((mesh) => traversed.push(mesh.name));
     assert.deepEqual(traversed, ["Box", "Box"]);
     const visibleTraversed = [];
-    scene.traverseVisible((mesh) => visibleTraversed.push(mesh.name));
-    assert.deepEqual(visibleTraversed, ["Box"]);
+    scene.traverse((mesh) => visibleTraversed.push(mesh), { visibleOnly: true });
+    assert.deepEqual(visibleTraversed, [visible]);
 
     const visibleBounds = scene.getBounds();
     const allBounds = scene.getBounds({ visibleOnly: false });

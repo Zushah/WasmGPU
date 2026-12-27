@@ -15,6 +15,7 @@ import { GlyphField } from "../world/glyphfield";
 import { NodeLink } from "../world/nodelink";
 import { SplatField } from "../world/splatfield";
 import { LatticeSpace } from "../world/latticespace";
+import type { Skin } from "../graphics/animation";
 import { animf, driver, mat4f, wasm } from "../wasm";
 import type { WasmPtr } from "../wasm";
 import pointCloudWGSL from "../../wgsl/world/pointcloud.wgsl";
@@ -86,6 +87,17 @@ export const requestMeshPipelines = (ctx: RendererContext): void => {
         if (j - i > 1 && !first.skinned && !hasMeshMorphRuntime(first.mesh) && materialSupportsInstancing(ctx, first.material)) getOrCreatePipeline(ctx, first.material, true, false, false, first.mirrored, false, first.receiveShadow);
         i = j;
     }
+};
+
+const SKIPPED_JOINT = 0xffffffff;
+
+export const getSkinJointIndicesPtr = (ctx: RendererContext, skin: Skin): WasmPtr => {
+    const { joints, jointCount } = skin;
+    if (!joints.some((joint) => joint.disposed)) return skin.jointIndicesPtr;
+    const ptr = ctx.scratch.alloc(jointCount * 4, 4);
+    const indices = wasm.u32view(ptr, jointCount);
+    for (let i = 0; i < jointCount; i++) indices[i] = joints[i].disposed ? SKIPPED_JOINT : joints[i].index;
+    return ptr;
 };
 
 export const warmSkinResources = (ctx: RendererContext, skin: Mesh["skin"]): void => {

@@ -549,6 +549,12 @@ export const boundsf = {
     },
     geometryPositions: (outBoxMinPtr: WasmPtr, outBoxMaxPtr: WasmPtr, outSphereCenterPtr: WasmPtr, outSphereRadiusPtr: WasmPtr, positionsPtr: WasmPtr, vertexCount: number): void => {
         ensure().bounds_geometry_positions(outBoxMinPtr >>> 0, outBoxMaxPtr >>> 0, outSphereCenterPtr >>> 0, outSphereRadiusPtr >>> 0, positionsPtr >>> 0, vertexCount >>> 0);
+    },
+    worldUnion: (outBoxPtr: WasmPtr, pairsPtr: WasmPtr, count: number): void => {
+        ensure().bounds_world_union(outBoxPtr >>> 0, pairsPtr >>> 0, count >>> 0);
+    },
+    skinnedExtents: (outPtr: WasmPtr, axesPtr: WasmPtr, axisCount: number, worldBasePtr: WasmPtr, jointIndicesPtr: WasmPtr, invBindPtr: WasmPtr, jointCount: number, cx: number, cy: number, cz: number, radius: number): void => {
+        ensure().bounds_skinned_extents(outPtr >>> 0, axesPtr >>> 0, axisCount >>> 0, worldBasePtr >>> 0, jointIndicesPtr >>> 0, invBindPtr >>> 0, jointCount >>> 0, cx, cy, cz, radius);
     }
 };
 
@@ -564,6 +570,9 @@ export const cullf = {
     },
     spheresOcclusion: (outIndicesPtr: WasmPtr, outStatsPtr: WasmPtr, centersPtr: WasmPtr, radiiPtr: WasmPtr, count: number, viewProjPtr: WasmPtr, viewportWidth: number, viewportHeight: number, mipOffsetsPtr: WasmPtr, mipWidthsPtr: WasmPtr, mipHeightsPtr: WasmPtr, mipCount: number, depthValuesPtr: WasmPtr, depthValuesLen: number, nearPlaneEpsilon: number, maxScreenCoverage: number, depthBias: number): number => {
         return ensure().cull_spheres_occlusion(outIndicesPtr >>> 0, outStatsPtr >>> 0, centersPtr >>> 0, radiiPtr >>> 0, count >>> 0, viewProjPtr >>> 0, viewportWidth, viewportHeight, mipOffsetsPtr >>> 0, mipWidthsPtr >>> 0, mipHeightsPtr >>> 0, mipCount >>> 0, depthValuesPtr >>> 0, depthValuesLen >>> 0, nearPlaneEpsilon, maxScreenCoverage, depthBias) >>> 0;
+    },
+    skinnedSpheresFrustum: (frustumPlanesPtr: WasmPtr, worldBasePtr: WasmPtr, jointIndicesPtr: WasmPtr, invBindPtr: WasmPtr, jointCount: number, cx: number, cy: number, cz: number, radius: number): boolean => {
+        return bool(ensure().cull_skinned_spheres_frustum(frustumPlanesPtr >>> 0, worldBasePtr >>> 0, jointIndicesPtr >>> 0, invBindPtr >>> 0, jointCount >>> 0, cx, cy, cz, radius));
     }
 };
 

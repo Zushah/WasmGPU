@@ -4,15 +4,28 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/.
  */
 
-import { Mesh, registerMeshSceneOwner, unregisterMeshSceneOwner } from "./mesh";
-import { PointCloud } from "./pointcloud";
-import { GlyphField } from "./glyphfield";
-import { NodeLink } from "./nodelink";
-import { SplatField } from "./splatfield";
-import { LatticeSpace } from "./latticespace";
-import { Color } from "../graphics/material";
-import { Light, AmbientLight } from "./light";
-import { Bounds3, emptyBounds, unionBounds } from "./bounds";
+import type { Mesh } from "./mesh";
+import type { PointCloud } from "./pointcloud";
+import type { GlyphField } from "./glyphfield";
+import type { NodeLink } from "./nodelink";
+import type { SplatField } from "./splatfield";
+import type { LatticeSpace } from "./latticespace";
+import type { Color } from "../graphics/material";
+import type { Light, AmbientLight } from "./light";
+import { Transform, TransformStore } from "../core/transform";
+import { boundsf, driver, wasm, type WasmPtr, type WasmSlice } from "../wasm";
+import { boundsFromBox, emptyBounds, transformBounds, type Bounds3 } from "./bounds";
+
+export type SceneObjectKind = "mesh" | "pointcloud" | "glyphfield" | "nodelink" | "splatfield" | "latticespace";
+
+export type SceneObjectMap = {
+    mesh: Mesh;
+    pointcloud: PointCloud;
+    glyphfield: GlyphField;
+    nodelink: NodeLink;
+    splatfield: SplatField;
+    latticespace: LatticeSpace;
+};
 
 export type SceneDescriptor = {
     background?: Color;
@@ -22,14 +35,58 @@ export type SceneBoundsOptions = {
     visibleOnly?: boolean;
 };
 
+export type SceneTraverseOptions<K extends SceneObjectKind = SceneObjectKind> = {
+    kind?: K;
+    visibleOnly?: boolean;
+};
+
+const SCENE_OBJECT_KINDS: readonly SceneObjectKind[] = ["mesh", "pointcloud", "glyphfield", "nodelink", "splatfield", "latticespace"];
+
+export abstract class SceneObject {
+    abstract readonly kind: SceneObjectKind;
+    readonly transform: Transform = new Transform();
+    name: string | null = null;
+    visible: boolean = true;
+    private _destroyed: boolean = false;
+    private _scenes: Set<Scene> | null = null;
+
+    get destroyed(): boolean {
+        return this._destroyed;
+    }
+
+    abstract getLocalBounds(): Bounds3;
+
+    getWorldBounds(): Bounds3 {
+        return transformBounds(this.getLocalBounds(), this.transform.worldMatrix);
+    }
+
+    getBounds(): Bounds3 {
+        return this.getWorldBounds();
+    }
+
+    destroy(): void {
+        if (this._destroyed) return;
+        this._destroyed = true;
+        if (this._scenes) for (const scene of [...this._scenes]) scene.remove(this);
+        this.disposeResources();
+        this.transform.dispose();
+    }
+
+    protected getLocalBoxPtr(): WasmPtr {
+        return 0;
+    }
+
+    protected markScenesChanged(): void {
+        if (this._scenes) for (const scene of this._scenes) scene["_revision"]++;
+    }
+
+    protected abstract disposeResources(): void;
+}
+
 export class Scene {
-    private _meshes: Mesh[] = [];
-    private readonly _removedMeshes: Set<Mesh> = new Set();
-    private _pointClouds: PointCloud[] = [];
-    private _glyphFields: GlyphField[] = [];
-    private _nodeLinks: NodeLink[] = [];
-    private _splatFields: SplatField[] = [];
-    private _latticeSpaces: LatticeSpace[] = [];
+    private readonly _objects: { [K in SceneObjectKind]: SceneObjectMap[K][] } = { mesh: [], pointcloud: [], glyphfield: [], nodelink: [], splatfield: [], latticespace: [] };
+    private readonly _removed: Record<SceneObjectKind, Set<SceneObject>> = { mesh: new Set(), pointcloud: new Set(), glyphfield: new Set(), nodelink: new Set(), splatfield: new Set(), latticespace: new Set() };
+    private _revision: number = 0;
     private _lights: Light[] = [];
     private _background: Color;
     static readonly MAX_LIGHTS = 8;
@@ -46,117 +103,58 @@ export class Scene {
         this._background = value;
     }
 
+    get revision(): number {
+        return this._revision;
+    }
+
     get meshes(): readonly Mesh[] {
-        if (this._removedMeshes.size > 0) this.flushRemovedMeshes();
-        return this._meshes;
+        return this.objectsOf("mesh");
     }
 
     get pointClouds(): readonly PointCloud[] {
-        return this._pointClouds;
+        return this.objectsOf("pointcloud");
     }
 
     get glyphFields(): readonly GlyphField[] {
-        return this._glyphFields;
+        return this.objectsOf("glyphfield");
     }
 
     get nodeLinks(): readonly NodeLink[] {
-        return this._nodeLinks;
+        return this.objectsOf("nodelink");
     }
 
     get splatFields(): readonly SplatField[] {
-        return this._splatFields;
+        return this.objectsOf("splatfield");
     }
 
     get latticeSpaces(): readonly LatticeSpace[] {
-        return this._latticeSpaces;
+        return this.objectsOf("latticespace");
     }
 
-    add(mesh: Mesh): this;
-    add(pointCloud: PointCloud): this;
-    add(glyphField: GlyphField): this;
-    add(nodeLink: NodeLink): this;
-    add(splatField: SplatField): this;
-    add(latticeSpace: LatticeSpace): this;
-    add(obj: Mesh | PointCloud | GlyphField | NodeLink | SplatField | LatticeSpace): this {
-        if (obj instanceof Mesh) {
-            if (obj.destroyed) throw new Error("Scene: cannot add a destroyed mesh.");
-            if (!registerMeshSceneOwner(obj, this)) return this;
-            if (this._removedMeshes.has(obj)) this.flushRemovedMeshes();
-            this._meshes.push(obj);
-        } else if (obj instanceof PointCloud) {
-            if (!this._pointClouds.includes(obj)) this._pointClouds.push(obj);
-        } else if (obj instanceof GlyphField) {
-            if (!this._glyphFields.includes(obj)) this._glyphFields.push(obj);
-        } else if (obj instanceof NodeLink) {
-            if (!this._nodeLinks.includes(obj)) this._nodeLinks.push(obj);
-        } else if (obj instanceof SplatField) {
-            if (!this._splatFields.includes(obj)) this._splatFields.push(obj);
-        } else {
-            if (!this._latticeSpaces.includes(obj)) this._latticeSpaces.push(obj);
-        }
+    add(object: SceneObjectMap[SceneObjectKind]): this {
+        if (object.destroyed) throw new Error(`Scene: cannot add a destroyed ${object.kind}.`);
+        const scenes = object["_scenes"] ??= new Set();
+        if (scenes.has(this)) return this;
+        if (this._removed[object.kind].has(object)) this.flushRemoved(object.kind);
+        (this._objects[object.kind] as SceneObject[]).push(object);
+        scenes.add(this);
+        this._revision++;
         return this;
     }
 
-    remove(mesh: Mesh): this;
-    remove(pointCloud: PointCloud): this;
-    remove(glyphField: GlyphField): this;
-    remove(nodeLink: NodeLink): this;
-    remove(splatField: SplatField): this;
-    remove(latticeSpace: LatticeSpace): this;
-    remove(obj: Mesh | PointCloud | GlyphField | NodeLink | SplatField | LatticeSpace): this {
-        if (obj instanceof Mesh) {
-            if (unregisterMeshSceneOwner(obj, this)) this._removedMeshes.add(obj);
-        } else if (obj instanceof PointCloud) {
-            const idx = this._pointClouds.indexOf(obj);
-            if (idx !== -1) this._pointClouds.splice(idx, 1);
-        } else if (obj instanceof GlyphField) {
-            const idx = this._glyphFields.indexOf(obj);
-            if (idx !== -1) this._glyphFields.splice(idx, 1);
-        } else if (obj instanceof NodeLink) {
-            const idx = this._nodeLinks.indexOf(obj);
-            if (idx !== -1) this._nodeLinks.splice(idx, 1);
-        } else if (obj instanceof SplatField) {
-            const idx = this._splatFields.indexOf(obj);
-            if (idx !== -1) this._splatFields.splice(idx, 1);
-        } else {
-            const idx = this._latticeSpaces.indexOf(obj);
-            if (idx !== -1) this._latticeSpaces.splice(idx, 1);
-        }
+    remove(object: SceneObject): this {
+        if (!object["_scenes"]?.delete(this)) return this;
+        this._removed[object.kind].add(object);
+        this._revision++;
         return this;
     }
 
-    clear(): this {
-        this.detachMeshes();
-        this._pointClouds = [];
-        this._glyphFields = [];
-        this._nodeLinks = [];
-        this._splatFields = [];
-        this._latticeSpaces = [];
-        return this;
+    has(object: SceneObject): boolean {
+        return object["_scenes"]?.has(this) ?? false;
     }
 
-    clearPointClouds(): this {
-        this._pointClouds = [];
-        return this;
-    }
-
-    clearGlyphFields(): this {
-        this._glyphFields = [];
-        return this;
-    }
-
-    clearNodeLinks(): this {
-        this._nodeLinks = [];
-        return this;
-    }
-
-    clearSplatFields(): this {
-        this._splatFields = [];
-        return this;
-    }
-
-    clearLatticeSpaces(): this {
-        this._latticeSpaces = [];
+    clear(kind?: SceneObjectKind): this {
+        for (const k of kind ? [kind] : SCENE_OBJECT_KINDS) this.detachAll(k);
         return this;
     }
 
@@ -183,76 +181,23 @@ export class Scene {
         return this;
     }
 
-    findByName(name: string): Mesh | undefined {
-        return this.meshes.find(m => m.name === name);
+    findByName<K extends SceneObjectKind = SceneObjectKind>(name: string, kind?: K): SceneObjectMap[K] | undefined {
+        for (const k of kind ? [kind] : SCENE_OBJECT_KINDS as readonly K[]) {
+            const object = this.objectsOf(k).find((candidate) => candidate.name === name);
+            if (object) return object;
+        }
+        return undefined;
     }
 
-    findAllByName(name: string): Mesh[] {
-        return this.meshes.filter(m => m.name === name);
+    findAllByName<K extends SceneObjectKind = SceneObjectKind>(name: string, kind?: K): SceneObjectMap[K][] {
+        const out: SceneObjectMap[K][] = [];
+        for (const k of kind ? [kind] : SCENE_OBJECT_KINDS as readonly K[]) for (const object of this.objectsOf(k)) if (object.name === name) out.push(object);
+        return out;
     }
 
-    findPointCloudByName(name: string): PointCloud | undefined {
-        return this._pointClouds.find(p => p.name === name);
-    }
-
-    findAllPointCloudsByName(name: string): PointCloud[] {
-        return this._pointClouds.filter(p => p.name === name);
-    }
-
-    findGlyphFieldByName(name: string): GlyphField | undefined {
-        return this._glyphFields.find(g => g.name === name);
-    }
-
-    findAllGlyphFieldsByName(name: string): GlyphField[] {
-        return this._glyphFields.filter(g => g.name === name);
-    }
-
-    findNodeLinkByName(name: string): NodeLink | undefined {
-        return this._nodeLinks.find(n => n.name === name);
-    }
-
-    findAllNodeLinksByName(name: string): NodeLink[] {
-        return this._nodeLinks.filter(n => n.name === name);
-    }
-
-    findSplatFieldByName(name: string): SplatField | undefined {
-        return this._splatFields.find(s => s.name === name);
-    }
-
-    findAllSplatFieldsByName(name: string): SplatField[] {
-        return this._splatFields.filter(s => s.name === name);
-    }
-
-    findLatticeSpaceByName(name: string): LatticeSpace | undefined {
-        return this._latticeSpaces.find(s => s.name === name);
-    }
-
-    findAllLatticeSpacesByName(name: string): LatticeSpace[] {
-        return this._latticeSpaces.filter(s => s.name === name);
-    }
-
-    get visibleMeshes(): Mesh[] {
-        return this.meshes.filter(m => m.visible);
-    }
-
-    get visiblePointClouds(): PointCloud[] {
-        return this._pointClouds.filter(p => p.visible);
-    }
-
-    get visibleGlyphFields(): GlyphField[] {
-        return this._glyphFields.filter(g => g.visible);
-    }
-
-    get visibleNodeLinks(): NodeLink[] {
-        return this._nodeLinks.filter(n => n.visible);
-    }
-
-    get visibleSplatFields(): SplatField[] {
-        return this._splatFields.filter(s => s.visible);
-    }
-
-    get visibleLatticeSpaces(): LatticeSpace[] {
-        return this._latticeSpaces.filter(s => s.visible);
+    traverse<K extends SceneObjectKind = SceneObjectKind>(callback: (object: SceneObjectMap[K]) => void, options: SceneTraverseOptions<K> = {}): void {
+        const { kind, visibleOnly = false } = options;
+        for (const k of kind ? [kind] : SCENE_OBJECT_KINDS as readonly K[]) for (const object of this.objectsOf(k)) if (!visibleOnly || object.visible) callback(object);
     }
 
     get enabledLights(): Light[] {
@@ -279,108 +224,82 @@ export class Scene {
 
     getBounds(options: SceneBoundsOptions = {}): Bounds3 {
         const visibleOnly = options.visibleOnly ?? true;
-        let aggregated = emptyBounds(false);
-        const addBounds = (bounds: Bounds3): void => {
-            if (bounds.empty) {
-                if (bounds.partial) aggregated.partial = true;
-                return;
+        const total = SCENE_OBJECT_KINDS.reduce((sum, kind) => sum + this.objectsOf(kind).length, 0);
+        if (total === 0) return emptyBounds();
+        Transform.updateAll();
+        const { worldPtr } = TransformStore.global();
+        const memory = driver.heap.allocF64(6 + total);
+        const pairsPtr = memory.ptr + 48;
+        let boxes: WasmSlice<Float64Array> | null = null;
+        try {
+            const copied: { index: number; bounds: Bounds3 }[] = [];
+            let pairs = wasm.u32view(pairsPtr, total * 2), count = 0, partial = false, first: SceneObject | null = null;
+            for (const kind of SCENE_OBJECT_KINDS) for (const object of this.objectsOf(kind) as SceneObject[]) {
+                if (visibleOnly && !object.visible) continue;
+                const boxPtr = object["getLocalBoxPtr"]();
+                if (!boxPtr) {
+                    const bounds = object.getLocalBounds();
+                    partial ||= bounds.partial;
+                    if (bounds.empty) continue;
+                    copied.push({ index: count, bounds });
+                }
+                if (pairs.length === 0) pairs = wasm.u32view(pairsPtr, total * 2);
+                const { transform } = object;
+                pairs[count * 2] = transform.disposed ? transform.worldMatrixPtr : worldPtr + transform.index * 64;
+                pairs[count * 2 + 1] = boxPtr;
+                first ??= object;
+                count++;
             }
-            aggregated = unionBounds(aggregated, bounds);
-        };
-        const meshes = visibleOnly ? this.visibleMeshes : this.meshes;
-        const clouds = visibleOnly ? this.visiblePointClouds : this._pointClouds;
-        const glyphs = visibleOnly ? this.visibleGlyphFields : this._glyphFields;
-        const links = visibleOnly ? this.visibleNodeLinks : this._nodeLinks;
-        const splats = visibleOnly ? this.visibleSplatFields : this._splatFields;
-        const spaces = visibleOnly ? this.visibleLatticeSpaces : this._latticeSpaces;
-        for (const mesh of meshes) addBounds(mesh.getWorldBounds());
-        for (const pointCloud of clouds) addBounds(pointCloud.getWorldBounds());
-        for (const glyphField of glyphs) addBounds(glyphField.getWorldBounds());
-        for (const nodeLink of links) addBounds(nodeLink.getWorldBounds());
-        for (const splatField of splats) addBounds(splatField.getWorldBounds());
-        for (const latticeSpace of spaces) addBounds(latticeSpace.getWorldBounds());
-        return aggregated;
-    }
-
-    traverse(callback: (mesh: Mesh) => void): void {
-        for (const mesh of this.meshes) callback(mesh);
-    }
-
-    traverseVisible(callback: (mesh: Mesh) => void): void {
-        for (const mesh of this.meshes) if (mesh.visible) callback(mesh);
-    }
-
-    traversePointClouds(callback: (pc: PointCloud) => void): void {
-        for (const pc of this._pointClouds) callback(pc);
-    }
-
-    traverseVisiblePointClouds(callback: (pc: PointCloud) => void): void {
-        for (const pc of this._pointClouds) if (pc.visible) callback(pc);
-    }
-
-    traverseGlyphFields(callback: (g: GlyphField) => void): void {
-        for (const g of this._glyphFields) callback(g);
-    }
-
-    traverseVisibleGlyphFields(callback: (g: GlyphField) => void): void {
-        for (const g of this._glyphFields) if (g.visible) callback(g);
-    }
-
-    traverseNodeLinks(callback: (n: NodeLink) => void): void {
-        for (const n of this._nodeLinks) callback(n);
-    }
-
-    traverseVisibleNodeLinks(callback: (n: NodeLink) => void): void {
-        for (const n of this._nodeLinks) if (n.visible) callback(n);
-    }
-
-    traverseSplatFields(callback: (s: SplatField) => void): void {
-        for (const s of this._splatFields) callback(s);
-    }
-
-    traverseVisibleSplatFields(callback: (s: SplatField) => void): void {
-        for (const s of this._splatFields) if (s.visible) callback(s);
-    }
-
-    traverseLatticeSpaces(callback: (s: LatticeSpace) => void): void {
-        for (const s of this._latticeSpaces) callback(s);
-    }
-
-    traverseVisibleLatticeSpaces(callback: (s: LatticeSpace) => void): void {
-        for (const s of this._latticeSpaces) if (s.visible) callback(s);
+            if (!first) return emptyBounds(partial);
+            if (count === 1) return { ...first.getWorldBounds(), partial };
+            if (copied.length > 0) {
+                boxes = driver.heap.allocF64(copied.length * 6);
+                const view = boxes.view();
+                pairs = wasm.u32view(pairsPtr, total * 2);
+                for (let i = 0; i < copied.length; i++) {
+                    const { index, bounds } = copied[i];
+                    view.set(bounds.boxMin, i * 6);
+                    view.set(bounds.boxMax, i * 6 + 3);
+                    pairs[index * 2 + 1] = boxes.ptr + i * 48;
+                }
+            }
+            boundsf.worldUnion(memory.ptr, pairsPtr, count);
+            const box = memory.view();
+            return boundsFromBox([box[0], box[1], box[2]], [box[3], box[4], box[5]], partial);
+        } finally {
+            boxes?.free();
+            memory.free();
+        }
     }
 
     destroy(): void {
-        for (const mesh of this.detachMeshes()) mesh.destroy();
-        for (const pc of this._pointClouds) pc.destroy();
-        for (const g of this._glyphFields) g.destroy();
-        for (const n of this._nodeLinks) n.destroy();
-        for (const s of this._splatFields) s.destroy();
-        for (const s of this._latticeSpaces) s.destroy();
-        this._pointClouds = [];
-        this._glyphFields = [];
-        this._nodeLinks = [];
-        this._splatFields = [];
-        this._latticeSpaces = [];
+        for (const kind of SCENE_OBJECT_KINDS) for (const object of this.detachAll(kind)) object.destroy();
         this._lights = [];
     }
 
-    private flushRemovedMeshes(): void {
-        const meshes = this._meshes;
-        const removed = this._removedMeshes;
-        if (removed.size <= 8) for (const mesh of removed) meshes.splice(meshes.indexOf(mesh), 1);
+    private objectsOf<K extends SceneObjectKind>(kind: K): SceneObjectMap[K][] {
+        if (this._removed[kind].size > 0) this.flushRemoved(kind);
+        return this._objects[kind];
+    }
+
+    private flushRemoved(kind: SceneObjectKind): void {
+        const objects: SceneObject[] = this._objects[kind];
+        const removed = this._removed[kind];
+        if (removed.size <= 8) for (const object of removed) objects.splice(objects.indexOf(object), 1);
         else {
             let count = 0;
-            for (const mesh of meshes) if (!removed.has(mesh)) meshes[count++] = mesh;
-            meshes.length = count;
+            for (const object of objects) if (!removed.has(object)) objects[count++] = object;
+            objects.length = count;
         }
         removed.clear();
     }
 
-    private detachMeshes(): readonly Mesh[] {
-        const meshes = this.meshes;
-        this._meshes = [];
-        for (const mesh of meshes) unregisterMeshSceneOwner(mesh, this);
-        return meshes;
+    private detachAll(kind: SceneObjectKind): readonly SceneObject[] {
+        const objects = this.objectsOf(kind);
+        if (objects.length === 0) return objects;
+        this._objects[kind] = [];
+        for (const object of objects) object["_scenes"]!.delete(this);
+        this._revision++;
+        return objects;
     }
 }

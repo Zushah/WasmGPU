@@ -6,7 +6,7 @@
 
 import assert from "./utils/assert.js";
 import { createApproxHelpers, destroyTestDevice, safelySilence, setupTest } from "./utils/helpers.js";
-import { initWebAssembly, Colormap, Geometry, wasm, webassemblyInterop, WasmMemoryView } from "../release/WasmGPU.js";
+import { initWebAssembly, Colormap, Geometry, importGltf, wasm, webassemblyInterop, WasmMemoryView } from "../release/WasmGPU.js";
 
 const { arraysApproxEqual, numberApproxEqual } = createApproxHelpers();
 
@@ -430,7 +430,123 @@ const { device } = await setupTest({ initWebAssembly, webgpu: true });
     assert.throws(() => Geometry.complexSurface({ f: (re, im) => [re, im], color: {} }), /Geometry\.complexSurface: color is not supported/);
 }
 
-// 7) Cleanup waits for shared GPU work before destroying the browser device.
+// 7) In-place updates change data, bounds, and morph sources together or not at all, and reuse GPU buffers.
+{
+    const makeGeometry = (extra = {}) => new Geometry({
+        positions: new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]),
+        normals: new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1]),
+        uvs: new Float32Array(6),
+        indices: new Uint32Array([0, 1, 2]),
+        ...extra
+    });
+    const geometry = makeGeometry();
+    geometry.upload(device);
+    const buffers = [geometry.positionBuffer, geometry.normalBuffer, geometry.uvBuffer, geometry.indexBuffer];
+    const positions = new Float32Array([0, 0, 0, 4, 0, 0, 0, 5, 2]);
+    let { revision } = geometry;
+    geometry.update({ positions, indices: new Uint32Array([2, 1, 0]) });
+    assert.notEqual(geometry.revision, revision);
+    ({ revision } = geometry);
+    assert.equal(geometry.positions, positions);
+    arraysApproxEqual(Array.from(geometry.boundsMax), [4, 5, 2]);
+    geometry.update({ positions: new Float32Array([0, 0, 0, 9, 0, 0, 0, 9, 9]) }, { recomputeBounds: false });
+    arraysApproxEqual(Array.from(geometry.boundsMax), [4, 5, 2], 0, "recomputeBounds: false must keep the bounds");
+    geometry.upload(device);
+    assert.deepEqual([geometry.positionBuffer, geometry.normalBuffer, geometry.uvBuffer, geometry.indexBuffer].map((buffer, i) => buffer === buffers[i]), [true, true, true, true], "Same-size updates must reuse GPU buffers");
+    positions[3] = 6;
+    ({ revision } = geometry);
+    geometry.update({ positions });
+    assert.notEqual(geometry.revision, revision, "Passing the same array after changing it must count as a change");
+    arraysApproxEqual(Array.from(geometry.boundsMax), [6, 5, 2]);
+    const writes = [];
+    const writeBuffer = device.queue.writeBuffer.bind(device.queue);
+    device.queue.writeBuffer = (buffer, ...rest) => { writes.push(buffer); writeBuffer(buffer, ...rest); };
+    try { geometry.upload(device); } finally { device.queue.writeBuffer = writeBuffer; }
+    assert.equal(writes.length, 1, "Only the updated channel must be uploaded");
+    assert.equal(writes[0], buffers[0]);
+    positions[3] = 4;
+    geometry.update({ positions });
+    ({ revision } = geometry);
+    geometry.update({});
+    assert.equal(geometry.revision, revision, "An empty update must do nothing");
+
+    const before = [geometry.positions, geometry.normals, geometry.uvs, geometry.indices, [...geometry.boundsMax]];
+    for (const bad of [
+        { positions: new Float32Array(9), normals: new Float32Array(6) },
+        { positions: new Float32Array(9), uvs: new Float32Array(9) },
+        { positions: new Float32Array(9), indices: new Uint32Array(6) },
+        { positions: new Float32Array(9), indices: new Uint16Array(3) },
+        { positions: new Float32Array(12) },
+        { positions: [0, 0, 0, 0, 0, 0, 0, 0, 0] }
+    ]) assert.throws(() => geometry.update(bad), /Geometry:/);
+    assert.deepEqual([geometry.positions, geometry.normals, geometry.uvs, geometry.indices, [...geometry.boundsMax]], before, "A rejected update must change nothing");
+    assert.equal(geometry.revision, revision);
+    geometry.destroy();
+    assert.throws(() => geometry.update({ positions }), /Geometry/);
+
+    const explicit = makeGeometry({ bounds: { boxMin: [-7, -7, -7], boxMax: [7, 7, 7], sphereCenter: [0, 0, 0], sphereRadius: 13 } });
+    explicit.update({ positions });
+    arraysApproxEqual(Array.from(explicit.boundsMax), [7, 7, 7], 0, "Explicit bounds must survive updates");
+    explicit.destroy();
+    const unindexed = makeGeometry({ indices: undefined });
+    assert.throws(() => unindexed.update({ indices: new Uint32Array(3) }), /non-indexed/);
+    unindexed.destroy();
+    const memory = new WebAssembly.Memory({ initial: 1 });
+    new Float32Array(memory.buffer, 0, 9).set(positions);
+    const wasmPositions = webassemblyInterop.fromMemory(memory, { name: "geometry-update" }).view({ ptr: 0, length: 9, dtype: "f32", name: "geometry-update-positions" });
+    const borrowed = new Geometry({ wasmPositions });
+    assert.throws(() => borrowed.update({ positions }), /WebAssembly source/);
+    borrowed.destroy();
+
+    const morphData = new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 10, 0]);
+    const morph = importGltf({
+        json: {
+            asset: { version: "2.0" },
+            buffers: [{ byteLength: 72 }],
+            bufferViews: [{ buffer: 0, byteOffset: 0, byteLength: 36 }, { buffer: 0, byteOffset: 36, byteLength: 36 }],
+            accessors: [{ bufferView: 0, componentType: 5126, count: 3, type: "VEC3" }, { bufferView: 1, componentType: 5126, count: 3, type: "VEC3" }],
+            meshes: [{ primitives: [{ attributes: { POSITION: 0 }, targets: [{ POSITION: 1 }] }], weights: [1] }],
+            nodes: [{ mesh: 0 }], scenes: [{ nodes: [0] }], scene: 0
+        },
+        buffers: [morphData.buffer], resourceBaseUrl: ""
+    }, { addToScene: false, computeMissingNormals: true });
+    const [mesh] = morph.meshes;
+    arraysApproxEqual(mesh.getLocalBounds().boxMax, [1, 11, 0], 1e-5);
+    mesh.geometry.update({ positions });
+    arraysApproxEqual(mesh.getLocalBounds().boxMax, [4, 15, 2], 1e-5, "Morphed meshes must follow base geometry updates");
+    morph.destroy();
+}
+
+// 8) The WebAssembly bounds slot follows the bounds, survives device changes, and is freed exactly once.
+{
+    const geometry = Geometry.box(2, 4, 6);
+    const read = () => Array.from(wasm.f64view(geometry.boundsBoxPtr, 6));
+    const { boundsBoxPtr } = geometry;
+    assert.ok(boundsBoxPtr > 0);
+    assert.deepEqual(read(), [-1, -2, -3, 1, 2, 3]);
+    geometry.upload(device);
+    const other = await (await navigator.gpu.requestAdapter()).requestDevice();
+    geometry.upload(other);
+    assert.equal(geometry.boundsBoxPtr, boundsBoxPtr, "A device change must keep the slot");
+    geometry.update({ positions: geometry.positions.map((v) => v * 2) });
+    assert.equal(geometry.boundsBoxPtr, boundsBoxPtr);
+    assert.deepEqual(read(), [-2, -4, -6, 2, 4, 6]);
+    const originalFreeF64 = wasm.freeF64;
+    const freed = [];
+    wasm.freeF64 = (ptr, len) => { freed.push([ptr, len]); originalFreeF64(ptr, len); };
+    try {
+        geometry.retain();
+        geometry.destroy();
+        assert.equal(geometry.boundsBoxPtr, boundsBoxPtr, "A shared geometry must keep its slot");
+        geometry.destroy();
+        assert.throws(() => geometry.destroy(), /already released/);
+    } finally { wasm.freeF64 = originalFreeF64; }
+    assert.deepEqual(freed, [[boundsBoxPtr, 6]]);
+    assert.equal(geometry.boundsBoxPtr, 0);
+    other.destroy();
+}
+
+// 9) Cleanup waits for shared GPU work before destroying the browser device.
 {
     await destroyTestDevice(device);
 }
